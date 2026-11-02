@@ -66,6 +66,8 @@ class Feed(Base):
     __tablename__ = "feeds"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     feed_url: Mapped[str] = mapped_column(Text, unique=True)
+    collection_mode: Mapped[str] = mapped_column(String(16), default="rss", server_default="rss")
+    browser_target_url: Mapped[str | None] = mapped_column(Text)
     title: Mapped[str | None] = mapped_column(Text)
     etag: Mapped[str | None] = mapped_column(Text)
     last_modified: Mapped[str | None] = mapped_column(Text)
