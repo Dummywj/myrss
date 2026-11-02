@@ -104,6 +104,35 @@ def test_submission_gate(runtime, mode):
     assert report.tab_closed and commands(path)[-1] == ["close"]
 
 
+def test_validated_candidate_then_final_rewrite_is_rejected_offline(runtime, monkeypatch):
+    from myrss import browser_runner
+
+    checked, final = [], []
+    original_check = CandidateReview.check
+    original_consume = browser_runner._consume_pi
+
+    def check(self, raw):
+        checked.append(raw)
+        return original_check(self, raw)
+
+    def consume(*args):
+        raw = original_consume(*args)
+        final.append(raw)
+        return raw
+
+    monkeypatch.setattr(CandidateReview, "check", check)
+    monkeypatch.setattr(browser_runner, "_consume_pi", consume)
+    report = runtime[0]("legacy_rewrite")
+    assert report.validation["valid"] and report.validation["attempts_remaining"] == 2
+    assert len(checked) == len(final) == 1
+    assert json.loads(checked[0])["page_title"] == "A page"
+    assert json.loads(final[0])["page_title"] == "Rewritten after validation"
+    assert report.validation["candidate_sha256"] == hashlib.sha256(checked[0]).hexdigest()
+    assert hashlib.sha256(final[0]).hexdigest() != report.validation["candidate_sha256"]
+    assert report.execution_error == "validation_failed"
+    assert report.result.items == [] and report.tab_closed
+
+
 @pytest.mark.parametrize("mode,policy", [
     ("action", {"max_actions": 2}), ("scroll", {"max_scrolls": 1}),
     ("validations", {}), ("oversize", {"max_output_bytes": 1024}),

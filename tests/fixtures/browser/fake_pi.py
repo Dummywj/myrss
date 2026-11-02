@@ -108,6 +108,9 @@ for line in sys.stdin.buffer:
             call("browser.network")
         if mode == "changed":
             raw += "\n"
+        if mode == "legacy_rewrite":
+            candidate["page_title"] = "Rewritten after validation"
+            raw = json.dumps(candidate, ensure_ascii=False)
     if mode == "stream_oversize":
         send({"type": "message_update", "assistantMessageEvent": {
             "type": "text_delta", "delta": "x" * (task["policy"]["max_output_bytes"] + 1)}})
