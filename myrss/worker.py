@@ -79,17 +79,188 @@ def schedule():
 
 
 def run():
+    from concurrent.futures import ThreadPoolExecutor
+
     stopped = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stopped.set())
     worker_id = uuid.uuid4().hex
     log.info("worker_started worker_id=%s", worker_id)
+    pool = ThreadPoolExecutor(max_workers=5, thread_name_prefix="fetch")
+    futures = set()
     while not stopped.is_set():
         try:
             heartbeat(worker_id)
             process_import()
             schedule()
+            for future in list(futures):
+                if future.done():
+                    try:
+                        future.result()
+                    except Exception:
+                        log.error("fetch_execution_failed")
+                    futures.remove(future)
+            while len(futures) < 5:
+                task = claim_task()
+                if not task:
+                    break
+                futures.add(pool.submit(execute_task, task))
+            summarize()
         except Exception:
             log.error("worker_tick_failed worker_id=%s", worker_id)
         stopped.wait(settings().worker_poll_seconds)
     log.info("worker_stopped worker_id=%s", worker_id)
+    pool.shutdown(wait=True)
+
+
+def claim_task():
+    from datetime import timedelta
+    from urllib.parse import urlsplit
+
+    from sqlalchemy import text
+
+    from myrss.models import Feed, FeedTask
+
+    with Session(engine(), expire_on_commit=False) as db:
+        # Serialize the brief claim decision across workers, not network operations.
+        db.execute(text("SELECT pg_advisory_xact_lock(726202611)"))
+        expired = list(
+            db.scalars(
+                select(FeedTask)
+                .where(FeedTask.status == "running", FeedTask.lease_until < now())
+                .with_for_update()
+            )
+        )
+        for task in expired:
+            task.status = "failed" if task.attempts >= 3 else "queued"
+            task.error = (
+                {"code": "lease_expired", "message": "执行进程中断，租约已过期"}
+                if task.status == "failed"
+                else None
+            )
+            task.lease_until = None
+            task.generation += 1
+        db.flush()
+        active = list(db.scalars(select(Feed).join(FeedTask).where(FeedTask.status == "running")))
+        if len(active) >= 5:
+            db.commit()
+            return None
+        hosts = {urlsplit(feed.feed_url).hostname for feed in active}
+        candidates = db.scalars(
+            select(FeedTask)
+            .where(FeedTask.status == "queued", FeedTask.available_at <= now())
+            .order_by(FeedTask.available_at)
+            .with_for_update(skip_locked=True)
+        )
+        claimed = None
+        for task in candidates:
+            feed = db.get(Feed, task.feed_id)
+            if urlsplit(feed.feed_url).hostname in hosts:
+                continue
+            task.status = "running"
+            task.generation += 1
+            task.attempts += 1
+            task.lease_until = now() + timedelta(seconds=settings().lease_seconds)
+            feed.last_attempt_at = now()
+            claimed = (task.id, task.generation, feed.feed_url, feed.etag, feed.last_modified)
+            break
+        db.commit()
+        return claimed
+
+
+def execute_task(claimed, fetcher=None):
+    from datetime import timedelta
+
+    from myrss.collector import FetchError, fetch, parse_feed
+    from myrss.models import Article, Feed, FeedTask, uid
+
+    task_id, generation, url, etag, modified = claimed
+    error, response, parsed = None, None, None
+    try:
+        response = (fetcher or fetch)(url, etag, modified)
+        if not response["unchanged"]:
+            parsed = parse_feed(response["content"], response["url"])
+    except FetchError as exc:
+        error = exc
+    except Exception:
+        error = FetchError("collector_error", "采集器异常", True)
+    with Session(engine()) as db:
+        task = db.scalar(select(FeedTask).where(FeedTask.id == task_id).with_for_update())
+        if task.generation != generation or task.status != "running":
+            return  # A newer lease holder owns the result.
+        feed = db.get(Feed, task.feed_id)
+        if error:
+            task.error = error.json()
+            if error.retryable and task.attempts < 3:
+                task.status = "queued"
+                task.available_at = now() + timedelta(
+                    seconds=max(2**task.attempts * 5, error.retry_after)
+                )
+            else:
+                task.status = "failed"
+            feed.refresh_status, feed.last_error = "error", error.json()
+        else:
+            if parsed:
+                new_count = 0
+                for entry in parsed["entries"]:
+                    stmt = insert(Article).values(id=uid(), feed_id=feed.id, **entry)
+                    inserted = db.scalar(
+                        stmt.on_conflict_do_nothing(
+                            index_elements=["feed_id", "dedupe_key"]
+                        ).returning(Article.id)
+                    )
+                    if inserted:
+                        new_count += 1
+                    else:
+                        from sqlalchemy import update
+
+                        db.execute(
+                            update(Article)
+                            .where(
+                                Article.feed_id == feed.id,
+                                Article.dedupe_key == entry["dedupe_key"],
+                            )
+                            .values(**entry)
+                        )
+                task.new_articles = new_count
+                feed.title, feed.etag, feed.last_modified = (
+                    parsed["title"],
+                    response["etag"],
+                    response["last_modified"],
+                )
+            task.status, task.error = "succeeded", None
+            feed.refresh_status, feed.last_error, feed.last_success_at = "ok", None, now()
+        task.lease_until = None
+        db.commit()
+    log.info("fetch_finished task_id=%s code=%s", task_id, error.code if error else "ok")
+
+
+def summarize():
+    from myrss.models import FeedTask, JobItem
+
+    with Session(engine()) as db:
+        jobs = db.scalars(
+            select(Job)
+            .where(Job.type == "refresh", Job.status.in_(["queued", "running"]))
+            .with_for_update(skip_locked=True)
+        )
+        for job in jobs:
+            tasks = list(db.scalars(select(FeedTask).join(JobItem).where(JobItem.job_id == job.id)))
+            if not tasks:
+                continue
+            job.result = {"new_articles": sum(t.new_articles for t in tasks)}
+            if any(t.attempts for t in tasks):
+                job.status = "running"
+                job.started_at = job.started_at or now()
+            if all(t.status in {"succeeded", "failed"} for t in tasks):
+                failures = sum(t.status == "failed" for t in tasks)
+                job.status = (
+                    "failed"
+                    if failures == len(tasks)
+                    else "partial_failed"
+                    if failures
+                    else "succeeded"
+                )
+                job.started_at = job.started_at or now()
+                job.finished_at = now()
+        db.commit()

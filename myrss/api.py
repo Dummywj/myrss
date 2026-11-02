@@ -95,3 +95,7 @@ def me(owner: Owner):
 from myrss.routes import router  # noqa: E402
 
 app.include_router(router)
+
+from myrss.articles import router as article_router  # noqa: E402
+
+app.include_router(article_router)
