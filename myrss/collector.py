@@ -47,6 +47,8 @@ def resolved_addresses(host, port, timeout, *, trusted=False):
         raise FetchError("dns_error", "域名解析失败", True) from None
     for _, _, _, _, address in addresses:
         ip = ipaddress.ip_address(address[0])
+        if address[1] != port:
+            raise FetchError("blocked_address", "解析地址与请求端口不一致")
         mapped = getattr(ip, "ipv4_mapped", None)
         if not trusted and (
             not ip.is_global

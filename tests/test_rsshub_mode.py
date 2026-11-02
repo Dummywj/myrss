@@ -222,6 +222,52 @@ def test_connected_peer_must_match_pinned_dns(network, monkeypatch):
     assert connected == [("172.20.0.5", 1200)]
 
 
+def test_resolved_port_must_match_configured_port(network, monkeypatch):
+    connected, _, _, _, _ = network
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("172.20.0.5", 80))],
+    )
+    with pytest.raises(FetchError) as exc:
+        fetch("http://rsshub.app/zhihu/hot")
+    assert exc.value.code == "blocked_address"
+    assert connected == []
+
+
+def test_custom_alias_and_route_whitelist(network):
+    old_alias = settings().trusted_rsshub_alias_host
+    old_prefixes = settings().trusted_rsshub_route_prefixes
+    connected, resolved, _, responses, _ = network
+    settings().trusted_rsshub_alias_host = "rss.example.org"
+    settings().trusted_rsshub_route_prefixes = ["/github"]
+    try:
+        responses.append(ok_response())
+        assert fetch("http://rss.example.org/github/trending")["content"] == RSS
+        assert resolved == [("rsshub", 1200)]
+        assert connected == [("172.20.0.5", 1200)]
+    finally:
+        settings().trusted_rsshub_alias_host = old_alias
+        settings().trusted_rsshub_route_prefixes = old_prefixes
+
+
+def test_mixed_refresh_summarizes_browser_failure_and_rss_success(client, auth, db):
+    first = subscribe(client, auth)
+    second = subscribe(client, auth, "https://other.example/feed")
+    feed = db.get(Feed, second["feed_id"])
+    feed.collection_mode = "browser"
+    feed.browser_target_url = "https://other.example/profile"
+    db.commit()
+    job = client.post("/api/v1/refresh-jobs", headers=auth, json={}).json()
+    execute_task(claim_task(), lambda *args: result())
+    assert claim_task() is None
+    summarize()
+    detail = client.get("/api/v1/jobs/" + job["id"], headers=auth).json()
+    assert detail["status"] == "partial_failed"
+    assert detail["progress"] == {"total": 2, "completed": 2, "succeeded": 1, "failed": 1}
+    assert db.get(Feed, first["feed_id"]).collection_mode == "rss"
+
+
 @pytest.mark.parametrize("prefixes", [["/"], ["/rsshub"], ["/rsshub/transform"], ["/zhihu/.."]])
 def test_proxy_or_ambiguous_prefix_config_fails_closed(network, prefixes):
     old = settings().trusted_rsshub_route_prefixes

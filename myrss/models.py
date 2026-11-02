@@ -1,7 +1,17 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, text
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -64,6 +74,13 @@ class Group(Base):
 
 class Feed(Base):
     __tablename__ = "feeds"
+    __table_args__ = (
+        CheckConstraint("collection_mode IN ('rss', 'browser')", name="feeds_collection_mode_valid"),
+        CheckConstraint(
+            "collection_mode = 'rss' OR browser_target_url IS NOT NULL",
+            name="feeds_browser_target_required",
+        ),
+    )
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     feed_url: Mapped[str] = mapped_column(Text, unique=True)
     collection_mode: Mapped[str] = mapped_column(String(16), default="rss", server_default="rss")
