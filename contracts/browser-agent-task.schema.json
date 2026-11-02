@@ -1,0 +1,90 @@
+{
+  "$defs": {
+    "Policy": {
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "const": "single_page",
+          "default": "single_page",
+          "title": "Scope",
+          "type": "string"
+        },
+        "max_items": {
+          "default": 50,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "max_actions": {
+          "default": 40,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Max Actions",
+          "type": "integer"
+        },
+        "max_scrolls": {
+          "default": 5,
+          "maximum": 10,
+          "minimum": 0,
+          "title": "Max Scrolls",
+          "type": "integer"
+        },
+        "max_duration_seconds": {
+          "default": 180,
+          "maximum": 600,
+          "minimum": 10,
+          "title": "Max Duration Seconds",
+          "type": "integer"
+        },
+        "max_output_bytes": {
+          "default": 2097152,
+          "maximum": 2097152,
+          "minimum": 1024,
+          "title": "Max Output Bytes",
+          "type": "integer"
+        }
+      },
+      "title": "Policy",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "task_id": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Task Id",
+      "type": "string"
+    },
+    "target_url": {
+      "maxLength": 4096,
+      "title": "Target Url",
+      "type": "string"
+    },
+    "tool_instructions": {
+      "maxLength": 30000,
+      "minLength": 1,
+      "title": "Tool Instructions",
+      "type": "string"
+    },
+    "policy": {
+      "$ref": "#/$defs/Policy"
+    }
+  },
+  "required": [
+    "schema_version",
+    "task_id",
+    "target_url",
+    "tool_instructions",
+    "policy"
+  ],
+  "title": "BrowserTask",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

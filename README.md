@@ -7,6 +7,7 @@
 - [服务端功能与架构](docs/architecture.md)
 - [HTTP API 设计](docs/http-api.md)
 - [运行与验证](docs/running.md)
+- [浏览器采集 Agent 契约](docs/agent-contract.md)
 
 第一版按个人使用、多端同步设计；保留用户数据边界，暂不提供公开注册。采用 Python + FastAPI + PostgreSQL，API 和采集进程分别运行，共用代码和数据库。
 

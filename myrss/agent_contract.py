@@ -1,0 +1,248 @@
+"""Versioned browser-agent messages; this module does not execute or sandbox an agent."""
+
+import ipaddress
+import json
+from datetime import datetime
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
+
+
+def http_url(value: str) -> str:
+    """Syntactic and literal-address checks only. DNS / network enforcement is separate."""
+    try:
+        parts = urlsplit(value)
+        if (
+            parts.scheme not in {"http", "https"}
+            or not parts.hostname
+            or parts.username is not None
+            or parts.password is not None
+            or parts.port not in {None, 80, 443}
+            or any(c.isspace() or ord(c) < 32 for c in value)
+        ):
+            raise ValueError()
+        try:
+            address = ipaddress.ip_address(parts.hostname)
+        except ValueError:
+            address = None
+        if address and (not address.is_global or address.is_multicast):
+            raise ValueError()
+    except ValueError:
+        raise ValueError(
+            "Expected an absolute HTTP(S) URL without credentials or private IP"
+        ) from None
+    return value
+
+
+class Contract(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_max_length=100_000)
+
+
+class Policy(Contract):
+    scope: Literal["single_page"] = "single_page"
+    max_items: Annotated[StrictInt, Field(ge=1, le=100)] = 50
+    max_actions: Annotated[StrictInt, Field(ge=1, le=100)] = 40
+    max_scrolls: Annotated[StrictInt, Field(ge=0, le=10)] = 5
+    max_duration_seconds: Annotated[StrictInt, Field(ge=10, le=600)] = 180
+    max_output_bytes: Annotated[StrictInt, Field(ge=1024, le=2_097_152)] = 2_097_152
+
+
+class BrowserTask(Contract):
+    schema_version: Literal["1.0"]
+    task_id: Annotated[str, Field(min_length=1, max_length=100)]
+    target_url: Annotated[str, Field(max_length=4096)]
+    tool_instructions: Annotated[str, Field(min_length=1, max_length=30_000)]
+    policy: Policy
+
+    _url = field_validator("target_url")(http_url)
+
+
+class TextBlock(Contract):
+    type: Literal["text"]
+    text: Annotated[str, Field(min_length=1)]
+
+
+class MediaBlock(Contract):
+    type: Literal["media"]
+    asset_id: Annotated[str, Field(min_length=1, max_length=100)]
+    alt: str | None
+    caption: str | None
+
+
+Block = Annotated[TextBlock | MediaBlock, Field(discriminator="type")]
+
+
+class Asset(Contract):
+    id: Annotated[str, Field(min_length=1, max_length=100)]
+    kind: Literal["image", "video", "audio", "file"]
+    url: Annotated[str, Field(max_length=8192)]
+    mime_type: Annotated[str, Field(max_length=200)] | None
+    width: Annotated[StrictInt, Field(gt=0, le=100_000)] | None
+    height: Annotated[StrictInt, Field(gt=0, le=100_000)] | None
+    access: Literal["public", "session_required", "signed", "unknown"]
+    evidence_ids: Annotated[list[str], Field(min_length=1, max_length=20)]
+
+    _url = field_validator("url")(http_url)
+
+
+class ContentItem(Contract):
+    id: Annotated[str, Field(min_length=1, max_length=100)]
+    url: Annotated[str, Field(max_length=4096)]
+    title: str | None
+    author: str | None
+    published_at: datetime | None
+    content_extent: Literal["full", "summary", "none"]
+    blocks: Annotated[list[Block], Field(max_length=1000)]
+    evidence_ids: Annotated[list[str], Field(min_length=1, max_length=20)]
+
+    _url = field_validator("url")(http_url)
+
+    @field_validator("published_at", mode="before")
+    @classmethod
+    def explicit_date(cls, value):
+        if value is not None and not isinstance(value, str | datetime):
+            raise ValueError("Use an explicit timestamp string, or null when unknown")
+        return value
+
+    @field_validator("published_at")
+    @classmethod
+    def aware_date(cls, value):
+        if value is not None and value.tzinfo is None:
+            raise ValueError("Published time needs an explicit timezone; use null if unknown")
+        return value
+
+    @model_validator(mode="after")
+    def content_matches_extent(self):
+        if (self.content_extent == "none") != (not self.blocks):
+            raise ValueError("none means link only; full / summary require content blocks")
+        return self
+
+    def plain_text(self):
+        return "\n\n".join(block.text for block in self.blocks if isinstance(block, TextBlock))
+
+
+class AgentIssue(Contract):
+    code: Literal[
+        "login_required",
+        "challenge",
+        "navigation_blocked",
+        "budget_exceeded",
+        "extraction_incomplete",
+        "unsupported_media",
+        "browser_unavailable",
+        "tool_error",
+    ]
+    message: Annotated[str, Field(min_length=1, max_length=1000)]
+    item_id: str | None
+
+
+class BrowserResult(Contract):
+    schema_version: Literal["1.0"]
+    task_id: Annotated[str, Field(min_length=1, max_length=100)]
+    target_url: Annotated[str, Field(max_length=4096)]
+    final_url: Annotated[str, Field(max_length=4096)] | None
+    page_title: str | None
+    page_type: Literal["detail", "list", "unknown"]
+    page_evidence_ids: Annotated[list[str], Field(max_length=20)]
+    status: Literal["succeeded", "partial", "requires_login", "requires_attention", "failed"]
+    stop_reason: Literal[
+        "completed",
+        "budget_exceeded",
+        "login_required",
+        "challenge",
+        "navigation_blocked",
+        "tool_error",
+    ]
+    items: Annotated[list[ContentItem], Field(max_length=100)]
+    assets: Annotated[list[Asset], Field(max_length=500)]
+    issues: Annotated[list[AgentIssue], Field(max_length=100)]
+
+    _target = field_validator("target_url")(http_url)
+
+    @field_validator("final_url")
+    @classmethod
+    def final_http_url(cls, value):
+        return http_url(value) if value is not None else value
+
+    @model_validator(mode="after")
+    def coherent_result(self):
+        item_ids, asset_ids = [i.id for i in self.items], [a.id for a in self.assets]
+        if len(set(item_ids)) != len(item_ids) or len(set(asset_ids)) != len(asset_ids):
+            raise ValueError("Item / asset IDs must be unique within the result")
+        referenced = {b.asset_id for i in self.items for b in i.blocks if isinstance(b, MediaBlock)}
+        if referenced != set(asset_ids):
+            raise ValueError("Every media reference must resolve; every asset must be used")
+        if any(
+            issue.item_id is not None and issue.item_id not in item_ids for issue in self.issues
+        ):
+            raise ValueError("Issue refers to an unknown item")
+        if self.status == "succeeded":
+            if self.stop_reason != "completed" or self.issues:
+                raise ValueError("Success requires completed extraction without issues")
+            if self.page_type == "detail" and any(
+                item.content_extent != "full" for item in self.items
+            ):
+                raise ValueError("Detail extraction with incomplete content must not claim success")
+        else:
+            if not self.issues:
+                raise ValueError("Incomplete results must explain the failure")
+            if self.status == "partial" and not self.items:
+                raise ValueError("Partial means some usable items were collected")
+            if self.status == "requires_login" and self.stop_reason != "login_required":
+                raise ValueError("Login state requires login_required stop reason")
+            if self.status == "requires_attention" and self.stop_reason not in {
+                "challenge",
+                "navigation_blocked",
+            }:
+                raise ValueError("Attention state requires a challenge or blocked navigation")
+            if self.status == "failed" and (
+                self.items or self.assets or self.stop_reason == "completed"
+            ):
+                raise ValueError("Failure has no usable content and cannot mean completed")
+        if (self.items or self.assets or self.status == "succeeded") and self.final_url is None:
+            raise ValueError("Observed content requires a final page URL")
+        if (self.items or self.status == "succeeded") and not self.page_evidence_ids:
+            raise ValueError("Observed content requires page evidence")
+        return self
+
+
+def validate_result(raw: bytes, task: BrowserTask, observed_ids: set[str]) -> BrowserResult:
+    """Validate the envelope against the caller's task and recorded tool observations.
+
+    Evidence IDs establish trace references, not that the model copied content faithfully.
+    The runner still needs DOM / network reconciliation before publication.
+    """
+    if len(raw) > task.policy.max_output_bytes:
+        raise ValueError("Agent output exceeds the byte budget")
+
+    def unique_object(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("Duplicate JSON object key")
+            value[key] = item
+        return value
+
+    result = BrowserResult.model_validate(json.loads(raw, object_pairs_hook=unique_object))
+    if result.task_id != task.task_id or result.target_url != task.target_url:
+        raise ValueError("Agent response does not match the assigned task")
+    if len(result.items) > task.policy.max_items:
+        raise ValueError("Agent exceeded the item limit")
+
+    def origin(url):
+        parts = urlsplit(url)
+        return (
+            parts.scheme,
+            parts.hostname.lower(),
+            parts.port or (443 if parts.scheme == "https" else 80),
+        )
+
+    if result.final_url and origin(result.final_url) != origin(task.target_url):
+        raise ValueError("Final page left the assigned origin")
+    if not set(result.page_evidence_ids).issubset(observed_ids):
+        raise ValueError("Page evidence was not recorded by the runner")
+    for value in [*result.items, *result.assets]:
+        if not set(value.evidence_ids).issubset(observed_ids):
+            raise ValueError("Agent cited an observation that the runner did not record")
+    return result
