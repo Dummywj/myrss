@@ -19,7 +19,7 @@ public struct RootView: View {
         }
         .sheet(isPresented: $showSettings) {
             NavigationStack {
-                ConnectionSettingsView()
+                AppSettingsView()
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button("完成") { showSettings = false }
@@ -32,6 +32,17 @@ public struct RootView: View {
         }
         .onChange(of: connection.state) { _, state in
             if state == .unauthorized { showSettings = true }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                if !connection.requests.isOnline {
+                    Label("离线 · 已显示的内容仍可阅读，联网后自动重新查询", systemImage: "wifi.slash")
+                        .font(.callout).padding(8).frame(maxWidth: .infinity).background(.regularMaterial)
+                } else if connection.requests.remainingSeconds > 0 {
+                    Label("请求过于频繁，\(connection.requests.remainingSeconds) 秒后可重试", systemImage: "clock")
+                        .font(.callout).padding(8).frame(maxWidth: .infinity).background(.regularMaterial)
+                }
+            }
         }
     }
 }

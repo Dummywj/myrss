@@ -42,6 +42,7 @@ struct JobsView: View {
 }
 
 private struct JobProgressCard: View {
+    @Environment(ConnectionModel.self) private var connection
     let state: JobTrackingState
     let jobs: JobsModel
     let library: LibraryModel
@@ -67,11 +68,15 @@ private struct JobProgressCard: View {
                         Text("首次刷新将作为独立任务跟踪。").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                if let error = job.error { Text(error.message).foregroundStyle(.orange) }
+                if let error = job.error {
+                    ErrorBanner(message: error.message, retry: { Task { await jobs.restartJob(id: state.id) } })
+                }
             } else if state.isPolling {
                 ProgressView("正在等待任务进度…")
             }
-            if let message = state.message { Text(message).foregroundStyle(.orange) }
+            if let message = state.message {
+                ErrorBanner(message: message, retry: { jobs.track(state.reference) })
+            }
             if state.isLoadingItems { ProgressView("正在加载逐项结果…") }
             if let message = state.itemsMessage {
                 ErrorBanner(message: message, retry: { Task { await jobs.loadItems(id: state.id) } })
@@ -88,13 +93,22 @@ private struct JobProgressCard: View {
                     .accessibilityElement(children: .combine)
                 }
             }
+            if state.isTerminal, state.job?.status == .failed || state.job?.status == .partialFailed || !state.failedItems.isEmpty {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    Button(jobs.restartLabel(id: state.id)) { Task { await jobs.restartJob(id: state.id) } }
+                        .disabled(jobs.isSubmitting || !connection.requests.canRequest)
+                }
+            }
             if !state.isTerminal {
                 HStack {
                     if state.isPolling {
                         Button("停止跟踪") { jobs.stopTracking(id: state.id) }
                     } else {
                         Text("跟踪已停止").font(.caption).foregroundStyle(.secondary)
-                        Button("继续跟踪") { jobs.track(state.reference) }
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            Button("继续跟踪") { jobs.track(state.reference) }
+                                .disabled(!connection.requests.canRequest)
+                        }
                     }
                 }
                 Text("停止跟踪仅停止本机查询，服务端任务仍会继续。").font(.caption).foregroundStyle(.secondary)

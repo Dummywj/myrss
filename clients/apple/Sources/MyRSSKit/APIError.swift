@@ -100,6 +100,9 @@ extension APIError: LocalizedError {
             if let retryAfter { return "请求过于频繁，请在 \(Int(retryAfter.rounded(.up))) 秒后重试。" }
             return "请求过于频繁，请稍后重试。"
         case .server(let status, let problem):
+            if status >= 500 {
+                return status == 503 ? "服务暂时不可用，请稍后重试。" : "服务端出现错误（\(status)），请稍后重试。"
+            }
             switch problem?.code {
             case "group_not_empty": return "分组不为空，请先移出订阅和子分组。"
             case "group_cycle": return "不能将分组移到自身或其子分组中。"

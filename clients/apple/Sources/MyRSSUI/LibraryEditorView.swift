@@ -3,6 +3,7 @@ import SwiftUI
 
 struct LibraryEditorView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(ConnectionModel.self) private var connection
     let request: LibraryEditor
     let library: LibraryModel
     let jobs: JobsModel
@@ -26,7 +27,7 @@ struct LibraryEditorView: View {
                     TextField("分组名称", text: $name)
                     Picker("父分组", selection: $groupId) { groupOptions }
                 }
-                if let message = library.message { Text(message).foregroundStyle(.orange) }
+                if let message = library.message { ErrorBanner(message: message, retry: { Task { await save() } }) }
                 if library.isMutating { ProgressView("正在保存…") }
             }
             .formStyle(.grouped)
@@ -34,8 +35,10 @@ struct LibraryEditorView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { Task { await save() } }
-                        .disabled(!canSave || library.isMutating)
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        Button("保存") { Task { await save() } }
+                            .disabled(!canSave || library.isMutating || !connection.requests.canRequest)
+                    }
                 }
             }
             .onAppear(perform: prepare)

@@ -5,7 +5,6 @@ struct ArticleReaderView: View {
     @State private var model: ArticleDetailModel
     let library: LibraryModel
     @Environment(\.openURL) private var openURL
-    @Environment(\.scenePhase) private var scenePhase
 
     init(id: String, articles: ArticlesModel, library: LibraryModel) {
         _model = State(initialValue: ArticleDetailModel(id: id, articles: articles))
@@ -55,9 +54,6 @@ struct ArticleReaderView: View {
         }
         .navigationTitle("阅读")
         .task { await model.load() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await model.load() } }
-        }
         .onDisappear { model.cancelLoading() }
     }
 

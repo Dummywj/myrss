@@ -18,9 +18,9 @@ struct MyRSSApp: App {
 
         #if os(macOS)
         Settings {
-            NavigationStack { ConnectionSettingsView() }
+            NavigationStack { AppSettingsView() }
                 .environment(connection)
-                .frame(width: 520, height: 460)
+                .frame(width: 560, height: 560)
         }
         #endif
     }

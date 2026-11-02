@@ -49,13 +49,19 @@ public struct ConnectionSettingsView: View {
             }
 
             Section {
-                HStack {
-                    Button("测试连接") { Task { await runTest() } }
-                        .disabled(isWorking || serverURL.isEmpty)
-                    Spacer()
-                    Button("保存") { Task { await runSave() } }
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(isWorking || serverURL.isEmpty || (!connection.hasToken && token.isEmpty))
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    HStack {
+                        Button("测试连接") { Task { await runTest() } }
+                            .disabled(isWorking || serverURL.isEmpty)
+                        Spacer()
+                        Button("保存") { Task { await runSave() } }
+                            .keyboardShortcut(.defaultAction)
+                            .disabled(isWorking || serverURL.isEmpty || (!connection.hasToken && token.isEmpty))
+                    }
+                    .disabled(!connection.requests.isOnline || connection.requests.remainingSeconds > 0)
+                    if connection.requests.remainingSeconds > 0 {
+                        Text("\(connection.requests.remainingSeconds) 秒后可重试").foregroundStyle(.secondary)
+                    }
                 }
                 if isWorking {
                     ProgressView().controlSize(.small)

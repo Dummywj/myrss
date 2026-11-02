@@ -6,7 +6,6 @@ struct ArticleListView: View {
     let library: LibraryModel
     let scope: ArticleScope
     @Binding var selection: String?
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         List(selection: $selection) {
@@ -56,9 +55,6 @@ struct ArticleListView: View {
         .task(id: scope) {
             selection = nil
             await model.setFilter(ArticleFilter(scope: scope, unreadOnly: model.filter.unreadOnly))
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await model.refreshIfNeeded() } }
         }
         .onDisappear { model.cancelLoading() }
         #if os(iOS)

@@ -8,7 +8,10 @@ public final class JobsModel {
     public private(set) var jobIds: [String] = []
     public private(set) var isSubmitting = false
     public private(set) var message: String?
-    public var canRetrySubmission: Bool { pendingRequest != nil && !isSubmitting }
+    public private(set) var lastSubmissionWasImport = false
+    public var hasPendingSubmission: Bool { pendingRequest != nil }
+    public var canRetrySubmission: Bool { pendingRequest != nil && !isSubmitting && client.requests.canRequest }
+    public var retryRemainingSeconds: Int { client.requests.remainingSeconds }
     public var trackedJobs: [JobTrackingState] { jobIds.compactMap { poller.states[$0] } }
     public var activeCount: Int { trackedJobs.filter(\.isPolling).count }
 
@@ -16,53 +19,73 @@ public final class JobsModel {
     @ObservationIgnored private let library: LibraryModel
     @ObservationIgnored private let errorMessage: (Error) -> String
     @ObservationIgnored private var pendingRequest: APIRequest?
+    @ObservationIgnored private var acceptedRequests: [String: APIRequest] = [:]
     @ObservationIgnored private var completed: Set<String> = []
     @ObservationIgnored private var loadedResults: Set<String> = []
-    @ObservationIgnored private let now: @Sendable () -> Date
-    @ObservationIgnored private let sleep: JobPoller.Sleep
-    @ObservationIgnored private var retryNotBefore: Date?
+    @ObservationIgnored private var pollingAllowed = true
+    @ObservationIgnored private var suspendedIds: Set<String> = []
 
     public init(
         client: APIClient, library: LibraryModel, poller: JobPoller? = nil,
-        message: @escaping (Error) -> String = { $0.localizedDescription },
-        now: @escaping @Sendable () -> Date = { Date() },
-        sleep: @escaping JobPoller.Sleep = JobPoller.sleep
+        message: @escaping (Error) -> String = { $0.localizedDescription }
     ) {
         self.client = client
         self.library = library
         self.poller = poller ?? JobPoller(client: client)
         errorMessage = message
-        self.now = now
-        self.sleep = sleep
     }
 
     @discardableResult
     public func importOPML(data: Data, filename: String) async -> JobRef? {
         guard !isSubmitting else { return nil }
+        lastSubmissionWasImport = true
         do {
             let request = try APIRequest.importOPML(data: data, filename: filename, idempotencyKey: IdempotencyKey.make())
-            return await submit(request, retry: false)
+            return await submit(request)
         } catch { message = errorMessage(error); pendingRequest = nil; return nil }
     }
 
     @discardableResult
     public func refresh(subscriptionIds: [String]? = nil) async -> JobRef? {
         guard !isSubmitting else { return nil }
+        lastSubmissionWasImport = false
         do {
             let request = try APIRequest.refresh(subscriptions: subscriptionIds, idempotencyKey: IdempotencyKey.make())
-            return await submit(request, retry: false)
+            return await submit(request)
         } catch { message = errorMessage(error); pendingRequest = nil; return nil }
     }
 
     @discardableResult
     public func retrySubmission() async -> JobRef? {
-        guard let pendingRequest, !isSubmitting else { return nil }
-        return await submit(pendingRequest, retry: true)
+        guard let pendingRequest, canRetrySubmission else { return nil }
+        return await submit(pendingRequest)
+    }
+
+    /// A failed server-side job is a new operation, unlike retrying a lost submission response.
+    @discardableResult
+    public func restartJob(id: String) async -> JobRef? {
+        guard !isSubmitting, client.requests.canRequest else { return nil }
+        if var request = acceptedRequests[id] {
+            request.idempotencyKey = IdempotencyKey.make()
+            return await submit(request)
+        }
+        guard let state = poller.states[id], state.reference.type == .refresh else { return nil }
+        let ids = Array(Set(state.items.compactMap(\.subscriptionId))).sorted()
+        return await refresh(subscriptionIds: ids.isEmpty ? nil : ids)
+    }
+
+    public func restartLabel(id: String) -> String {
+        acceptedRequests[id] == nil && poller.states[id]?.items.isEmpty != false ? "刷新全部重试" : "重新执行任务"
     }
 
     @discardableResult
     public func track(_ reference: JobRef) -> Task<Void, Never> {
         if !jobIds.contains(reference.id) { jobIds.insert(reference.id, at: 0) }
+        if !pollingAllowed {
+            poller.retain(reference)
+            suspendedIds.insert(reference.id)
+            return Task {}
+        }
         return poller.start(reference, onTerminal: { [weak self] job in
             await self?.finished(job)
         }, onError: { [weak self] error in
@@ -78,8 +101,21 @@ public final class JobsModel {
         for state in trackedJobs where !state.isTerminal { track(state.reference) }
     }
 
-    public func stopTracking(id: String) { poller.cancel(id: id) }
-    public func stopAll() { poller.cancelAll() }
+    public func setPollingAllowed(_ allowed: Bool) {
+        guard pollingAllowed != allowed else { return }
+        pollingAllowed = allowed
+        if allowed {
+            let ids = suspendedIds
+            suspendedIds = []
+            for state in trackedJobs where ids.contains(state.id) && !state.isTerminal { track(state.reference) }
+        } else {
+            suspendedIds.formUnion(trackedJobs.filter(\.isPolling).map(\.id))
+            poller.cancelAll()
+        }
+    }
+
+    public func stopTracking(id: String) { suspendedIds.remove(id); poller.cancel(id: id) }
+    public func stopAll() { suspendedIds = []; poller.cancelAll() }
     public func clearMessage() { message = nil }
 
     /// Retry terminal results after closing a panel cancelled its final reads.
@@ -115,27 +151,22 @@ public final class JobsModel {
         }
     }
 
-    private func submit(_ request: APIRequest, retry: Bool) async -> JobRef? {
+    private func submit(_ request: APIRequest) async -> JobRef? {
+        guard client.requests.canRequest else { return nil }
         isSubmitting = true
+        lastSubmissionWasImport = request.path == "/api/v1/imports/opml"
         message = nil
         pendingRequest = request
         defer { isSubmitting = false }
         do {
-            if retry, let retryNotBefore {
-                let delay = retryNotBefore.timeIntervalSince(now())
-                if delay > 0 { try await sleep(delay) }
-            }
-            retryNotBefore = nil
             let reference: JobRef = try await client.send(request)
+            acceptedRequests[reference.id] = request
             pendingRequest = nil
             track(reference)
             return reference
         } catch {
             message = errorMessage(error)
             let apiError = error as? APIError
-            if case .rateLimited(let seconds, _) = apiError {
-                retryNotBefore = now().addingTimeInterval(seconds ?? 2)
-            }
             if apiError?.isTransient != true && apiError?.status != 429 { pendingRequest = nil }
             return nil
         }

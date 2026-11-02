@@ -54,6 +54,7 @@ public struct APIResponse: Sendable {
 
 public final class APIClient: Sendable {
     public let endpoint: ServerEndpoint
+    public let requests: RequestControl
     private let token: String
     private let session: URLSession
     private let maxNetworkRetries: Int
@@ -61,13 +62,15 @@ public final class APIClient: Sendable {
 
     public init(
         endpoint: ServerEndpoint, token: String, session: URLSession = APIClient.defaultSession(),
-        maxNetworkRetries: Int = 2, retryBaseDelay: Duration = .milliseconds(500)
+        maxNetworkRetries: Int = 2, retryBaseDelay: Duration = .milliseconds(500),
+        requests: RequestControl = RequestControl()
     ) {
         self.endpoint = endpoint
         self.token = token
         self.session = session
         self.maxNetworkRetries = maxNetworkRetries
         self.retryBaseDelay = retryBaseDelay
+        self.requests = requests
     }
 
     public static func defaultSession() -> URLSession {
@@ -102,6 +105,8 @@ public final class APIClient: Sendable {
         let urlRequest = urlRequest(for: request)
         var attempt = 0
         while true {
+            if Task.isCancelled { throw APIError.cancelled }
+            try await requests.check(authenticated: request.authenticated)
             do {
                 try Task.checkCancellation()
                 let (data, response) = try await session.data(for: urlRequest)
@@ -111,7 +116,9 @@ public final class APIClient: Sendable {
                 if (200..<300).contains(http.statusCode) {
                     return APIResponse(data: data, http: http)
                 }
-                throw Self.error(status: http.statusCode, data: data, response: http)
+                let error = Self.error(status: http.statusCode, data: data, response: http)
+                await requests.receive(error)
+                throw error
             } catch let error as APIError {
                 // Only pure network failures are retried; HTTP errors are returned as-is.
                 let networkFailure: Bool

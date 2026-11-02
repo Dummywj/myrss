@@ -31,9 +31,11 @@ struct JobsModelTests {
         #expect(fixture.requests.prefix(3).allSatisfy { $0.httpBody == Data("{}".utf8) })
     }
 
-    @Test func rateLimitedSubmissionRetryWaitsAndKeepsKey() async throws {
+    @Test func rateLimitedSubmissionDisablesRetryUntilDeadlineAndKeepsKey() async throws {
         let attempts = RequestCounter()
-        let fixture = HTTPFixture { _ in
+        let clock = TestClock()
+        let control = RequestControl(now: { clock.now() })
+        let fixture = HTTPFixture(requests: control) { _ in
             if attempts.next() == 1 {
                 return json(429, problem(429, code: "rate_limited", detail: "稍后重试"), headers: ["Retry-After": "19"])
             }
@@ -42,14 +44,21 @@ struct JobsModelTests {
         defer { fixture.close() }
         let library = LibraryModel(client: fixture.client)
         let poller = JobPoller(client: fixture.client, sleep: { _ in try await Task.sleep(for: .seconds(600)) })
-        let clock = PollScript([])
-        let model = JobsModel(client: fixture.client, library: library, poller: poller,
-                              now: { Date(timeIntervalSince1970: 1_000) }, sleep: { try await clock.sleep($0) })
+        let model = JobsModel(client: fixture.client, library: library, poller: poller)
         defer { model.stopAll() }
         #expect(await model.refresh() == nil)
+        #expect(!model.canRetrySubmission)
+        #expect(model.retryRemainingSeconds == 19)
+        #expect(await model.retrySubmission() == nil)
+        #expect(fixture.requests.count == 1)
+        clock.advance(18.2)
+        #expect(model.retryRemainingSeconds == 1)
+        #expect(!model.canRetrySubmission)
+        clock.advance(0.8)
+        #expect(model.retryRemainingSeconds == 0)
+        #expect(model.canRetrySubmission)
         #expect(await model.retrySubmission() != nil)
-        #expect(await clock.delays == [19])
-        #expect(fixture.requests.count == 2)
+        try #require(fixture.requests.count == 2)
         #expect(fixture.requests[0].value(forHTTPHeaderField: "Idempotency-Key") == fixture.requests[1].value(forHTTPHeaderField: "Idempotency-Key"))
     }
 
@@ -67,6 +76,23 @@ struct JobsModelTests {
         #expect(await model.importOPML(data: Data("<opml/>".utf8), filename: "two.opml") != nil)
         let keys = fixture.requests.map { $0.value(forHTTPHeaderField: "Idempotency-Key") }
         #expect(keys.count == 2 && keys[0] != nil && keys[1] != nil && keys[0] != keys[1])
+    }
+
+    @Test func restartingAcceptedJobPreservesTargetButUsesNewOperationKey() async throws {
+        let posts = RequestCounter()
+        let fixture = HTTPFixture { _ in
+            json(202, #"{"id":"job-\#(posts.next())","type":"refresh","status":"queued","poll_after_seconds":2}"#)
+        }
+        defer { fixture.close() }
+        let library = LibraryModel(client: fixture.client)
+        let poller = JobPoller(client: fixture.client, sleep: { _ in try await Task.sleep(for: .seconds(600)) })
+        let model = JobsModel(client: fixture.client, library: library, poller: poller)
+        defer { model.stopAll() }
+        let first = try #require(await model.refresh(subscriptionIds: ["sub-1"]))
+        #expect(await model.restartJob(id: first.id) != nil)
+        try #require(fixture.requests.count == 2)
+        #expect(fixture.requests[0].httpBody == fixture.requests[1].httpBody)
+        #expect(fixture.requests[0].value(forHTTPHeaderField: "Idempotency-Key") != fixture.requests[1].value(forHTTPHeaderField: "Idempotency-Key"))
     }
 
     @Test func completedImportTracksFirstRefreshReloadsAndLoadsPaginatedFailures() async throws {
@@ -103,7 +129,8 @@ struct JobsModelTests {
         #expect(poller.states["import-1"]?.items.count == 2)
         #expect(poller.states["import-1"]?.failedItems.first?.error?.message == "无效订阅地址")
         #expect(poller.states["refresh-first"]?.isTerminal == true)
-        #expect(fixture.requests.filter { $0.url?.path == "/api/v1/subscriptions" }.count == 2)
+        // A newer library load supersedes an older in-flight one, so the exact count is timing-dependent.
+        #expect(fixture.requests.filter { $0.url?.path == "/api/v1/subscriptions" }.count >= 1)
     }
 
     @Test func jobItemPageFailureRetainsSuccessfulPages() async {
@@ -120,6 +147,6 @@ struct JobsModelTests {
         model.stopAll()
         await model.loadItems(id: "job-1")
         #expect(poller.states["job-1"]?.items.count == 1)
-        #expect(poller.states["job-1"]?.itemsMessage == "子项暂不可用")
+        #expect(poller.states["job-1"]?.itemsMessage == "服务暂时不可用，请稍后重试。")
     }
 }

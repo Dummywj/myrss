@@ -270,8 +270,14 @@ struct ArticleCacheTests {
         #expect(articles.articles.isEmpty && articles.knownArticles.isEmpty && open.detail == nil)
         #expect(articles.nextCursor == nil && !articles.hasLoaded)
         fail.value = false
+        let rejectedCount = fixture.requests.count
         await articles.setFilter(ArticleFilter())
         await ArticleDetailModel(id: "a1", articles: articles).load()
+        #expect(fixture.requests.count == rejectedCount) // Rejected identity stays blocked until replaced.
+        let replacement = APIClient(endpoint: testEndpoint, token: "test-replacement-token", session: fixture.session)
+        let restored = ArticlesModel(client: replacement)
+        await restored.setFilter(ArticleFilter())
+        await ArticleDetailModel(id: "a1", articles: restored).load()
         #expect(fixture.requests.suffix(3).map { $0.url!.path } == ["/api/v1/articles", "/api/v1/articles/a1", "/api/v1/articles/a1/state"])
     }
 

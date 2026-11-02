@@ -33,10 +33,12 @@ struct LibraryDeletion: Identifiable {
 
 struct MainView: View {
     @Environment(ConnectionModel.self) private var connection
+    @Environment(\.scenePhase) private var scenePhase
     @Binding var showSettings: Bool
     @State private var library: LibraryModel
     @State private var jobs: JobsModel
     @State private var articles: ArticlesModel
+    @State private var recovery: RecoveryModel
     @State private var articleSelection: String?
     @State private var selection: LibrarySelection? = .all
     @State private var editor: LibraryEditor?
@@ -48,12 +50,16 @@ struct MainView: View {
     init(client: APIClient, connection: ConnectionModel, showSettings: Binding<Bool>) {
         _showSettings = showSettings
         let message: (Error) -> String = { [weak connection] error in
-            connection?.message(for: error) ?? error.localizedDescription
+            guard connection?.client === client else { return error.localizedDescription }
+            return connection?.message(for: error) ?? error.localizedDescription
         }
         let library = LibraryModel(client: client, message: message)
         _library = State(initialValue: library)
-        _articles = State(initialValue: ArticlesModel(client: client, library: library, connection: connection, message: message))
-        _jobs = State(initialValue: JobsModel(client: client, library: library, message: message))
+        let articles = ArticlesModel(client: client, library: library, connection: connection, message: message)
+        let jobs = JobsModel(client: client, library: library, message: message)
+        _articles = State(initialValue: articles)
+        _jobs = State(initialValue: jobs)
+        _recovery = State(initialValue: RecoveryModel(connection: connection, library: library, articles: articles, jobs: jobs))
     }
 
     var body: some View {
@@ -90,8 +96,17 @@ struct MainView: View {
             } message: { item in
                 Text(item.isGroup ? "仅可删除空分组“\(item.name)”。" : "将退订“\(item.name)”，之后可重新添加。")
             }
-            .task { jobs.resume(); await library.load() }
-            .onDisappear { jobs.stopAll() }
+            .task { recovery.start(); recovery.setActive(scenePhase == .active) }
+            .onChange(of: scenePhase) { _, phase in recovery.setActive(phase == .active) }
+            .onChange(of: connection.state) { _, state in
+                if state == .unauthorized {
+                    recovery.suspend()
+                    editor = nil
+                    showJobs = false
+                    showImport = false
+                }
+            }
+            .onDisappear { recovery.stop() }
     }
 
     @ViewBuilder private var navigation: some View {
@@ -165,7 +180,11 @@ struct MainView: View {
 
     @ToolbarContentBuilder private var mainToolbar: some ToolbarContent {
         ToolbarItemGroup {
-            Button { showSettings = true } label: { Label("连接设置", systemImage: "gearshape") }
+            #if os(macOS)
+            SettingsLink { Label("设置", systemImage: "gearshape") }
+            #else
+            Button { showSettings = true } label: { Label("设置", systemImage: "gearshape") }
+            #endif
             Button { refresh(nil) } label: { Label("刷新全部", systemImage: "arrow.clockwise") }
                 .disabled(jobs.isSubmitting)
             Button { showJobs = true } label: { Label("任务（\(jobs.activeCount)）", systemImage: "list.bullet.rectangle") }
@@ -188,12 +207,12 @@ struct MainView: View {
                 }
             }
             if let message = jobs.message {
-                ErrorBanner(message: message, retry: jobs.canRetrySubmission ? {
+                ErrorBanner(message: message, retry: jobs.hasPendingSubmission ? {
                     Task { if await jobs.retrySubmission() != nil { showJobs = true } }
-                } : nil)
+                } : { if jobs.lastSubmissionWasImport { showImport = true } else { refresh(nil) } })
             }
-            if let fileMessage { ErrorBanner(message: fileMessage, retry: nil) }
-            if case .failed(let message) = connection.state { Text(message).font(.caption).foregroundStyle(.secondary) }
+            if let fileMessage { ErrorBanner(message: fileMessage, retry: { showImport = true }) }
+            if case .failed(let message) = connection.state { ErrorBanner(message: message, retry: { recovery.recover() }) }
         }
         .padding(library.message != nil || jobs.message != nil || fileMessage != nil ? 12 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -297,13 +316,19 @@ struct SubscriptionRow: View {
 }
 
 struct ErrorBanner: View {
+    @Environment(ConnectionModel.self) private var connection
     let message: String
     let retry: (() -> Void)?
     var body: some View {
-        HStack(alignment: .top) {
-            Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-            Spacer()
-            if let retry { Button("重试", action: retry) }
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            HStack(alignment: .top) {
+                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                Spacer()
+                if let retry {
+                    Button(connection.requests.remainingSeconds > 0 ? "重试（\(connection.requests.remainingSeconds) 秒）" : "重试", action: retry)
+                        .disabled(!connection.requests.canRequest)
+                }
+            }
         }
         .font(.callout)
         .accessibilityElement(children: .contain)

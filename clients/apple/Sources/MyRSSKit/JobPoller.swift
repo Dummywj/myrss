@@ -12,10 +12,13 @@ public final class JobTrackingState: Identifiable {
     public internal(set) var items: [JobItem] = []
     public internal(set) var itemsMessage: String?
     public internal(set) var isLoadingItems = false
+    public private(set) var retryNotBefore: Date?
     public var isTerminal: Bool { job?.status.isTerminal == true }
     public var failedItems: [JobItem] { items.filter { $0.error != nil || $0.status == .failed || $0.outcome == "invalid" } }
 
     init(reference: JobRef) { self.reference = reference }
+
+    fileprivate func rateLimited(until date: Date) { retryNotBefore = date }
 }
 
 /// One cancellable polling task per job id, retaining the last snapshot through errors and retries.
@@ -44,14 +47,20 @@ public final class JobPoller {
     }
 
     @discardableResult
+    public func retain(_ reference: JobRef) -> JobTrackingState {
+        let state = states[reference.id] ?? JobTrackingState(reference: reference)
+        states[reference.id] = state
+        return state
+    }
+
+    @discardableResult
     public func start(
         _ reference: JobRef,
         onTerminal: @escaping @MainActor (Job) async -> Void = { _ in },
         onError: @escaping @MainActor (APIError) -> String = { $0.localizedDescription }
     ) -> Task<Void, Never> {
         if let task = tasks[reference.id] { return task }
-        let state = states[reference.id] ?? JobTrackingState(reference: reference)
-        states[reference.id] = state
+        let state = retain(reference)
         if state.isTerminal { return Task {} }
         state.isPolling = true
         state.message = nil
@@ -86,6 +95,7 @@ public final class JobPoller {
             }
         }
         var delay = state.job.map { interval($0.pollAfterSeconds) } ?? interval(state.reference.pollAfterSeconds)
+        delay = max(delay, state.retryNotBefore?.timeIntervalSinceNow ?? 0)
         var backoff: TimeInterval = 2
         while !Task.isCancelled, revisions[id] == revision {
             do {
@@ -110,6 +120,7 @@ public final class JobPoller {
                 state.message = mapped.status == 404 ? "任务不存在或已过期，请重新发起操作。" : routed
                 if case .rateLimited(let retryAfter, _) = mapped {
                     delay = retryAfter.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? 2
+                    state.rateLimited(until: Date().addingTimeInterval(delay))
                 } else if mapped.isTransient {
                     delay = backoff
                     backoff = min(backoff * 2, 30)

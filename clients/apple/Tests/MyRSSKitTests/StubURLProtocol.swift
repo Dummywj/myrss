@@ -89,10 +89,10 @@ struct HTTPFixture {
     let id: String
     let client: APIClient
 
-    init(retryBaseDelay: Duration = .zero, handler: @escaping StubURLProtocol.Handler) {
+    init(retryBaseDelay: Duration = .zero, requests: RequestControl = RequestControl(), handler: @escaping StubURLProtocol.Handler) {
         (session, id) = StubURLProtocol.session(handler)
         client = APIClient(endpoint: testEndpoint, token: "test-token", session: session,
-                           maxNetworkRetries: 1, retryBaseDelay: retryBaseDelay)
+                           maxNetworkRetries: 1, retryBaseDelay: retryBaseDelay, requests: requests)
     }
 
     var requests: [URLRequest] { StubURLProtocol.requests(id) }
@@ -108,4 +108,11 @@ final class RequestCounter: @unchecked Sendable {
     private var count = 0
 
     func next() -> Int { lock.withLock { count += 1; return count } }
+}
+
+final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var date = Date(timeIntervalSince1970: 1_000)
+    func now() -> Date { lock.withLock { date } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { date.addTimeInterval(seconds) } }
 }

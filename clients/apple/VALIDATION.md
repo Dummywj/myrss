@@ -377,3 +377,133 @@ appintentsmetadataprocessor: warning: Metadata extraction skipped, no AppIntents
 - `clients/apple/Tests/MyRSSKitTests/ArticleContentTests.swift`（新增）
 - `clients/apple/Tests/MyRSSKitTests/ArticleDetailTests.swift`
 - `clients/apple/VALIDATION.md`
+
+
+# 阶段 4 验收记录（2026-11-02）
+
+起始分支 `feat/apple-client`，HEAD `5ea88b2`；本轮仅修改 `clients/apple/` 与新增的 `docs/apple-client-running.md`，没有修改服务端、HTTP 文档或 contracts，没有 commit / push / reset / clean / 切换分支。
+
+## 实现范围
+
+- 沿用 `ScheduleSettings` / `ScheduleSettingsPatch`，新增 GET / PATCH settings 端点与 `@MainActor @Observable SettingsModel`。加载当前值、编辑草稿、差异 PATCH、保存中 / 成功 / 失败状态均由模型管理。空差异不发请求；失败保留草稿，成功采用服务端完整返回值。
+- 时间严格校验 ASCII `HH:mm` 和 00:00–23:59；时区用 `TimeZone(identifier:)` 预检，支持 `knownTimeZoneIdentifiers` 搜索与设备时区建议。422 按 problem.code 与 errors.field 显示中文，包含服务端 body 级 validation_error，服务端校验优先。
+- macOS Settings 场景与 iPhone 设置提供连接、调度页签，并解释“下一次按每日时间自动刷新，不会立即刷新”。
+- 统一 `RequestControl` 在所有端点及底层网络重试之前检查离线、令牌失效和 Retry-After；任一端点 401 都通知当前 ConnectionModel，旧连接的晚到响应不会使新身份失效。新令牌重建客户端并恢复数据加载。500 / 503 使用固定中文提示，不显示服务端内部 detail。
+- `RecoveryModel` 共用前台 / 网络恢复流程，连接检查可加入正在进行的检查，随后刷新订阅、按缓存期限刷新当前文章筛选并恢复未完成轮询；后台与离线暂停轮询，保留最后快照和未完成 ID。`NWPathMonitor` 提供实际网络变化通知。保留任务 429 截止时间，暂停后重新跟踪也不会提前请求。
+- 离线使用不遮挡内容的顶部提示；429 在错误提示 / 连接设置 / 编辑保存等位置显示或遵守倒计时，相关重试在等待期间禁用，到期恢复。文件选择、表单、文章、任务查询和连接错误提供重试入口；失败任务可重新执行，保留原请求目标并使用新的幂等键。
+- 新增中文运行文档，README 链接并精简重复的环境、构建、令牌和隧道说明。
+
+## 自动化测试（模型与 HTTP 桩）
+
+```sh
+swift test --package-path clients/apple
+```
+
+最终退出码 **0**，没有 Swift 编译 warning，日志 `/tmp/myrss-phase4-test.log`，最终汇总行：
+
+```text
+✔ Test run with 119 tests in 15 suites passed after 0.057 seconds.
+```
+
+本轮新增 / 更新测试验证实际请求与状态：
+
+- settings 的 GET / PATCH 路径、只发送变动字段、不发送 null、布尔 false 不被省略、无改动时不请求、服务端成功快照覆盖草稿。
+- 服务端拒绝 Foundation 接受的时区：invalid_timezone、带字段的 validation_error、body 级 validation_error 均保留草稿、显示中文，并能重试保存。
+- HH:mm 的 00:00 / 23:59 等边界，以及 24:00、23:60、缺位、前后空白、全角数字等无效输入；非法本地时区不发 PATCH；搜索包含设备可用的 IANA 条目。
+- 前台与联网恢复确实请求健康 / 身份、订阅列表，并只在过期时重新查询当前分组 + 未读筛选；重复恢复信号合并。离线手动触发多个模型也没有新增 HTTP 请求，已有文章保留，加载状态结束。
+- 未完成任务在后台 / 离线暂停；前台仍离线时不请求，网络恢复后继续原任务直到终态。验证结果加载完成后停止轮询。
+- settings、订阅、文章列表、详情、刷新提交、任务轮询及任务子项 7 条请求路径的 401 都令当前连接失效；换假令牌后新客户端能重新加载订阅。旧身份在 401 后不继续发送请求。
+- 已接受任务的重新执行保留原目标与正文，但产生新幂等键，与丢失响应后的原请求重试区分。
+- 429 真实 HTTP 响应驱动倒计时，跨模型重试被拦截；推进可控时钟后剩余秒数由 19 → 1 → 0，到期可重试并复用原幂等键；其他模型同样在截止时间前没有新增 HTTP 请求。
+
+测试全部使用 URLProtocol 桩、假地址 / 假令牌、独立 UserDefaults suite 与 InMemoryTokenStore。没有真实服务请求，也没有访问用户 macOS 钥匙串。初轮失败包括旧测试仍期待 429 点击后内部等待、旧身份 401 后可直接重用，以及终态与完成结果读取之间的异步时点；已调整为本阶段要求并重新全量通过，最终日志为修正后结果。
+
+## 构建验证
+
+macOS：
+
+```sh
+xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
+  -configuration Debug -destination 'platform=macOS' \
+  -derivedDataPath /tmp/myrss-dd build
+```
+
+退出码 **0**，`** BUILD SUCCEEDED **`；日志 `/tmp/myrss-phase4-macos-build.log`。
+
+iOS Simulator：
+
+```sh
+xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
+  -configuration Debug -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath /tmp/myrss-dd CODE_SIGNING_ALLOWED=NO build
+```
+
+退出码 **0**，`** BUILD SUCCEEDED **`；日志 `/tmp/myrss-phase4-ios-build.log`。两端均编译 MyRSSKit、MyRSSUI、App，覆盖 iOS / macOS 的条件分支；最低部署目标 macOS 14 / iOS 17。
+
+Xcode 27.2（27B52），Swift 6.4.2，iOS 27.2 运行时。两端都有一条工具 warning：`Metadata extraction skipped, no AppIntents.framework dependency found`；macOS 另有 `Using the first of multiple matching destinations`（同一 Mac 的 arm64 / x86_64 候选）。没有 Swift 编译 warning / error。`git diff --check` 通过。
+
+## Simulator 实际启动与截图
+
+设备：**iPhone 18 Pro**，iOS 27.2，UDID **C52EAB40-FFC8-4B53-A745-E24A8C64F8A9**。
+
+先以 `xcrun simctl boot` 和 `bootstatus -b` 完成首次启动迁移。初次安装无签名构建发现钥匙串读取返回 -34018（缺少授权），没有修改 TokenStore 或回退到内存存储；随后使用 Xcode 的 Simulator 本地签名方式构建：
+
+```sh
+xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
+  -configuration Debug \
+  -destination 'platform=iOS Simulator,id=C52EAB40-FFC8-4B53-A745-E24A8C64F8A9' \
+  -derivedDataPath /tmp/myrss-sim-run \
+  CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build
+```
+
+退出码 **0**，`** BUILD SUCCEEDED **`，日志 `/tmp/myrss-phase4-ios-run-build.log`；Xcode 为 Simulator 生成模拟 application-identifier，并使用本地签名，不需要真实开发团队或发布证书。
+
+最终安装、启动与截图命令：
+
+```sh
+xcrun simctl install C52EAB40-FFC8-4B53-A745-E24A8C64F8A9 \
+  /tmp/myrss-sim-run/Build/Products/Debug-iphonesimulator/MyRSS.app
+xcrun simctl launch C52EAB40-FFC8-4B53-A745-E24A8C64F8A9 app.myrss.client
+xcrun simctl io C52EAB40-FFC8-4B53-A745-E24A8C64F8A9 screenshot \
+  /tmp/myrss-evidence/phase4-iphone-connection.png
+```
+
+截图位于 **`/tmp/myrss-evidence/phase4-iphone-connection.png`**（1206 × 2622 PNG，不提交）；已打开图片检查：标题“连接设置”，地址与令牌均为空，“测试连接” / “保存”禁用，当前状态“尚未配置”，没有钥匙串错误。仅启动并观察无令牌连接界面，未填写真实或假令牌，未访问任何真实服务。模拟器保持运行。
+
+## 验证边界与剩余界面交互
+
+本轮没有启动用户已连接真实服务的 macOS App，没有读取、打印、写入或删除该 App 的钥匙串条目。macOS 证据限于构建；iOS 运行证据限于上述无令牌连接设置截图。没有把模型桩测试当作 App UI 端到端验收。
+
+调度页签 / 时区搜索的点击、真实保存与 422 文案呈现、系统前后台与 NWPathMonitor 通知的实际触发、离线提示与重试按钮倒计时的运行时呈现，以及已连接后的订阅 / 文章 / 任务完整界面、深浅色 / 大字号 / VoiceOver、真机签名和真实服务闭环仍未验证。其模型行为已有自动化覆盖，界面与系统接线由两端编译验证；此限制与禁止使用真实令牌 / 服务的约束一致。
+
+## 本轮新增 / 修改文件
+
+合计 **27 个**（新增 8 个，修改 19 个）：
+
+- `clients/apple/App/MyRSSApp.swift`（修改）
+- `clients/apple/README.md`（修改）
+- `clients/apple/Sources/MyRSSKit/APIClient.swift`（修改）
+- `clients/apple/Sources/MyRSSKit/APIError.swift`（修改）
+- `clients/apple/Sources/MyRSSKit/ConnectionModel.swift`（修改）
+- `clients/apple/Sources/MyRSSKit/Endpoints+Settings.swift`（新增）
+- `clients/apple/Sources/MyRSSKit/JobPoller.swift`（修改）
+- `clients/apple/Sources/MyRSSKit/JobsModel.swift`（修改）
+- `clients/apple/Sources/MyRSSKit/RecoveryModel.swift`（新增）
+- `clients/apple/Sources/MyRSSKit/RequestControl.swift`（新增）
+- `clients/apple/Sources/MyRSSKit/SettingsModel.swift`（新增）
+- `clients/apple/Sources/MyRSSUI/AppSettingsView.swift`（新增）
+- `clients/apple/Sources/MyRSSUI/ArticleReaderView.swift`（修改）
+- `clients/apple/Sources/MyRSSUI/ArticlesView.swift`（修改）
+- `clients/apple/Sources/MyRSSUI/ConnectionSettingsView.swift`（修改）
+- `clients/apple/Sources/MyRSSUI/JobsView.swift`（修改）
+- `clients/apple/Sources/MyRSSUI/LibraryEditorView.swift`（修改）
+- `clients/apple/Sources/MyRSSUI/LibraryView.swift`（修改）
+- `clients/apple/Sources/MyRSSUI/RootView.swift`（修改）
+- `clients/apple/Tests/MyRSSKitTests/ArticleCacheTests.swift`（修改）
+- `clients/apple/Tests/MyRSSKitTests/ConnectionModelTests.swift`（修改）
+- `clients/apple/Tests/MyRSSKitTests/JobsModelTests.swift`（修改）
+- `clients/apple/Tests/MyRSSKitTests/RecoveryTests.swift`（新增）
+- `clients/apple/Tests/MyRSSKitTests/SettingsTests.swift`（新增）
+- `clients/apple/Tests/MyRSSKitTests/StubURLProtocol.swift`（修改）
+- `clients/apple/VALIDATION.md`（修改）
+- `docs/apple-client-running.md`（新增）

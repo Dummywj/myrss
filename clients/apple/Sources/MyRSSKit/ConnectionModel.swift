@@ -20,6 +20,7 @@ public final class ConnectionModel {
         didSet { if state == .unauthorized { invalidateArticleCaches() } }
     }
     public private(set) var client: APIClient?
+    public private(set) var requests = RequestControl()
     /// Last settings or Keychain error, shown inline in the settings form.
     public private(set) var settingsError: String?
 
@@ -77,6 +78,8 @@ public final class ConnectionModel {
 
     /// Validates input without persisting it. `token` nil or empty reuses the stored token.
     public func test(serverURL: String, token: String?) async -> ConnectionState {
+        do { try requests.check(authenticated: false) }
+        catch { return .failed(error.localizedDescription) }
         let endpoint: ServerEndpoint
         let resolvedToken: String
         do {
@@ -85,14 +88,20 @@ public final class ConnectionModel {
         } catch {
             return .failed(error.localizedDescription)
         }
-        let client = APIClient(endpoint: endpoint, token: resolvedToken, session: makeSession())
-        return await Self.check(client)
+        let candidate = APIClient(endpoint: endpoint, token: resolvedToken, session: makeSession())
+        let result = await Self.check(candidate)
+        if let deadline = candidate.requests.retryNotBefore {
+            requests.receive(.rateLimited(retryAfter: deadline.timeIntervalSinceNow, nil))
+        }
+        return result
     }
 
     /// Validates and persists settings, then checks the connection. Returns false if the input
     /// was invalid or could not be stored; a failed connection check still keeps the settings.
     @discardableResult
     public func save(serverURL: String, token: String?) async -> Bool {
+        do { try requests.check(authenticated: false) }
+        catch { settingsError = error.localizedDescription; return false }
         settingsError = nil
         let newEndpoint: ServerEndpoint
         let resolvedToken: String
@@ -119,8 +128,14 @@ public final class ConnectionModel {
         let revision = checkRevision
         state = .checking
         if let client {
-            let result = await Self.check(client)
-            if checkRevision == revision { state = result }
+            let task = Task { [weak self] in
+                let result = await Self.check(client)
+                guard !Task.isCancelled, self?.checkRevision == revision else { return }
+                self?.state = result
+                self?.checkTask = nil
+            }
+            checkTask = task
+            await task.value
         }
         return true
     }
@@ -140,7 +155,7 @@ public final class ConnectionModel {
     }
 
     public func recheck() {
-        guard let client else { return }
+        guard let client, requests.canRequest, checkTask == nil else { return }
         invalidateCheck()
         let revision = checkRevision
         state = .checking
@@ -148,12 +163,20 @@ public final class ConnectionModel {
             let result = await Self.check(client)
             guard !Task.isCancelled, self?.checkRevision == revision else { return }
             self?.state = result
+            self?.checkTask = nil
         }
+    }
+
+    /// Joins an in-flight startup check, avoiding duplicate foreground/network recovery checks.
+    public func recheckNow() async {
+        recheck()
+        await checkTask?.value
     }
 
     /// Called by feature models when any request returns 401.
     public func reportUnauthorized() {
         if client != nil {
+            requests.invalidateAuthorization()
             invalidateCheck()
             state = .unauthorized
         }
@@ -181,8 +204,15 @@ public final class ConnectionModel {
 
     private func rebuildClient(token: String?) {
         invalidateArticleCaches()
+        let control = RequestControl()
+        control.isOnline = requests.isOnline
+        requests = control
+        control.onUnauthorized = { [weak self, weak control] in
+            guard let self, self.requests === control else { return }
+            self.reportUnauthorized()
+        }
         if let endpoint, let token {
-            client = APIClient(endpoint: endpoint, token: token, session: makeSession())
+            client = APIClient(endpoint: endpoint, token: token, session: makeSession(), requests: control)
             if state == .unconfigured { state = .checking }
         } else {
             client = nil

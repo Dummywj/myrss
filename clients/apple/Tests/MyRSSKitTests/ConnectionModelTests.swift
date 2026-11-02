@@ -143,6 +143,7 @@ struct ConnectionModelTests {
         #expect(await fixture.model.save(serverURL: "rss.test", token: "test-token"))
         let message = fixture.model.message(for: APIError.unauthorized(nil))
         #expect(fixture.model.state == .unauthorized)
+        #expect(!fixture.model.requests.canRequest)
         #expect(!message.isEmpty)
     }
 
