@@ -96,3 +96,51 @@ DeepSeek API 的 function name 只接受字母、数字、下划线和连字符�
 本次 tab_closed=true 表示未领取/创建 Agent 标签页，因此没有待清理的 Agent 页；不能称为“真实打开并关闭已验收”。成功/失败/超时后的真正关闭由离线假可执行用例验证，真实 Chrome 清理链仍未覆盖。校验报告为 null、观察数 0，亦不构成模型提取真实性或最终 CandidateReview 在真实页面上的验收。
 
 剩余工作：用户在虚拟桌面人工准备合格唯一 OpenCLI 空白占位页后，如需再次试运行，必须另行明确批准；本次授权已经用完。仍需第 3 阶段清单中的原生 fresh-only / 请求拦截、持久化恢复、调度和内容对账等工作。本阶段不部署、不改变运行库/订阅，第 1 阶段部署不会启用此原型。
+
+## 2026-11-02 新授权：OpenCLI 组诊断、整理及一次真实试运行
+
+本节对应用户在 2026-11-02 新批准的只读诊断、OpenCLI 橙色组整理和一次真实试运行，区别于上节已经用完的旧授权。用户确认不使用 OpenCLI，允许处理该组内页面；仅当本次 live 确认遇到可以安全修复的实现错误时，才允许修复、测试、提交推送后最多追加一次 live。本次从 957073e 开始，仅修改本报告，没有实现修复，也没有追加 live。
+
+### 诊断及整理
+
+- 通过既有网关固定 `--profile chrome`，仅执行 `tabGroups.query([{title: "OpenCLI Browser", color: "orange"}])`。匹配组数 **0**，阻断类别为 **no_group（没有该组）**；组内标签数和非空白数为“不适用/未查询”，归属不一致计数 0（未进入标签归属检查，不能解释成已通过检查）。该查询成功，未观察到 OpenCLI daemon/扩展连接或沙箱导致的命令失败；本次诊断不支持将上次失败解释为登录失效或验证码。
+- 持有与运行器相同的全局文件锁，再次确认没有匹配组后，用 OpenCLI 自身不带 URL 的 `browser tab new` 创建会话和空白组；没有调用 `browser open`，没有开启网络 header/body capture。新建组 **1**，关闭既有组内标签 **0**，组外标签查询/操作 **0**。
+- 创建后运行原 `prepare()`，交叉核对同一组的唯一空白 native tab 与本会话唯一 page lease，再用 OpenCLI 的正常 `close` 释放该设置会话、保留空白占位页（仅此次设置会话使用 `OPENCLI_CLOSE_OWNED_TAB=0`）。这不是运行器的清理路径修改；真实 live 仍固定 `OPENCLI_CLOSE_OWNED_TAB=1`，真正关闭 Agent 页。
+- 整理后原 `prepare()` 再次通过：匹配组 1、组内标签 1、非空白 0、空白会话 lease 已释放。指定目标 dry-run 通过，`dry_run=true`、`live_required=true`、`live_backend=requires_verified_single_opencli_blank_tab`；未修改或跳过任何前置安全检查。
+- 只在受限诊断进程内使用页面元数据，没有输出 URL、标题、标签 ID 或页面内容；没有查询或操作用户其他标签页/窗口，没有修改 Chrome profile/启动参数/扩展、daemon 配置或登录状态。
+
+### 唯一一次本轮 live
+
+执行入口仍为：
+
+    .venv/bin/myrss browser-run --live --target-url https://www.zhihu.com/people/deepseek-75/activities
+
+为取得调用和真实清理证据，仅在 `/tmp` 增加临时观察包装，记录 RPC 事件计数、受限工具名、组内清理布尔值，并在进程内对读取数据与返回条目作对照；不保存原始页面、模型文本、候选或认证数据，不改变工具参数、工具返回、策略、预算或 CandidateReview 判定。入口实际使用上述命令，额外环境变量 `PYTHONPATH`/`NODE_OPTIONS` 仅加载这些临时观察器；没有修改已安装运行库或配置。退出码 **1**，耗时约 **51.13 秒**。
+
+| 验收字段 | 本次结果 |
+| --- | --- |
+| BrowserResult | `failed`，`stop_reason=tool_error` |
+| 最终接受条目数 / issues | **0** / `["tool_error"]` |
+| execution_error | `validation_failed` |
+| 候选校验 | **1 次**，`valid=true`、`errors=[]`、`result_status=succeeded`、`next_action=submit_exact_candidate`、剩余 2 次 |
+| 校验范围 | structure、task_binding、budgets、references、evidence_ids；`content_verification=not_performed` |
+| 浏览器观察 | **2 条**（open_target、read_page），其中读页 **1 次** |
+| 工具调用顺序 | browser_open_target → browser_read_page → browser_validate_result |
+| DeepSeek 调用 | **4 轮 RPC 助手请求生命周期**（4 个 assistant message_start / 4 个 message_end，没有 error/aborted） |
+| 登录 / 验证码 | 单次读取的过滤正文中未匹配登录/验证码提示，结果也不是 requires_login / requires_attention；未执行登录或验证码处理 |
+| 真实 Agent 标签页 | 确认领取唯一空白 lease，实际导航并读页；`close` 成功，受限核对确认原 owned tab 已不存在，`tab_closed=true` |
+| 清理后匹配组数 | **0**（唯一 Agent 标签页被真正移除，组随之消失；未另建占位页或再运行） |
+| content_extent | 最终返回 `{}`，即 full=0、summary=0、none=0；这是失败结果，不能据此推断页面没有条目 |
+
+模型调用数按 Pi RPC 助手请求生命周期统计，不声称是独立 HTTP 传输审计。另加的默认 `api.deepseek.com` 全局 fetch 计数器没有捕获请求，与已完成的 4 轮助手调用明显不一致，故弃用该计数器的 0，不将其误报成“DeepSeek 未调用”；本轮无法确定底层 HTTP 重试/代理请求总数。
+
+候选曾通过结构/引用/证据校验，随后 `review.accept(final)` 抛出 `ContractViolation`。本轮只有一次校验、校验后没有新增观察且最终只调用一次 accept，结合现有门禁实现，表明最终 assistant 原始 UTF-8 字节没有匹配最后获批候选的摘要；没有发现工具名/参数或 RPC 解析故障。观察器没有保留候选和最终文本，无法区分是空白、序列化形式还是内容发生差异，不能声称只是格式差异。保持门禁拒绝，不对最终文本 parse/reserialize、不替换为已获批候选、不绕过 accept；因此不满足“安全实现修复后追加一次 live”的条件，**没有修复代码，也没有第二次 live**。
+
+最终没有获批返回条目，标题/链接真实性抽查样本为 **0**，不能把候选 `result_status=succeeded` 当成提取成功或内容真实性验收。临时比较器只拿到最终失败结果的空 items；本次未完成非空条目的标题/链接对照。读页未匹配登录/CAPTCHA 字样仅是一次正文观察，不是所有遮罩/图片挑战的完整检测。
+
+### 回归与收尾
+
+- 运行既有离线测试：`.venv/bin/pytest -q tests/test_browser_runtime.py -k 'submission_gate or rpc_success or reviewed_bytes or observation or cleanup or blank or group'`，**12 passed、49 deselected、1 个既有 Starlette/httpx 弃用警告，6.15 秒**。包括获批后改字节被拒绝、缺校验/新增观察被拒绝、正常链路和归属/空白组边界。没有增加镜像式测试或扩大运行时权限。
+- 本次仅文档追加；未部署、未触碰运行数据库或订阅、未修改主检出或 clients/apple。临时观测文件清理后不作为运行配置留存。
+- 本报告按正常提交推送到 `origin/feature/server-rsshub-browser-worker`；最终提交 SHA 见本文件 `git log` 及本次 worker_done。
+- 后续若要再做真实运行，需要新的明确授权；现有安全门继续保留。非空条目真实性验证、原生 fresh-only/请求拦截与第 3 阶段持久化/调度事项仍待完成。
