@@ -1,6 +1,6 @@
 # 宿主浏览器 Worker 接入与验收
 
-本阶段按协调端转达的新用户授权持续联调，使用已有 Pi、已登录 Chrome Default profile 与 OpenCLI。开发仅在 `/home/yuweijie/projects/myrss-rsshub` 的 `feature/server-rsshub-browser-worker`；主检出和部署检出未修改。部署仍由协调端审核明确 commit 后发指示；下列步骤不表示已经执行。
+本阶段按协调端转达的新用户授权持续联调，使用已有 Pi、已登录 Chrome Default profile 与 OpenCLI。开发仅在 `/home/yuweijie/projects/myrss-rsshub` 的 `feature/server-rsshub-browser-worker`；主检出未修改。协调端随后独立审查并明确批准 `397eccd0a98624ce3b9a9651c251af1d53b2317c`，已在部署检出固定发布；真实测试库与生产验收分别记录，不能互相替代。
 
 ## 操作契约
 
@@ -54,13 +54,23 @@
 1. 审核明确目标 commit，重新记录当前部署 SHA/镜像并按现有脚本备份。当前已核实基线 `1c2fd8d`，操作前再核实。停止已有宿主 browser-worker 并等清理，避免旧新进程处理同一队列。
 2. 仅在 myrss-deploy fetch 功能分支、checkout 审核 SHA（detached），不合并 main。构建该版 API/RSS Worker；这次无迁移。生产私有 Compose 配置设 `MYRSS_BROWSER_WORKER_ENABLED=true`，仅重建/启动 API 与 RSS Worker，不重启数据库/RSSHub/Chrome/网络服务。
 3. 在同一用户的 `~/.local/share/myrss-browser/releases/<审核SHA>` 用 git archive 提取相同版本；创建 `~/.local/share/myrss-browser/venv`，安装该 release 的 requirements.lock 和项目包（非 editable），将 current 链接指向它。用户须为现有 Chrome/Pi 的 yuweijie，不复制浏览器凭据或新建 profile。
-4. 从[环境模板](../deploy/browser-worker.env.example)安全写入 `~/.config/myrss/browser-worker.env`，父目录0700、文件0600。使用已有生产数据库凭据与本机已发布55432端口，明确生产库名；不打印连接串，不把秘密写进 unit/Git/参数。设置 enabled=true 和 create_blank_group=true。
+4. 从[环境模板](../deploy/browser-worker.env.example)安全写入 `~/.config/myrss/browser-worker.env`，父目录0700、文件0600。使用已有生产数据库凭据与本机已发布55432端口，明确生产库名；不打印连接串，不把秘密写进 unit/Git/参数。设置 enabled=true 和 create_blank_group=true。显式设置包含该用户 `.local/bin` 的绝对 PATH，替换模板中的 REPLACE_USER；EnvironmentFile 不展开 `$HOME`。启动前在 systemd 用户环境验证 node/Pi/OpenCLI、指定 chrome profile 的受限托管组查询和现有 daemon 连接，不能只依赖交互 shell。
 5. 安装[用户服务](../deploy/myrss-browser-worker.service)，执行 `systemctl --user daemon-reload`、`systemctl --user enable --now myrss-browser-worker`。已只读核实用户管理器 running、Linger=yes，尚无myrss用户服务，无需为本次调整linger；不得为此改 Chrome/daemon/网络配置。服务停止给210秒完成本轮和清理，随后才终止残留进程组。
 6. 用原有私有文件凭据在进程内请求一次真实刷新，轮询 Job/每源子项，再查文章列表/详情验证新增、摘要标记、来源链接；重复刷新确认去重，既有已读收藏保持。凭据不进参数/日志。这一步才构成生产刷新链路验收，须另报实际结果。
 
 状态命令按角色分别返回 worker_alive/worker_last_seen_at（RSS/调度）和 browser_worker_alive/browser_worker_last_seen_at，浏览器 pulse 不掩盖普通Worker离线。/health/ready 仍只检查数据库及迁移，不代表任一Worker在线。
 
 部署前只读记录的旧镜像：API `sha256:4277073908e33562bf7fbe77c62fcdb6af41074087096284414743b3ebe46359`，Worker `sha256:727ea5c33888ba7bac8ef596b074e0652c9f434bda77ecfae1a67de32f3a08d7`，Compose容器工作目录确为myrss-deploy；正式执行前重新记录并加rollback标签。
+
+### 已批准版本的生产启动（2026-11-02 UTC）
+
+协调端于16:44 UTC明确批准固定发布 `397eccd0a98624ce3b9a9651c251af1d53b2317c`；实现部署 SHA 与本节后续文档提交 SHA 分别追踪。16:46 UTC复核旧 HEAD/两镜像并备份数据库至 `/home/yuweijie/projects/myrss-deploy/data/backups/myrss-20261102T164630Z.dump`；同目录 `browser-release-397eccd-20261102.json` 保留版本/镜像/未重启容器元数据，私有 `.env-before-browser-397eccd` 保留配置。回滚标签为 `myrss-api:rollback-1c2fd8d-20261102` 与 `myrss-worker:rollback-1c2fd8d-20261102`。备份内容/私有配置未写入Git或消息。
+
+部署检出 detached 固定上述 SHA，只构建/重建 API 和 RSS Worker，未运行迁移。宿主同 SHA release 以 `pip install --force-reinstall --no-deps <release>` 非editable安装；从 `/tmp` 导入实际 venv/site-packages，逐一比较24个py/ts文件（含可信扩展）与release的SHA256全部一致。私有环境目录0700/文件0600，数据库配置仅写入文件；实际用户管理器 PATH 缺少 `.local/bin`，已仅在该服务私有环境补齐。systemd 用户环境中 Node v24.22.2、Pi1.4.0、OpenCLI2.0.2及指定chrome profile的固定组查询通过，现有daemon ready，未重启/改配置。
+
+16:49 UTC，`myrss-browser-worker.service` enabled、active/running、NRestarts=0；`myrss status` 两角色心跳均true，队列0；本机 `/health/live` 与 `/health/ready` 均200、API容器healthy。DB/RSSHub原容器ID及StartedAt逐一一致，Chrome/profile/扩展/daemon/网络保持原状。新API镜像为 `sha256:55d825ee0d0f99a6f6e4c10680b4eecc512308783e5d9a710520eb03c7b22244`，新Worker镜像为 `sha256:addefd92ad2717a208b22a8c477390e7e9a00110bff48dcab9698ac33e9db058`。
+
+启动结果已立即报协调端；七源公网刷新、HTTP文章和去重/已读收藏验收由协调端使用Mac现有私有凭据执行，届时补充Job ID和实际结果。此时未以服务启动代替端到端生产验收，也未创建新设备Token。
 
 ## 回滚
 

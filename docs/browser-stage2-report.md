@@ -188,3 +188,11 @@ DeepSeek API 的 function name 只接受字母、数字、下划线和连字符�
 上述测试库验收已全部完成：5/5源 Job=succeeded，新增44条且同版本HTTP应用可查询44条；yahah10、B站67079745 10、91-53-41-34 10、B站38061207 10、deepseek4。所有条目通过实际内容链接/非空标题及有界观察对应检查，所有自有页清理成功。91源实际用满3次校验后仍成功提交，未增加预算。再次真实读取deepseek，Job=succeeded、新增0，原Article ID保持，URL无重复。
 
 脱敏运行收据见 [browser-live-chain-report.json](browser-live-chain-report.json)，只含摘要、候选SHA-256、范围和匹配计数，不含页面全文/候选bytes/凭据。B站67079745该轮仅标题/链接，不声称正文或封面已入库。生产数据库/容器/宿主service均未改变；生产发布与Mac客户端读取仍待协调端审核部署后的验收。
+
+## 协调审查后的固定版本发布
+
+以上“未部署”为当时测试库阶段记录。协调端于2026-11-02 16:44 UTC独立审查并明确批准 `397eccd0a98624ce3b9a9651c251af1d53b2317c` 后，已在myrss-deploy detached固定该SHA，只更新API/RSS Worker与新增宿主用户服务；没有合并main或运行迁移。旧1c2fd8d及镜像均留回滚记录，16:46 UTC生产数据库备份已完成，路径及完整启动证据见 [接入报告的生产启动章节](browser-worker-integration.md)。
+
+宿主非editable项目包强制安装，并从实际venv/site-packages逐一核对24个py/ts文件与同SHA release一致。systemd最小PATH实际缺少node，已仅在私有服务环境补齐；指定chrome profile的受限托管组查询和既有daemon连接均通过，没有重启/修改Chrome或daemon。16:49 UTC本机live/ready均200、APIhealthy、宿主service active且NRestarts=0、两角色heartbeat均true；DB/RSSHub容器ID及StartedAt未变化。
+
+已立即通知协调端用Mac原有效文件凭据执行七源公网刷新和HTTP/客户端/去重验收，不再创建设备Token；这些结果仍待追加，服务启动不等于生产完整验收。
