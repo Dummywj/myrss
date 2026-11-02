@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from myrss.config import settings
 from myrss.db import engine
-from myrss.models import Job, Subscription, User, WorkerHeartbeat, now
+from myrss.models import Feed, Job, Subscription, User, WorkerHeartbeat, now
 from myrss.service import import_job, next_refresh, preferences, refresh_job
 
 log = logging.getLogger("myrss.worker")
@@ -65,10 +65,12 @@ def schedule():
             due = list(
                 db.scalars(
                     select(Subscription)
+                    .join(Feed)
                     .where(
                         Subscription.owner_id == user.id,
                         Subscription.paused.is_(False),
                         Subscription.next_refresh_at <= now(),
+                        Feed.collection_mode == "rss",
                     )
                     .order_by(Subscription.feed_id)
                 )
@@ -128,7 +130,7 @@ def claim_task():
 
     from sqlalchemy import text
 
-    from myrss.models import Feed, FeedTask
+    from myrss.models import FeedTask
 
     with Session(engine(), expire_on_commit=False) as db:
         # Serialize the brief claim decision across workers, not network operations.
@@ -160,7 +162,12 @@ def claim_task():
         hosts = {urlsplit(feed.feed_url).hostname for feed in active}
         candidates = db.scalars(
             select(FeedTask)
-            .where(FeedTask.status == "queued", FeedTask.available_at <= now())
+            .join(Feed)
+            .where(
+                FeedTask.status == "queued",
+                FeedTask.available_at <= now(),
+                Feed.collection_mode == "rss",
+            )
             .order_by(FeedTask.available_at)
             .with_for_update(skip_locked=True)
         )
@@ -183,6 +190,8 @@ def claim_task():
 def execute_task(claimed, fetcher=None):
     from datetime import timedelta
 
+    from sqlalchemy import text
+
     from myrss.collector import FetchError, fetch, parse_feed
     from myrss.models import Article, Feed, FeedTask, uid
 
@@ -197,10 +206,15 @@ def execute_task(claimed, fetcher=None):
     except Exception:
         error = FetchError("collector_error", "采集器异常", True)
     with Session(engine()) as db:
+        db.execute(text("SELECT pg_advisory_xact_lock(726202611)"))
+        # Use the same feed-then-task lock order as refresh_job and feed-mode.
+        feed_id = db.scalar(select(FeedTask.feed_id).where(FeedTask.id == task_id))
+        feed = db.scalar(select(Feed).where(Feed.id == feed_id).with_for_update())
         task = db.scalar(select(FeedTask).where(FeedTask.id == task_id).with_for_update())
         if task.generation != generation or task.status != "running":
             return  # A newer lease holder owns the result.
-        feed = db.get(Feed, task.feed_id)
+        if feed.collection_mode != "rss":
+            return  # The administrator switched transports while HTTP was in flight.
         if error:
             task.error = error.json()
             if error.retry_after:
@@ -260,18 +274,20 @@ def summarize():
             .with_for_update(skip_locked=True)
         )
         for job in jobs:
-            tasks = list(db.scalars(select(FeedTask).join(JobItem).where(JobItem.job_id == job.id)))
-            if not tasks:
+            items = list(db.scalars(select(JobItem).where(JobItem.job_id == job.id)))
+            if not items:
                 continue
-            job.result = {"new_articles": sum(t.new_articles for t in tasks)}
-            if any(t.attempts for t in tasks):
+            tasks = [db.get(FeedTask, item.task_id) if item.task_id else None for item in items]
+            states = [task.status if task else item.status for item, task in zip(items, tasks)]
+            job.result = {"new_articles": sum(t.new_articles for t in tasks if t)}
+            if any(t and t.attempts for t in tasks):
                 job.status = "running"
                 job.started_at = job.started_at or now()
-            if all(t.status in {"succeeded", "failed"} for t in tasks):
-                failures = sum(t.status == "failed" for t in tasks)
+            if all(state in {"succeeded", "failed"} for state in states):
+                failures = states.count("failed")
                 job.status = (
                     "failed"
-                    if failures == len(tasks)
+                    if failures == len(states)
                     else "partial_failed"
                     if failures
                     else "succeeded"

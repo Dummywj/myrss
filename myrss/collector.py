@@ -4,6 +4,7 @@ import calendar
 import hashlib
 import http.client
 import ipaddress
+import re
 import socket
 import ssl
 import time
@@ -13,12 +14,13 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from html import unescape
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import bleach
 import feedparser
 from defusedxml.ElementTree import fromstring
 
+from myrss.config import settings
 from myrss.errors import Problem
 from myrss.service import normalize_url
 
@@ -36,7 +38,7 @@ class FetchError(Exception):
         return {"code": self.code, "message": self.message}
 
 
-def public_addresses(host, port, timeout):
+def resolved_addresses(host, port, timeout, *, trusted=False):
     try:
         addresses = DNS.submit(socket.getaddrinfo, host, port, type=socket.SOCK_STREAM).result(
             timeout=timeout
@@ -46,7 +48,7 @@ def public_addresses(host, port, timeout):
     for _, _, _, _, address in addresses:
         ip = ipaddress.ip_address(address[0])
         mapped = getattr(ip, "ipv4_mapped", None)
-        if (
+        if not trusted and (
             not ip.is_global
             or ip.is_multicast
             or (mapped and not mapped.is_global)
@@ -66,6 +68,64 @@ def public_addresses(host, port, timeout):
     return addresses
 
 
+def public_addresses(host, port, timeout):
+    return resolved_addresses(host, port, timeout)
+
+
+def trusted_rsshub():
+    """Read an operator-provided exact origin; invalid config fails closed."""
+    config = settings()
+    if not config.trusted_rsshub_url:
+        return None
+    try:
+        origin = urlsplit(config.trusted_rsshub_url)
+        alias = config.trusted_rsshub_alias_host.encode("idna").decode().lower()
+        prefixes = tuple(config.trusted_rsshub_route_prefixes)
+        if (
+            not config.trusted_rsshub_id
+            or origin.scheme not in {"http", "https"}
+            or not origin.hostname
+            or origin.port is None
+            or origin.username
+            or origin.password
+            or origin.path not in {"", "/"}
+            or origin.query
+            or origin.fragment
+            or not alias
+            or any(c in alias for c in ":/@?#")
+            or not prefixes
+            or any(not re.fullmatch(r"/[a-z][a-z0-9_-]*", p) or p == "/rsshub" for p in prefixes)
+        ):
+            raise ValueError()
+    except (ValueError, UnicodeError):
+        raise FetchError("trusted_rsshub_config_error", "受信 RSSHub 配置无效") from None
+    return origin, alias, prefixes
+
+
+def allowed_rsshub_path(path, prefixes):
+    # Encoded separators/dot segments can be reinterpreted by the upstream router.
+    if (
+        "%" in path
+        or chr(92) in path
+        or "//" in path
+        or any(segment in {".", ".."} for segment in path.split("/"))
+    ):
+        return False
+    return any(path == prefix or path.startswith(prefix + "/") for prefix in prefixes)
+
+
+def trusted_alias(target, instance):
+    if instance is None:
+        return False
+    _, alias, prefixes = instance
+    default_port = 443 if target.scheme == "https" else 80
+    return (
+        target.hostname == alias
+        and target.port in {None, default_port}
+        and allowed_rsshub_path(target.path, prefixes)
+    )
+
+
 def retry_delay(value):
     try:
         return min(3600, max(0, int(value)))
@@ -80,6 +140,9 @@ def retry_delay(value):
 
 def fetch(url, etag=None, last_modified=None):
     deadline = time.monotonic() + 30
+    instance = trusted_rsshub()
+    redirected_from_trusted = False
+    trusted_addresses = None
     for _ in range(6):
         if time.monotonic() >= deadline:
             raise FetchError("fetch_timeout", "订阅源请求超时", True)
@@ -87,19 +150,43 @@ def fetch(url, etag=None, last_modified=None):
         try:
             url = normalize_url(url)
             target = urlsplit(url)
-            port = target.port or (443 if target.scheme == "https" else 80)
-            addresses = public_addresses(
-                target.hostname, port, min(10, max(0.01, deadline - time.monotonic()))
-            )
+            trusted = trusted_alias(target, instance)
+            if (
+                redirected_from_trusted
+                and instance
+                and target.hostname == instance[1]
+                and not trusted
+            ):
+                raise FetchError("blocked_address", "RSSHub 重定向超出允许的路由")
+            destination = instance[0] if trusted else target
+            port = destination.port or (443 if destination.scheme == "https" else 80)
+            if trusted and trusted_addresses is not None:
+                addresses = trusted_addresses
+            else:
+                addresses = resolved_addresses(
+                    destination.hostname,
+                    port,
+                    min(10, max(0.01, deadline - time.monotonic())),
+                    trusted=trusted,
+                )
+                if trusted:
+                    trusted_addresses = addresses
             sock = None
             for family, kind, proto, _, address in addresses:
                 try:
                     sock = socket.socket(family, kind, proto)
                     sock.settimeout(min(10, max(0.01, deadline - time.monotonic())))
                     sock.connect(address)
-                    if target.scheme == "https":
+                    peer = sock.getpeername()
+                    if (
+                        ipaddress.ip_address(peer[0]) != ipaddress.ip_address(address[0])
+                        or peer[1] != port
+                    ):
+                        sock.close()
+                        raise FetchError("blocked_address", "连接地址与已校验的地址不一致")
+                    if destination.scheme == "https":
                         sock = ssl.create_default_context().wrap_socket(
-                            sock, server_hostname=target.hostname
+                            sock, server_hostname=destination.hostname
                         )
                     break
                 except OSError:
@@ -109,13 +196,15 @@ def fetch(url, etag=None, last_modified=None):
             if sock is None:
                 raise FetchError("connection_error", "无法连接订阅源", True)
             # The socket is connected to a vetted IP; HTTP Host and TLS SNI retain the domain.
-            connection = http.client.HTTPConnection(target.hostname, port)
+            connection = http.client.HTTPConnection(destination.hostname, port)
             connection.sock = sock
             headers = {
                 "User-Agent": "myrss/0.1 RSS reader",
                 "Accept-Encoding": "gzip",
                 "Accept": "application/atom+xml, application/rss+xml, application/xml, text/xml",
             }
+            if trusted:
+                headers["Host"] = target.netloc
             if etag:
                 headers["If-None-Match"] = etag
             if last_modified:
@@ -129,7 +218,26 @@ def fetch(url, etag=None, last_modified=None):
                 location = response.getheader("Location")
                 if not location:
                     raise FetchError("http_error", "重定向缺少目标地址")
-                url = urljoin(url, location)
+                next_url = urljoin(url, location)
+                if trusted and instance:
+                    redirect = urlsplit(next_url)
+                    origin, alias, prefixes = instance
+                    if redirect.username or redirect.password:
+                        raise FetchError("blocked_address", "重定向目标包含不允许的认证信息")
+                    if (
+                        redirect.scheme == origin.scheme
+                        and redirect.hostname == origin.hostname
+                        and redirect.port == origin.port
+                    ):
+                        if not allowed_rsshub_path(redirect.path, prefixes):
+                            raise FetchError("blocked_address", "RSSHub 重定向超出允许的路由")
+                        next_url = urlunsplit(
+                            (target.scheme, target.netloc, redirect.path, redirect.query, "")
+                        )
+                    elif redirect.hostname == alias and not trusted_alias(redirect, instance):
+                        raise FetchError("blocked_address", "RSSHub 重定向超出允许的路由")
+                redirected_from_trusted = trusted
+                url = next_url
                 continue
             if response.status == 304:
                 return {"unchanged": True}

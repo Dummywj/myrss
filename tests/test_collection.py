@@ -197,6 +197,9 @@ def test_network_pinning_and_redirect_guard(monkeypatch):
         def connect(self, address):
             connected.append(address)
 
+        def getpeername(self):
+            return connected[-1]
+
         def sendall(self, data):
             sent.append(data)
 

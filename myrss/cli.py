@@ -2,12 +2,63 @@ import argparse
 import logging
 import secrets
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from myrss.auth import digest
 from myrss.db import engine
-from myrss.models import ApiToken, User, now
+from myrss.models import ApiToken, Feed, FeedTask, User, now
+from myrss.service import normalize_url
+
+
+def set_feed_mode(db, identifier, mode, target_url=None):
+    """Atomically fence in-flight HTTP results before changing a shared feed."""
+    from urllib.parse import urlsplit
+
+    from myrss.collector import FetchError, public_addresses
+    from myrss.errors import Problem
+
+    if mode == "browser":
+        if not target_url:
+            raise ValueError("browser mode requires --target-url")
+        try:
+            target_url = normalize_url(target_url)
+            target = urlsplit(target_url)
+            public_addresses(
+                target.hostname, target.port or (443 if target.scheme == "https" else 80), 10
+            )
+        except (Problem, FetchError) as exc:
+            raise ValueError("target URL must resolve to a public HTTP(S) address") from exc
+    elif target_url is not None:
+        raise ValueError("--target-url is only valid for browser mode")
+    db.execute(text("SELECT pg_advisory_xact_lock(726202611)"))
+    if "://" in identifier:
+        try:
+            identifier = normalize_url(identifier)
+        except Problem as exc:
+            raise ValueError("invalid feed URL") from exc
+        feed = db.scalar(select(Feed).where(Feed.feed_url == identifier).with_for_update())
+    else:
+        feed = db.scalar(select(Feed).where(Feed.id == identifier).with_for_update())
+    if feed is None:
+        raise ValueError("feed not found")
+    if feed.collection_mode == mode and feed.browser_target_url == target_url:
+        return feed, False
+    active = db.scalars(
+        select(FeedTask)
+        .where(FeedTask.feed_id == feed.id, FeedTask.status.in_(["queued", "running"]))
+        .with_for_update()
+    )
+    for task in active:
+        task.status = "failed"
+        task.generation += 1
+        task.lease_until = None
+        task.error = {"code": "mode_changed", "message": "采集模式已由管理员切换"}
+    feed.collection_mode = mode
+    feed.browser_target_url = target_url
+    feed.etag = feed.last_modified = feed.cooldown_until = None
+    feed.refresh_status, feed.last_error = "never_fetched", None
+    return feed, True
 
 
 def main():
@@ -22,6 +73,10 @@ def main():
     commands.add_parser("worker")
     commands.add_parser("status")
     commands.add_parser("cleanup")
+    mode_command = commands.add_parser("feed-mode")
+    mode_command.add_argument("feed")
+    mode_command.add_argument("--mode", choices=("rss", "browser"), required=True)
+    mode_command.add_argument("--target-url")
     args = parser.parse_args()
     if args.command in {"status", "cleanup"}:
         import json
@@ -40,7 +95,16 @@ def main():
         run()
         return
     with Session(engine()) as db:
-        if args.command == "token-create":
+        if args.command == "feed-mode":
+            try:
+                feed, changed = set_feed_mode(db, args.feed, args.mode, args.target_url)
+            except ValueError as exc:
+                parser.error(str(exc))
+            db.commit()
+            print(
+                f"Feed {feed.id}: {feed.collection_mode} ({'updated' if changed else 'unchanged'})"
+            )
+        elif args.command == "token-create":
             user = db.scalar(select(User).where(User.name == args.user))
             if not user:
                 user = User(name=args.user)

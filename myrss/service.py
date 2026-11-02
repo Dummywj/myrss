@@ -149,6 +149,19 @@ def refresh_job(db, owner, subscriptions, trigger="manual"):
     for sub in subscriptions:
         # Serialize shared feed task creation, including different owners.
         feed = db.scalar(select(Feed).where(Feed.id == sub.feed_id).with_for_update())
+        if feed.collection_mode == "browser":
+            db.add(
+                JobItem(
+                    job_id=job.id,
+                    subscription_id=sub.id,
+                    status="failed",
+                    error={
+                        "code": "browser_worker_unavailable",
+                        "message": "浏览器采集服务尚未启用",
+                    },
+                )
+            )
+            continue
         task = db.scalar(
             select(FeedTask).where(
                 FeedTask.feed_id == sub.feed_id, FeedTask.status.in_(["queued", "running"])

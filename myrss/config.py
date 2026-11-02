@@ -12,6 +12,10 @@ class Settings(BaseSettings):
     lease_seconds: int = Field(default=120, ge=60)
     request_limit: int = 300
     create_limit: int = 10
+    trusted_rsshub_id: str = "internal-rsshub"
+    trusted_rsshub_url: str | None = None
+    trusted_rsshub_alias_host: str = "rsshub.app"
+    trusted_rsshub_route_prefixes: list[str] = ["/zhihu", "/bilibili", "/github"]
 
 
 @lru_cache
