@@ -2,7 +2,7 @@
   "schema_version": "1.0",
   "task_id": "browser_example_01",
   "target_url": "https://example.com/posts/1",
-  "tool_instructions": "使用服务端提供的 browser.open / observe / scroll / expand_readonly 工具。它们由网关代理 OpenCLI 和 Chrome，返回 observation ID。仅操作本任务标签页；不运行通用 shell 命令。具体参数由运行时工具描述提供。",
+  "tool_instructions": "使用服务端提供的 browser.open / observe / scroll / expand_readonly 工具。它们由网关代理 OpenCLI 和 Chrome，返回 observation ID。仅操作本任务标签页；不运行通用 shell 命令。最终输出前必须主动调用 browser.validate_result 校验候选 JSON；valid=false 时按 errors 修改并重新校验，最多 3 次且受任务总预算限制。valid=true 后提交相同原始 JSON，修改后必须重新校验。工具尚待接入，具体参数由运行时工具描述提供。",
   "policy": {
     "scope": "single_page",
     "max_items": 50,

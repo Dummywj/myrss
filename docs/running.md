@@ -56,6 +56,14 @@ docker compose logs --tail 100 api worker
 
 采集测试在网络边界注入可控响应，不依赖外部网站可用性，也不会为测试关闭生产内网访问限制。
 
+浏览器 Agent 的输出协议可以独立于模型和浏览器验证：
+
+```bash
+.venv/bin/python -m myrss.agent_validation --task examples/browser-agent-task.json --observations examples/browser-agent-observations.json --result examples/browser-agent-result.json
+```
+
+`valid=false` 时根据报告修正候选再运行；实际 Pi 工具调用尚未接入。示例 observations 是开发样本，生产应由执行网关写入可信观察记录，不能让 Agent 自己编写。详见 [Agent 契约](agent-contract.md)。
+
 ## 手动验收闭环
 
 1. 打开 `/docs` 并认证；通过 `POST /api/v1/imports/opml` 上传 `examples/subscriptions.opml`。

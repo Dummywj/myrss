@@ -207,6 +207,12 @@ class BrowserResult(Contract):
         return self
 
 
+class ContractViolation(ValueError):
+    def __init__(self, code: str, path: str, message: str):
+        super().__init__(message)
+        self.code, self.path = code, path
+
+
 def validate_result(raw: bytes, task: BrowserTask, observed_ids: set[str]) -> BrowserResult:
     """Validate the envelope against the caller's task and recorded tool observations.
 
@@ -214,21 +220,31 @@ def validate_result(raw: bytes, task: BrowserTask, observed_ids: set[str]) -> Br
     The runner still needs DOM / network reconciliation before publication.
     """
     if len(raw) > task.policy.max_output_bytes:
-        raise ValueError("Agent output exceeds the byte budget")
+        raise ContractViolation("output_too_large", "$", "Agent output exceeds the byte budget")
 
     def unique_object(pairs):
         value = {}
         for key, item in pairs:
             if key in value:
-                raise ValueError("Duplicate JSON object key")
+                raise ContractViolation("duplicate_json_key", "$", "Duplicate JSON object key")
             value[key] = item
         return value
 
-    result = BrowserResult.model_validate(json.loads(raw, object_pairs_hook=unique_object))
-    if result.task_id != task.task_id or result.target_url != task.target_url:
-        raise ValueError("Agent response does not match the assigned task")
+    def reject_constant(_):
+        raise ContractViolation("invalid_json", "$", "JSON cannot contain NaN or Infinity")
+
+    result = BrowserResult.model_validate(
+        json.loads(
+            raw.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=reject_constant
+        )
+    )
+    for field in ("task_id", "target_url"):
+        if getattr(result, field) != getattr(task, field):
+            raise ContractViolation(
+                "task_mismatch", f"$.{field}", "Agent response does not match the assigned task"
+            )
     if len(result.items) > task.policy.max_items:
-        raise ValueError("Agent exceeded the item limit")
+        raise ContractViolation("item_limit", "$.items", "Agent exceeded the item limit")
 
     def origin(url):
         parts = urlsplit(url)
@@ -239,10 +255,21 @@ def validate_result(raw: bytes, task: BrowserTask, observed_ids: set[str]) -> Br
         )
 
     if result.final_url and origin(result.final_url) != origin(task.target_url):
-        raise ValueError("Final page left the assigned origin")
+        raise ContractViolation(
+            "origin_mismatch", "$.final_url", "Final page left the assigned origin"
+        )
     if not set(result.page_evidence_ids).issubset(observed_ids):
-        raise ValueError("Page evidence was not recorded by the runner")
-    for value in [*result.items, *result.assets]:
-        if not set(value.evidence_ids).issubset(observed_ids):
-            raise ValueError("Agent cited an observation that the runner did not record")
+        raise ContractViolation(
+            "unknown_evidence",
+            "$.page_evidence_ids",
+            "Page evidence was not recorded by the runner",
+        )
+    for collection in ("items", "assets"):
+        for index, value in enumerate(getattr(result, collection)):
+            if not set(value.evidence_ids).issubset(observed_ids):
+                raise ContractViolation(
+                    "unknown_evidence",
+                    f"$.{collection}[{index}].evidence_ids",
+                    "Agent cited an observation that the runner did not record",
+                )
     return result

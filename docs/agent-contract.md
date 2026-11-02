@@ -1,6 +1,6 @@
 # 浏览器采集 Agent 契约 v1.0
 
-状态：已定义消息模型、JSON Schema 和校验器；尚未实现 Pi 调用、浏览器权限网关、结果入库或图片下载。提示词和 Schema 不能代替运行时权限控制。
+状态：已定义消息模型、JSON Schema、Agent 主动校验命令与提交校验门；尚未实现 Pi 调用、浏览器权限网关、结果入库或图片下载。提示词和 Schema 不能代替运行时权限控制。
 
 ## 职责
 
@@ -85,6 +85,48 @@ assets 返回绝对 HTTP(S) URL，不能返回相对路径、data URL、blob URL
 ## 校验与集成
 
 `validate_result(raw, task, observed_ids)` 检查 JSON 结构、版本、任务身份、输出大小、条目上限、状态一致性、媒体引用和证据 ID。JSON Schema 负责通用结构约束；跨字段关系和任务绑定以 Python 校验器为准。
+
+### Agent 主动校验与修正
+
+每次最终输出前，Agent 必须主动调用校验程序。顺序固定为“读取 → 生成候选 JSON → 调用校验 → 根据错误修正 → 再校验 → 提交通过校验的原始 JSON”。可信执行指令见 [browser-agent-instructions.md](browser-agent-instructions.md)。
+
+已实现的开发命令：
+
+```bash
+.venv/bin/python -m myrss.agent_validation \
+  --task examples/browser-agent-task.json \
+  --observations examples/browser-agent-observations.json \
+  --result examples/browser-agent-result.json
+```
+
+安装 / 更新项目入口后，也可使用 `myrss-validate-agent` 加相同参数。退出码为 0（候选协议有效）、1（候选无效，需要修改）、2（校验上下文或文件有问题，停止并报告）。标准输出只包含一份 JSON 校验报告，不写数据库、不访问网站、不自动修改候选。文件参数是开发入口，生产 Agent 通过受限工具提交候选文本，不获得任意读写文件或 shell 权限。
+
+失败报告示例：
+
+```json
+{
+  "task_id": "browser_example_01",
+  "candidate_sha256": "候选文件原始字节的 SHA-256",
+  "valid": false,
+  "errors": [
+    {"path": "$.assets[0].url", "code": "missing", "message": "Field required"}
+  ],
+  "next_action": "revise_and_revalidate",
+  "content_verification": "not_performed"
+}
+```
+
+错误反馈包含字段位置、稳定错误码和说明，不回显完整正文、URL 中的凭据或原始输入。跨字段关系错误可能定位到整个对象 `$`，错误说明指出具体关系。不能通过删除真实内容、编造证据或降低完整性标记来规避问题；应补读页面或诚实报告采集限制。
+
+成功报告包含 `valid=true`、`candidate_sha256`、`next_action=submit_exact_candidate`、`result_status` 和已经检查的类别。`valid=true` 不等于采集 succeeded：一份准确描述登录失败的结果也应能通过协议校验。
+
+### 服务端最终提交校验门
+
+`CandidateReview` 是已实现、待接入执行器的校验门。执行器为每个任务持有一个实例，Agent 调用其 check 方法；尝试计入原任务的时间和动作预算，并且最多 3 次。失败后允许修正，耗尽时返回 stop_and_report。上下文由执行器提供，Agent 不能修改 task 或 observed_ids。
+
+只有最近一次 check 成功且 SHA-256 与最终原始字节一致时，执行器的 accept 方法才会再次独立校验并接收；跳过主动校验、修改通过校验的输出、伪造成功报告、重复提交都会被拒绝。修改空白和重新格式化也需重新 check。成功结果随后一次校验失败会撤销之前的接收资格。
+
+CLI 报告中的摘要只是内容标识，不能充当可信凭证；不允许 Agent 自报“已通过校验”替代执行器内存中的状态。生产执行器需保存或在进程重启后恢复校验次数与任务预算，不能通过重启无限重试。校验失败且不能修复时，由执行器记录 validation_failed，不把无效结果入库。
 
 证据 ID 存在只能证明工具记录可追溯，不能证明 Agent 没有篡改文本。后续执行网关还需核对记录的 URL、DOM / 网络提取值和可选内容摘要；未验证结果不能直接发布。
 
