@@ -52,7 +52,7 @@ struct MainView: View {
         }
         let library = LibraryModel(client: client, message: message)
         _library = State(initialValue: library)
-        _articles = State(initialValue: ArticlesModel(client: client, library: library, message: message))
+        _articles = State(initialValue: ArticlesModel(client: client, library: library, connection: connection, message: message))
         _jobs = State(initialValue: JobsModel(client: client, library: library, message: message))
     }
 

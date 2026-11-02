@@ -16,7 +16,9 @@ public enum ConnectionState: Equatable, Sendable {
 public final class ConnectionModel {
     public private(set) var endpoint: ServerEndpoint?
     public private(set) var hasToken = false
-    public private(set) var state: ConnectionState = .unconfigured
+    public private(set) var state: ConnectionState = .unconfigured {
+        didSet { if state == .unauthorized { invalidateArticleCaches() } }
+    }
     public private(set) var client: APIClient?
     /// Last settings or Keychain error, shown inline in the settings form.
     public private(set) var settingsError: String?
@@ -26,6 +28,21 @@ public final class ConnectionModel {
     @ObservationIgnored private let makeSession: @Sendable () -> URLSession
     @ObservationIgnored private var checkTask: Task<Void, Never>?
     @ObservationIgnored private var checkRevision = UUID()
+
+    private struct ArticleObserver {
+        weak var model: ArticlesModel?
+    }
+    @ObservationIgnored private var articleObservers: [ArticleObserver] = []
+
+    func registerArticles(_ model: ArticlesModel) {
+        articleObservers.removeAll { $0.model == nil }
+        articleObservers.append(ArticleObserver(model: model))
+    }
+
+    private func invalidateArticleCaches() {
+        articleObservers.removeAll { $0.model == nil }
+        for observer in articleObservers { observer.model?.clearCaches() }
+    }
 
     static let serverURLKey = "myrss.serverURL"
 
@@ -163,6 +180,7 @@ public final class ConnectionModel {
     }
 
     private func rebuildClient(token: String?) {
+        invalidateArticleCaches()
         if let endpoint, let token {
             client = APIClient(endpoint: endpoint, token: token, session: makeSession())
             if state == .unconfigured { state = .checking }

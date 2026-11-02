@@ -30,7 +30,7 @@ struct ArticleListView: View {
             if let message = model.message {
                 ErrorBanner(message: message, retry: { Task { await model.retryLoading() } })
             } else if model.isLoading {
-                ProgressView(model.articles.isEmpty ? "正在加载文章…" : "正在加载更多…")
+                ProgressView(model.isRefreshing ? "正在更新文章…" : (model.articles.isEmpty ? "正在加载文章…" : "正在加载更多…"))
             } else if model.hasMore {
                 Button("加载更多") { Task { await model.loadMore() } }
                     .frame(maxWidth: .infinity)
@@ -58,7 +58,7 @@ struct ArticleListView: View {
             await model.setFilter(ArticleFilter(scope: scope, unreadOnly: model.filter.unreadOnly))
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await model.reload() } }
+            if phase == .active { Task { await model.refreshIfNeeded() } }
         }
         .onDisappear { model.cancelLoading() }
         #if os(iOS)

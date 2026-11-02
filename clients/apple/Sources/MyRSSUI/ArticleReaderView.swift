@@ -14,40 +14,44 @@ struct ArticleReaderView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let article = model.article {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(article.title.isEmpty ? "无标题" : article.title).font(.title).textSelection(.enabled)
-                    if let author = article.author, !author.isEmpty { Text(author).foregroundStyle(.secondary) }
-                    Text(library.subscriptions.first { $0.id == article.subscriptionId }?.displayTitle
-                        ?? ArticleHTML.browserURL(article.url)?.host ?? "已退订的来源").foregroundStyle(.secondary)
-                    ArticleDate(article: article).font(.caption).foregroundStyle(.secondary)
-                    ViewThatFits(in: .horizontal) {
-                        HStack { actions(article) }
-                        VStack(alignment: .leading, spacing: 12) { actions(article) }
-                    }
-                    .buttonStyle(.borderless)
-                }
-                .padding().frame(maxWidth: .infinity, alignment: .leading)
+            if let detail = model.detail, let html = detail.contentHtml,
+               !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                // WebKit owns the HTML scroll area, preserving feed links, lists, tables and images.
+                header
                 Divider()
-            }
-            if let message = model.message {
-                ErrorBanner(message: message, retry: { Task { await model.load() } }).padding()
-            }
-            if let message = model.stateMessage {
-                ErrorBanner(message: message, retry: { Task { await model.articles.retryState(id: model.id) } }).padding()
-            }
-            if let detail = model.detail {
-                if let html = detail.contentHtml, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    ArticleWebView(html: html)
-                } else if let text = detail.contentText, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    ScrollView { Text(text).font(.body).textSelection(.enabled).frame(maxWidth: 740, alignment: .leading).padding() }
-                        .frame(maxWidth: .infinity)
-                } else {
-                    ContentUnavailableView("此文章没有正文", systemImage: "doc.text",
-                        description: Text("可以通过“打开原文”阅读来源网站。"))
+                if model.message != nil || model.stateMessage != nil {
+                    errors
+                        .frame(maxWidth: 736, alignment: .leading)
+                        .padding(20)
+                        .frame(maxWidth: .infinity, alignment: .center)
                 }
-            } else if model.isLoading { ProgressView("正在加载正文…").frame(maxWidth: .infinity, maxHeight: .infinity) }
-            else { Spacer() }
+                ArticleWebView(html: html)
+                if summaryOnly(detail) { summaryNotice }
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        headerContent
+                        if model.message != nil || model.stateMessage != nil { errors }
+                        if let detail = model.detail {
+                            if let text = detail.contentText, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text(text).font(.body).lineSpacing(6).textSelection(.enabled)
+                            } else {
+                                if !detail.article.summary.isEmpty {
+                                    Text(detail.article.summary).font(.body).lineSpacing(6).textSelection(.enabled)
+                                }
+                                ContentUnavailableView("此文章没有正文", systemImage: "doc.text",
+                                    description: Text("可以通过“打开原文”阅读来源网站。"))
+                            }
+                            if summaryOnly(detail) { summaryNoticeContent }
+                        } else if model.isLoading {
+                            ProgressView("正在加载正文…").frame(maxWidth: .infinity)
+                        }
+                    }
+                    .frame(maxWidth: 736, alignment: .leading)
+                    .padding(20)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                }
+            }
         }
         .navigationTitle("阅读")
         .task { await model.load() }
@@ -55,6 +59,73 @@ struct ArticleReaderView: View {
             if phase == .active { Task { await model.load() } }
         }
         .onDisappear { model.cancelLoading() }
+    }
+
+    private var header: some View {
+        headerContent
+            .frame(maxWidth: 736, alignment: .leading)
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    @ViewBuilder private var headerContent: some View {
+        if let article = model.article {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(article.title.isEmpty ? "无标题" : article.title)
+                    .font(.title).fontWeight(.semibold).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 6) {
+                    if let author = article.author, !author.isEmpty { Text(author) }
+                    Text(library.subscriptions.first { $0.id == article.subscriptionId }?.displayTitle
+                        ?? ArticleHTML.browserURL(article.url)?.host ?? "已退订的来源")
+                    ArticleDate(article: article).font(.caption)
+                }
+                .font(.subheadline).foregroundStyle(.secondary)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) { actions(article) }
+                    VStack(alignment: .leading, spacing: 12) { actions(article) }
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+    }
+
+    private var errors: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let message = model.message {
+                ErrorBanner(message: message, retry: { Task { await model.load() } })
+            }
+            if let message = model.stateMessage {
+                ErrorBanner(message: message, retry: { Task { await model.articles.retryState(id: model.id) } })
+            }
+        }
+    }
+
+    private func summaryOnly(_ detail: ArticleDetail) -> Bool {
+        ArticleContent.isSummaryOnly(contentHtml: detail.contentHtml, contentText: detail.contentText,
+                                     summary: detail.article.summary)
+    }
+
+    private var summaryNotice: some View {
+        summaryNoticeContent
+            .frame(maxWidth: 736, alignment: .leading)
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .background(.regularMaterial)
+    }
+
+    private var summaryNoticeContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("此订阅源只提供摘要", systemImage: "doc.text")
+                .font(.callout).foregroundStyle(.secondary)
+            if let article = model.article {
+                Button {
+                    if let url = ArticleHTML.browserURL(article.url) { openURL(url) }
+                } label: { Label("打开原文", systemImage: "arrow.up.right.square") }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+                .disabled(ArticleHTML.browserURL(article.url) == nil)
+            }
+        }
     }
 
     @ViewBuilder private func actions(_ article: Article) -> some View {

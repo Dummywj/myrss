@@ -298,3 +298,82 @@ appintentsmetadataprocessor: warning: Metadata extraction skipped, no AppIntents
 - `clients/apple/Tests/MyRSSKitTests/ArticleTestSupport.swift`
 - `clients/apple/Tests/MyRSSKitTests/ArticlesTests.swift`
 - `clients/apple/Tests/MyRSSKitTests/ArticleDetailTests.swift`
+
+# 阶段 3 用户试用反馈改进
+
+验证日期：2026-11-02。基线为 `feat/apple-client` / `25969c8`。本次仅修改 `clients/apple/`，没有 commit、push、reset、clean 或切换分支；未启动 App，未读取真实 Keychain，未访问真实服务。测试使用 URLProtocol 桩、假地址、假令牌、InMemoryTokenStore 和独立 UserDefaults suite。
+
+## 阅读区与自动加载检查
+
+- 已确认 `ArticleListView.task(id: scope)` 会在范围变化时自动调用 `setFilter`，首次默认筛选也会加载，不需要点击刷新。原来每次切回都清空重取的原因在 `ArticlesModel.setFilter`，现已改为恢复筛选缓存；前台恢复使用相同的过期检查，手动刷新及下拉刷新仍强制请求第一页。
+- 新增纯函数 `ArticleContent.isSummaryOnly`：非空文本去除空白后等于摘要或包含于摘要、HTML 去标签及常见实体解码后等于摘要，或不超过 500 字符且以 `...` / `…` 结尾时，显示“此订阅源只提供摘要”。优先检查实际使用的 HTML；存在完整 HTML 时，不会仅因 `content_text` 是摘要就误判。空正文不推断订阅源能力，继续显示无正文提示。
+- 摘要正文只显示一次，提示下方提供 `.borderedProminent` 大号“打开原文”按钮；HTML 保留原始链接结构，不会为了比较摘要而改写或转成纯文本。原文地址无效时按钮禁用。
+- 统一标题、元数据、操作区、正文、错误和摘要提示的阅读列：最大内容宽度 736，左右边距 20；标题/元数据/操作间距 16，元数据行间距 6，原生正文区间距 24。元数据使用统一的次要文字样式，按钮在窄宽度下纵向排列。
+- 一并修复原生正文与标题阅读列未对齐、HTML 首尾默认段落空隙不一致、列表缩进/项目间距、宽表格溢出的显示问题。原生文本的标题和正文共同滚动；HTML 保留 WebKit 正文滚动区。Hacker News 这类链接正文保持可点击链接、列表与长 URL 换行，宽表格可横向滚动；不增加 JavaScript 或放宽原有 CSP/导航策略。
+
+## 内存缓存与状态
+
+- 按完整 `ArticleFilter`（范围和仅未读）保存文章 ID 集合、游标、第一页加载时间与使用顺序；文章字段由共享存储提供。最多保留最近 20 个筛选、每个筛选最多 500 篇，达到单筛选上限后停止继续分页；淘汰条目时也回收不再被其他筛选、详情或待完成写入引用的文章和状态数据。
+- 切回 60 秒内的缓存不发列表请求，立即恢复所有已加载页及游标。过期或手动刷新时保留文章并显示行内“正在更新文章…”，请求不带游标；成功后原子替换为新第一页及其游标，分页继续使用新游标。失败保留缓存、恢复原游标并显示行内错误，错误的重试仍从第一页开始。
+- 取消刷新时恢复缓存游标，避免返回同一范围后无法继续分页；切换范围和取消后的旧请求不能覆盖当前筛选。原有单次 loadMore、重复游标保护、invalid_cursor 重载与 Retry-After 行为继续通过测试。
+- 详情缓存最多保留最近 50 篇，命中后构造详情模型即可显示且不重复 GET；仍沿用原行为，发送绝对 `is_read=true`（包括缓存文章尚未已读的情况）。已读、收藏、服务端确认值与失败回滚同步到共享文章和缓存详情；每个筛选中的结果成员仍在下一次刷新时重新计算。
+- `ConnectionModel` 通过弱引用通知已注册模型；重建连接、更换令牌、清除令牌或连接状态变为 401 时清空所有文章/详情缓存。文章模型自身在列表、详情或写入收到 401 时也清空。缓存代际和取消检查阻止旧详情/写入响应回填；清空时还撤销未确认已读操作对订阅未读数的乐观调整。
+- 缓存只存在于内存，没有磁盘持久化或离线写入队列。
+
+## 自动化验证
+
+最终版本执行：
+
+```sh
+swift test --package-path clients/apple
+```
+
+退出码 **0**，无编译 warning，汇总行：
+
+```text
+✔ Test run with 106 tests in 13 suites passed after 0.032 seconds.
+```
+
+完整日志：`/tmp/myrss-phase3-feedback-test.log`。较阶段 3 基线增加 17 项测试声明；参数化用例另外覆盖多种状态写入、401 来源、连接变更和摘要输入。行为覆盖：
+
+- A → B → A 缓存命中零额外请求、恢复多页与游标、仅未读是独立缓存键、默认筛选自动加载，以及切回缓存后丢弃 B 的晚响应。
+- 注入时钟推进 61 秒，观察旧文章在刷新请求挂起时仍可见；成功替换第一页、随后 loadMore 只使用新游标；手动刷新失败保留文章、游标和错误，重试请求第一页。
+- 筛选与详情 LRU 淘汰、淘汰后重取、共享文章存储回收、单筛选篇数上限，以及取消刷新后保留分页能力。
+- 跨筛选及详情的乐观已读/收藏、失败回滚、确认状态；详情重开立即有内容、GET 不重复但仍发已读 PATCH，详情收藏状态与列表一致。
+- 列表/详情/写入 401、更换地址/令牌、清除令牌和连接级 401 清空缓存；旧详情与写入完成后不能回填；401 写入撤销未读数的乐观修改。
+- 正文与摘要相等、忽略空白、正文包含于摘要、HTML 去标签与实体、短省略文本、真实全文、HTML 全文优先、链接列表、null/空正文和长正文结尾省略号。
+
+## 两端构建
+
+```sh
+xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
+  -configuration Debug -destination 'platform=macOS' \
+  -derivedDataPath /tmp/myrss-feedback-macos-dd build
+
+xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
+  -configuration Debug -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath /tmp/myrss-feedback-ios-dd CODE_SIGNING_ALLOWED=NO build
+```
+
+macOS 与 iOS Simulator 均退出 **0**，结果均为 `** BUILD SUCCEEDED **`，覆盖 MyRSSKit、MyRSSUI 与 App。完整日志分别为 `/tmp/myrss-phase3-feedback-macos-build.log`、`/tmp/myrss-phase3-feedback-ios-build.log`；每端只有原有的 AppIntents 元数据提示，无 Swift warning/error：
+
+```text
+appintentsmetadataprocessor: warning: Metadata extraction skipped, no AppIntents.framework dependency found
+```
+
+`git diff --check` 通过。没有运行 App 或 Simulator App，未作真实服务端或运行时 UI 验收；Python Blog 摘要提示、Hacker News 链接正文、窄窗口/大字体、WebKit 呈现和系统浏览器跳转仍需协调者人工试用。这里的布局说明是实现与两端编译检查结果，不作为截图或端到端 UI 验证的替代。
+
+## 修改文件
+
+- `clients/apple/Sources/MyRSSKit/ArticleContent.swift`（新增）
+- `clients/apple/Sources/MyRSSKit/ArticleDetailModel.swift`
+- `clients/apple/Sources/MyRSSKit/ArticleHTML.swift`
+- `clients/apple/Sources/MyRSSKit/ArticlesModel.swift`
+- `clients/apple/Sources/MyRSSKit/ConnectionModel.swift`
+- `clients/apple/Sources/MyRSSUI/ArticleReaderView.swift`
+- `clients/apple/Sources/MyRSSUI/ArticlesView.swift`
+- `clients/apple/Sources/MyRSSUI/LibraryView.swift`
+- `clients/apple/Tests/MyRSSKitTests/ArticleCacheTests.swift`（新增）
+- `clients/apple/Tests/MyRSSKitTests/ArticleContentTests.swift`（新增）
+- `clients/apple/Tests/MyRSSKitTests/ArticleDetailTests.swift`
+- `clients/apple/VALIDATION.md`

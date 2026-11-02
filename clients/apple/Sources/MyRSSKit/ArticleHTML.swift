@@ -34,8 +34,11 @@ public enum ArticleHTML {
         :root { color-scheme: \(dark ? "dark" : "light"); }
         body { font-family: -apple-system, sans-serif; font-size: \(size)px; line-height: 1.7;
           color: \(dark ? "#eee" : "#202020"); background: \(dark ? "#1c1c1e" : "#fff");
-          max-width: 46rem; margin: 0 auto; padding: 20px; overflow-wrap: anywhere; }
-        img, video, svg { max-width: 100%; height: auto; } table { max-width: 100%; }
+          max-width: 736px; margin: 0 auto; padding: 20px; overflow-wrap: anywhere; }
+        body > :first-child { margin-top: 0; } body > :last-child { margin-bottom: 0; }
+        p, ul, ol, pre, blockquote { margin-top: 0; margin-bottom: 1em; }
+        ul, ol { padding-left: 1.5em; } li + li { margin-top: .4em; }
+        img, video, svg { max-width: 100%; height: auto; } table { display: block; max-width: 100%; overflow-x: auto; }
         pre { overflow-x: auto; white-space: pre-wrap; } a { color: \(dark ? "#80bfff" : "#065fbd"); }
         blockquote { margin-left: 0; padding-left: 1em; border-left: 3px solid #888; }
         </style></head><body>\(body)</body></html>

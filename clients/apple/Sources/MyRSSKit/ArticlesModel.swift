@@ -7,11 +7,34 @@ public final class ArticlesModel {
     public private(set) var filter = ArticleFilter()
     public private(set) var nextCursor: String?
     public private(set) var isLoading = false
+    public private(set) var isRefreshing = false
     public private(set) var message: String?
     public private(set) var stateMessages: [String: String] = [:]
     public private(set) var hasLoaded = false
     public private(set) var knownArticles: [String: Article] = [:]
     private var ids: [String] = []
+    private var details: [String: ArticleDetail] = [:]
+
+    // Filter entries reference one shared article store, so writes and rollbacks update every view.
+    private struct CachedFilter {
+        var ids: [String]
+        var cursor: String?
+        var loadedAt: Date
+        var lastUsed: UInt64
+        var message: String?
+        var retryAt: Date?
+        var failedFirstPage = false
+    }
+    @ObservationIgnored private var filters: [ArticleFilter: CachedFilter] = [:]
+    @ObservationIgnored private var detailUsage: [String: UInt64] = [:]
+    @ObservationIgnored private var usage: UInt64 = 0
+    @ObservationIgnored private let cacheLifetime: TimeInterval
+    @ObservationIgnored private let filterCacheLimit: Int
+    @ObservationIgnored private let articleLimit: Int
+    @ObservationIgnored private let detailCacheLimit: Int
+    @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private var failedFirstPage = false
+    @ObservationIgnored private(set) var cacheRevision = UUID()
 
     @ObservationIgnored let client: APIClient
     @ObservationIgnored private let errorMessage: (Error) -> String
@@ -31,11 +54,20 @@ public final class ArticlesModel {
         let patch: ArticleStatePatch
     }
 
-    public init(client: APIClient, library: LibraryModel? = nil,
+    public init(client: APIClient, library: LibraryModel? = nil, connection: ConnectionModel? = nil,
+                cacheLifetime: TimeInterval = 60, filterCacheLimit: Int = 20,
+                articleLimit: Int = 500, detailCacheLimit: Int = 50,
+                now: @escaping () -> Date = Date.init,
                 message: @escaping (Error) -> String = { $0.localizedDescription }) {
         self.client = client
+        self.cacheLifetime = cacheLifetime
+        self.filterCacheLimit = max(1, filterCacheLimit)
+        self.articleLimit = max(1, articleLimit)
+        self.detailCacheLimit = max(1, detailCacheLimit)
+        self.now = now
         errorMessage = message
         readChanged = { [weak library] id, delta in library?.adjustUnreadCount(subscriptionId: id, by: delta) }
+        connection?.registerArticles(self)
     }
 
     public var articles: [Article] { ids.compactMap { knownArticles[$0] } }
@@ -45,25 +77,107 @@ public final class ArticlesModel {
     }
 
     public func setFilter(_ newFilter: ArticleFilter) async {
-        guard filter != newFilter || !hasLoaded else { return }
-        filter = newFilter
-        await reload(clear: true)
+        if filter != newFilter {
+            cancelLoading()
+            filter = newFilter
+            let cached = filters[newFilter]
+            ids = cached?.ids ?? []
+            nextCursor = cached?.cursor
+            hasLoaded = cached != nil
+            message = cached?.message
+            retryAt = cached?.retryAt
+            failedFirstPage = cached?.failedFirstPage ?? false
+            touchFilter()
+        }
+        await refreshIfNeeded()
     }
 
-    public func reload() async { await reload(clear: false) }
+    /// Selecting a cached filter or returning to the foreground only refreshes stale content.
+    public func refreshIfNeeded() async {
+        guard !isLoading else { return }
+        if hasLoaded, let cached = filters[filter], now().timeIntervalSince(cached.loadedAt) < cacheLifetime { return }
+        await reload()
+    }
 
-    private func reload(clear: Bool) async {
+    public func reload() async {
+        guard retryAt.map({ $0 > now() }) != true else { return }
         cancelLoading()
         nextCursor = nil
-        if clear { ids = []; hasLoaded = false; message = nil }
         await startPage(cursor: nil)
     }
 
+    /// Called before connection identity changes and on 401. Late reads/writes cannot refill it.
+    public func clearCaches() {
+        cancelLoading()
+        cacheRevision = UUID()
+        for task in writes.values { task.cancel() }
+        pending = [:]
+        for id in Array(knownArticles.keys) { render(id: id) }
+        filters = [:]; details = [:]; detailUsage = [:]
+        ids = []; knownArticles = [:]; confirmed = [:]
+        pending = [:]; writes = [:]; stateRevisions = [:]
+        failedPatches = [:]; stateMessages = [:]; stateRetryAt = [:]
+        nextCursor = nil; hasLoaded = false; message = nil; retryAt = nil
+        failedFirstPage = false
+    }
+
+    func detail(for id: String) -> ArticleDetail? { details[id] }
+
+    func cachedDetail(for id: String) -> ArticleDetail? {
+        guard let detail = details[id] else { return nil }
+        usage += 1
+        detailUsage[id] = usage
+        return detail
+    }
+
+    func cacheDetail(_ detail: ArticleDetail, stateRevision: UUID?) {
+        ingest(detail.article, stateRevision: stateRevision)
+        var value = detail
+        value.article = knownArticles[detail.article.id] ?? detail.article
+        details[value.article.id] = value
+        usage += 1
+        detailUsage[value.article.id] = usage
+        if details.count > detailCacheLimit, let oldest = detailUsage.min(by: { $0.value < $1.value })?.key {
+            details[oldest] = nil
+            detailUsage[oldest] = nil
+        }
+        pruneArticles()
+    }
+
+    private func touchFilter() {
+        usage += 1
+        filters[filter]?.lastUsed = usage
+    }
+
+    private func saveFilter(firstPage: Bool) {
+        usage += 1
+        filters[filter] = CachedFilter(ids: ids, cursor: nextCursor,
+            loadedAt: firstPage ? now() : (filters[filter]?.loadedAt ?? now()), lastUsed: usage,
+            message: message, retryAt: retryAt, failedFirstPage: failedFirstPage)
+        if filters.count > filterCacheLimit, let oldest = filters.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key {
+            filters[oldest] = nil
+        }
+        pruneArticles()
+    }
+
+    private func pruneArticles() {
+        var retained = Set(filters.values.flatMap(\.ids) + ids + Array(details.keys) + Array(writes.keys))
+        for (id, operations) in pending where !operations.isEmpty { retained.insert(id) }
+        knownArticles = knownArticles.filter { retained.contains($0.key) }
+        confirmed = confirmed.filter { retained.contains($0.key) }
+        stateRevisions = stateRevisions.filter { retained.contains($0.key) }
+        failedPatches = failedPatches.filter { retained.contains($0.key) }
+        stateMessages = stateMessages.filter { retained.contains($0.key) }
+        stateRetryAt = stateRetryAt.filter { retained.contains($0.key) }
+    }
+
     public func cancelLoading() {
+        if isRefreshing { nextCursor = filters[filter]?.cursor }
         revision = UUID()
         loadTask?.cancel()
         loadTask = nil
         isLoading = false
+        isRefreshing = false
     }
 
     public func loadMore() async {
@@ -72,20 +186,24 @@ public final class ArticlesModel {
     }
 
     public func retryLoading() async {
-        if nextCursor != nil { await loadMore() } else { await reload() }
+        if !failedFirstPage, nextCursor != nil { await loadMore() } else { await reload() }
     }
 
     private func startPage(cursor: String?) async {
-        guard !isLoading, retryAt.map({ $0 > Date() }) != true else { return }
+        guard !isLoading, retryAt.map({ $0 > now() }) != true else { return }
         let currentRevision = revision
         let currentFilter = filter
         let stateSnapshot = stateRevisions
         isLoading = true
+        isRefreshing = cursor == nil && hasLoaded
         message = nil
         let task = Task { [weak self] in
             guard let self else { return }
             defer {
-                if self.revision == currentRevision { self.isLoading = false; self.loadTask = nil }
+                if self.revision == currentRevision {
+                    if Task.isCancelled { self.nextCursor = self.filters[currentFilter]?.cursor }
+                    self.isLoading = false; self.isRefreshing = false; self.loadTask = nil
+                }
             }
             do {
                 let page = try await self.client.articles(filter: currentFilter, cursor: cursor)
@@ -93,24 +211,35 @@ public final class ArticlesModel {
                 for item in page.items { self.ingest(item, stateRevision: stateSnapshot[item.id]) }
                 let existing = cursor == nil ? [] : self.ids
                 var seen = Set(existing)
-                self.ids = existing + page.items.map(\.id).filter { seen.insert($0).inserted }
-                self.nextCursor = page.nextCursor
+                self.ids = Array((existing + page.items.map(\.id).filter { seen.insert($0).inserted }).prefix(self.articleLimit))
+                self.nextCursor = self.ids.count < self.articleLimit ? page.nextCursor : nil
                 self.hasLoaded = true
                 self.retryAt = nil
+                self.failedFirstPage = false
                 if let next = page.nextCursor, next == cursor {
                     self.nextCursor = nil
                     self.message = "服务端返回了重复游标，请重新加载文章。"
+                    self.failedFirstPage = true
                 }
+                self.saveFilter(firstPage: cursor == nil)
             } catch {
                 guard self.revision == currentRevision, !Task.isCancelled else { return }
                 if let api = error as? APIError, api.status == 400, api.code == "invalid_cursor", cursor != nil {
                     self.isLoading = false
                     self.loadTask = nil
-                    await self.reload(clear: false)
+                    await self.reload()
                     return
                 }
+                let description = self.describe(error)
                 self.retryAt = Self.retryDate(error)
-                self.message = self.describe(error)
+                self.message = description
+                self.failedFirstPage = cursor == nil
+                if cursor == nil { self.nextCursor = self.filters[currentFilter]?.cursor }
+                if self.filters[currentFilter] != nil {
+                    self.filters[currentFilter]?.message = description
+                    self.filters[currentFilter]?.retryAt = self.retryAt
+                    self.filters[currentFilter]?.failedFirstPage = self.failedFirstPage
+                }
             }
         }
         loadTask = task
@@ -155,14 +284,17 @@ public final class ArticlesModel {
         stateMessages[id] = nil
         render(id: id)
         let previous = writes[id]
+        let cacheRevision = self.cacheRevision
         let task = Task { [self] in
             _ = await previous?.value
+            guard self.cacheRevision == cacheRevision, !Task.isCancelled else { return false }
             var succeeded = false
             do {
                 if let retry = stateRetryAt[id], retry > Date() {
                     throw APIError.rateLimited(retryAfter: retry.timeIntervalSinceNow, nil)
                 }
                 let state = try await client.updateArticleState(id: id, patch: patch)
+                guard self.cacheRevision == cacheRevision, !Task.isCancelled else { return false }
                 confirmed[id]?.isRead = state.isRead
                 confirmed[id]?.isStarred = state.isStarred
                 failedPatches[id] = nil
@@ -170,8 +302,11 @@ public final class ArticlesModel {
                 stateRetryAt[id] = nil
                 succeeded = true
             } catch {
+                guard self.cacheRevision == cacheRevision, !Task.isCancelled else { return false }
+                let description = describe(error)
+                guard self.cacheRevision == cacheRevision else { return false }
                 failedPatches[id] = patch
-                stateMessages[id] = describe(error)
+                stateMessages[id] = description
                 stateRetryAt[id] = Self.retryDate(error)
                 pending[id]?.removeAll { $0.id == operation.id }
                 render(id: id)
@@ -179,16 +314,21 @@ public final class ArticlesModel {
                 if Self.needsReconciliation(error) {
                     do {
                         let detail = try await client.article(id: id)
+                        guard self.cacheRevision == cacheRevision, !Task.isCancelled else { return false }
                         confirmed[id] = detail.article
                     } catch {
-                        stateMessages[id] = (stateMessages[id] ?? "") + "\n状态核对失败：" + describe(error)
+                        guard self.cacheRevision == cacheRevision, !Task.isCancelled else { return false }
+                        let description = describe(error)
+                        guard self.cacheRevision == cacheRevision else { return false }
+                        stateMessages[id] = (stateMessages[id] ?? "") + "\n状态核对失败：" + description
                     }
                 }
             }
             pending[id]?.removeAll { $0.id == operation.id }
             stateRevisions[id] = UUID()
             render(id: id)
-            if pending[id]?.isEmpty != false { writes[id] = nil }
+            if pending[id]?.isEmpty != false { writes[id] = nil; pending[id] = nil }
+            pruneArticles()
             return succeeded
         }
         writes[id] = task
@@ -206,10 +346,13 @@ public final class ArticlesModel {
             readChanged(subscriptionId, value.isRead ? -1 : 1)
         }
         knownArticles[id] = value
+        details[id]?.article = value
     }
 
     func describe(_ error: Error) -> String {
+        if (error as? APIError)?.status == 401 { clearCaches() }
         let routed = errorMessage(error)
+        if (error as? APIError)?.status == 401 { message = routed }
         if (error as? APIError)?.status == 404 { return "文章不存在或已无权访问" }
         return routed
     }
