@@ -107,7 +107,7 @@ public struct Subscription: Codable, Sendable, Equatable, Hashable, Identifiable
     public let displayTitle: String
     public let groupId: String?
     public let paused: Bool
-    public let unreadCount: Int
+    public var unreadCount: Int
     public let refreshStatus: RefreshStatus
     public let lastAttemptAt: Date?
     public let lastSuccessAt: Date?

@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 enum LibrarySelection: Hashable {
     case all
+    case starred
     case group(String)
     case subscription(String)
 }
@@ -35,6 +36,8 @@ struct MainView: View {
     @Binding var showSettings: Bool
     @State private var library: LibraryModel
     @State private var jobs: JobsModel
+    @State private var articles: ArticlesModel
+    @State private var articleSelection: String?
     @State private var selection: LibrarySelection? = .all
     @State private var editor: LibraryEditor?
     @State private var deletion: LibraryDeletion?
@@ -49,6 +52,7 @@ struct MainView: View {
         }
         let library = LibraryModel(client: client, message: message)
         _library = State(initialValue: library)
+        _articles = State(initialValue: ArticlesModel(client: client, library: library, message: message))
         _jobs = State(initialValue: JobsModel(client: client, library: library, message: message))
     }
 
@@ -95,8 +99,15 @@ struct MainView: View {
         NavigationSplitView {
             libraryList
                 .navigationSplitViewColumnWidth(min: 240, ideal: 300)
-        } detail: {
+        } content: {
             scope(selection ?? .all)
+                .navigationSplitViewColumnWidth(min: 280, ideal: 380)
+        } detail: {
+            if let articleSelection {
+                ArticleReaderView(id: articleSelection, articles: articles, library: library).id(articleSelection)
+            } else {
+                ContentUnavailableView("选择一篇文章", systemImage: "doc.text", description: Text("从文章列表中选择文章开始阅读。"))
+            }
         }
         #else
         NavigationStack {
@@ -112,6 +123,7 @@ struct MainView: View {
                 Label { HStack { Text("全部订阅"); Spacer(); Text(library.unreadCount, format: .number).foregroundStyle(.secondary) } }
                     icon: { Image(systemName: "tray.full") }
             }
+            NavigationLink(value: LibrarySelection.starred) { Label("收藏", systemImage: "star") }
             Section("分组与订阅") {
                 ForEach(library.groupTree) { node in
                     LibraryGroupBranch(node: node, library: library, edit: { editor = $0 },
@@ -129,28 +141,15 @@ struct MainView: View {
         .refreshable { await library.load() }
     }
 
-    @ViewBuilder private func scope(_ selected: LibrarySelection) -> some View {
+    private func scope(_ selected: LibrarySelection) -> some View {
+        let scope: ArticleScope
         switch selected {
-        case .subscription(let id):
-            ArticlePlaceholder(subscription: library.subscriptions.first { $0.id == id })
-        case .all, .group:
-            let groupId: String? = { if case .group(let id) = selected { return id }; return nil }()
-            let items = groupId.map { library.subscriptions(in: $0, includingDescendants: true) } ?? library.subscriptions
-            List {
-                ForEach(items) { subscription in subscriptionLink(subscription) }
-                if items.isEmpty {
-                    ContentUnavailableView("暂无订阅", systemImage: "tray", description: Text("可以添加订阅或导入 OPML 文件。"))
-                }
-            }
-            .navigationTitle(groupId.flatMap { id in library.groups.first { $0.id == id }?.name } ?? "全部订阅")
-            #if os(macOS)
-            .navigationDestination(for: LibrarySelection.self) { selected in
-                if case .subscription(let id) = selected {
-                    ArticlePlaceholder(subscription: library.subscriptions.first { $0.id == id })
-                }
-            }
-            #endif
+        case .all: scope = .all
+        case .starred: scope = .starred
+        case .group(let id): scope = .group(id)
+        case .subscription(let id): scope = .subscription(id)
         }
+        return ArticleListView(model: articles, library: library, scope: scope, selection: $articleSelection)
     }
 
     private func subscriptionLink(_ subscription: Subscription) -> some View {
@@ -294,15 +293,6 @@ struct SubscriptionRow: View {
                 .accessibilityLabel("\(subscription.unreadCount) 篇未读")
         }
         .accessibilityElement(children: .combine)
-    }
-}
-
-private struct ArticlePlaceholder: View {
-    let subscription: Subscription?
-    var body: some View {
-        ContentUnavailableView(subscription?.displayTitle ?? "订阅不存在", systemImage: "doc.text",
-                               description: Text(subscription == nil ? "订阅可能已被删除，请重新加载列表。" : "文章列表将在后续版本提供。"))
-            .navigationTitle(subscription?.displayTitle ?? "订阅")
     }
 }
 

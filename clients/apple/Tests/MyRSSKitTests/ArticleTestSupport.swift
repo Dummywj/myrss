@@ -1,0 +1,106 @@
+import Foundation
+import Testing
+@testable import MyRSSKit
+
+func articleJSON(id: String = "a1", read: Bool = false, starred: Bool = false, subscription: String? = "sub-1") -> String {
+    let value: [String: Any] = [
+        "id": id, "feed_id": "feed-1", "subscription_id": subscription as Any? ?? NSNull(),
+        "title": "测试文章", "url": "https://article.test/post", "author": NSNull(), "published_at": NSNull(),
+        "first_seen_at": "2026-11-02T08:00:00Z", "summary": "摘要", "is_read": read, "is_starred": starred,
+    ]
+    return String(data: try! JSONSerialization.data(withJSONObject: value), encoding: .utf8)!
+}
+
+func articlePage(_ items: [String], cursor: String? = nil) -> String {
+    "{\"items\":[\(items.joined(separator: ","))],\"next_cursor\":\(cursor.map { "\"\($0)\"" } ?? "null")}"
+}
+
+func articleDetailJSON(id: String = "a1", read: Bool = false, subscription: String? = "sub-1") -> String {
+    String(articleJSON(id: id, read: read, subscription: subscription).dropLast())
+        + #", "content_html": null, "content_text": null, "content_source": "none"}"#
+}
+
+func articleStateJSON(read: Bool, starred: Bool = false) -> String {
+    #"{"article_id":"a1","is_read":\#(read),"is_starred":\#(starred),"updated_at":"2026-11-02T08:01:00Z"}"#
+}
+
+actor ArticleRequestGate {
+    private var opened = false
+    private var continuations: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        if opened { return }
+        await withCheckedContinuation { continuations.append($0) }
+    }
+    func release() {
+        opened = true
+        continuations.forEach { $0.resume() }
+        continuations = []
+    }
+}
+
+/// Async URLProtocol lets tests hold a response while exercising UI/model actions.
+final class ArticleStubURLProtocol: URLProtocol, @unchecked Sendable {
+    typealias Handler = @Sendable (URLRequest) async throws -> (Int, [String: String], Data)
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var handlers: [String: Handler] = [:]
+    nonisolated(unsafe) private static var recorded: [String: [URLRequest]] = [:]
+    private let lifecycle = NSLock()
+    private var stopped = false
+
+    static func session(_ handler: @escaping Handler) -> (URLSession, String) {
+        let id = UUID().uuidString
+        lock.withLock { handlers[id] = handler; recorded[id] = [] }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ArticleStubURLProtocol.self]
+        config.httpAdditionalHeaders = ["X-Article-Test": id]
+        return (URLSession(configuration: config), id)
+    }
+    static func requests(_ id: String) -> [URLRequest] { lock.withLock { recorded[id] ?? [] } }
+    static func remove(_ id: String) { lock.withLock { handlers[id] = nil; recorded[id] = nil } }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let id = request.value(forHTTPHeaderField: "X-Article-Test")!
+        let handler = Self.lock.withLock { Self.handlers[id]! }
+        var captured = request
+        if captured.httpBody == nil, let stream = request.httpBodyStream { captured.httpBody = Data(reading: stream) }
+        Self.lock.withLock { Self.recorded[id, default: []].append(captured) }
+        let input = captured
+        Task {
+            do {
+                let (status, headers, body) = try await handler(input)
+                lifecycle.withLock {
+                    guard !stopped else { return }
+                    client?.urlProtocol(self, didReceive: HTTPURLResponse(url: input.url!, statusCode: status,
+                        httpVersion: "HTTP/1.1", headerFields: headers)!, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: body)
+                    client?.urlProtocolDidFinishLoading(self)
+                }
+            } catch {
+                lifecycle.withLock { if !stopped { client?.urlProtocol(self, didFailWithError: error) } }
+            }
+        }
+    }
+    override func stopLoading() { lifecycle.withLock { stopped = true } }
+}
+
+struct ArticleHTTPFixture {
+    let session: URLSession
+    let id: String
+    let client: APIClient
+    init(handler: @escaping ArticleStubURLProtocol.Handler) {
+        (session, id) = ArticleStubURLProtocol.session(handler)
+        client = APIClient(endpoint: testEndpoint, token: "test-token", session: session, maxNetworkRetries: 0)
+    }
+    var requests: [URLRequest] { ArticleStubURLProtocol.requests(id) }
+    func close() { session.invalidateAndCancel(); ArticleStubURLProtocol.remove(id) }
+}
+
+@MainActor
+func waitForArticleRequest(_ predicate: () -> Bool) async {
+    for _ in 0..<1000 {
+        if predicate() { return }
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+    Issue.record("等待测试请求超时")
+}

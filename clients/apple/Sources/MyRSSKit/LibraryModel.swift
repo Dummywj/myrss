@@ -29,6 +29,11 @@ public final class LibraryModel {
 
     public var unreadCount: Int { subscriptions.reduce(0) { $0 + $1.unreadCount } }
 
+    public func adjustUnreadCount(subscriptionId: String, by delta: Int) {
+        guard let index = subscriptions.firstIndex(where: { $0.id == subscriptionId }) else { return }
+        subscriptions[index].unreadCount = max(0, subscriptions[index].unreadCount + delta)
+    }
+
     public var groupTree: [GroupNode] {
         func nodes(parent: String?, ancestors: Set<String>) -> [GroupNode] {
             groups.filter { $0.parentId == parent && !ancestors.contains($0.id) }

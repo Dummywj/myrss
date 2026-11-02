@@ -201,3 +201,100 @@ xcrun simctl list runtimes
 - `clients/apple/Tests/MyRSSKitTests/LibraryTests.swift`
 - `clients/apple/Tests/MyRSSKitTests/JobPollerTests.swift`
 - `clients/apple/Tests/MyRSSKitTests/JobsModelTests.swift`
+
+# 阶段 3 验收记录
+
+验证日期：2026-11-02。基线分支 `feat/apple-client`，基线 HEAD `959c1e9`；本阶段只修改 `clients/apple/`，没有提交、推送、reset、clean 或切换分支。环境为 macOS arm64、Xcode 27.2（27B52）、Apple Swift 6.4.2；iOS 27.2 Simulator 运行时（24B8117）已安装，部署目标继续为 macOS 14 / iOS 17。
+
+## 已实现
+
+- 增加文章列表、详情和状态 PATCH 端点。`ArticleScope` 的互斥枚举保证订阅和分组筛选不会同时发送；仅未读发送 `is_read=false`，收藏发送 `is_starred=true`，全部订阅不发送范围筛选。
+- `ArticlesModel` 使用可取消 Task 与 revision 管理列表请求。切换筛选立即清空列表和游标；晚完成的旧请求不能覆盖当前筛选。刷新保留已展示内容并从第一页读取，分页只使用当前筛选的游标，重复并发加载只发一个请求，末页停止，分页失败原位重试，`400 invalid_cursor` 自动重新查询第一页。
+- 空列表、超时、401、404 和 429 均有中文状态。错误不会用加载遮罩盖住已有文章；429 显示 Retry-After 秒数，列表、详情和状态重试不会早于该时间发送。
+- 列表与详情共享文章状态。已读 / 收藏先乐观更新，随后采用服务端返回的两个状态；同一文章串行写入，尚未提交的操作叠加显示，最后一次响应确定最终状态。失败移除对应乐观修改；超时、网络错误、5xx 或响应解码不确定时额外读取详情核对服务端状态，之后才处理下一笔写入。
+- 已读变化本地调整 LibraryModel 的订阅未读数，服务端确认或失败回滚也相应调整；已退订收藏文章的 `subscription_id=null` 不调整订阅计数。仅未读列表中标记已读不会立即移除行，下一次刷新才更新结果集合。
+- `ArticleDetailModel` 读取详情后自动提交 `is_read=true`，自动已读失败保留正文并显示可重试的错误；404 明确显示“文章不存在或已无权访问”。列表 / 详情在写入之前启动的读取不能覆盖已确认的新状态。
+- macOS 为侧栏 / 文章列表 / 阅读详情三栏，iOS 为 NavigationStack 三层导航。提供收藏入口、仅未读开关、自动翻页、下拉刷新、前台重新查询、已读 / 收藏菜单与 iOS 滑动操作。行中显示来源、时间、摘要和状态；发布日期为空时标注“首次收录”。
+- 阅读器显示标题、作者、来源、日期和状态按钮；按钮在窄宽度或大字体下可纵向排列。HTML 使用 WKWebView，`allowsContentJavaScript=false`、`loadHTMLString` 的 `baseURL=nil`、非持久 websiteDataStore，CSP 为 `default-src 'none'; img-src https: data:; style-src 'unsafe-inline'`。只放行初始 about:blank 主框架文档导航，用户点击的 http / https 链接通过系统 openURL 打开，其他导航取消。CSS 适配深浅色、动态字号、阅读宽度和图片最大宽度；无 HTML 时使用原生纯文本，无正文时明确提示，原文地址缺失时禁用打开按钮。
+
+## 自动化测试
+
+```sh
+swift test --package-path clients/apple
+```
+
+最终退出码 **0**，测试编译无 warning，完整日志 `/tmp/myrss-phase3-test.log`；最终汇总行：
+
+```text
+✔ Test run with 89 tests in 11 suites passed after 0.042 seconds.
+```
+
+结果为 **89 通过，0 失败**，较阶段 2 新增 27 项测试。新增测试覆盖：
+
+- 全部 / 订阅 / 分组 / 收藏的查询映射，互斥范围筛选、仅未读、游标转义、默认与指定 limit。
+- 连续跟随游标直到 null；并发 loadMore 去重；切换筛选立即清空列表与游标、取消旧分页且旧完成不能改写新结果；分页失败保留内容并复用游标重试；失效游标从第一页重载；普通刷新保留当前内容且不复用旧游标。
+- PATCH 仅发送修改字段；乐观状态可在响应之前观察，服务端返回不同状态时以返回值为准；失败回滚并重试，未读数先减 / 撤销 / 再次提交，标记未读加回，相同已读值不重复计数；未读行刷新前保留；null 订阅不计数。
+- 同一文章连续读写串行提交，读与收藏并发、同字段后续失败恢复前次确认值；请求超时后重新读取已提交状态；排队的写入也遵循 Retry-After。
+- 详情可空 HTML / 文本 / 订阅 / 发布时间 / 作者解码，打开时自动发送绝对已读 PATCH，自动已读失败可见且可重试，404 精确文案，401 将已连接的内存连接模型转为令牌失效。
+- 写入前启动的列表读取不能覆盖已确认状态；HTML 的 CSP、字体、主题、阅读宽度和图片样式；仅初始 about:blank 主框架放行，用户网页链接交给系统浏览器，脚本 / data / file / mailto / 非初始空白导航取消。
+
+HTTP 全部使用隔离的 URLProtocol 桩、假地址和假令牌；异步 URLProtocol 用 gate 暂停响应以验证并发与中间状态，不使用真实服务。连接路由测试使用 InMemoryTokenStore 与独立 UserDefaults suite。没有读取、打印、修改或删除真实 Keychain 项，没有启动 App，也没有访问用户已保存的服务配置。
+
+开发中测试曾发现失效游标重载会取消它自己创建的新请求；现已在建立新的第一页请求前释放旧任务引用，该行为由实际分页测试覆盖并通过。最终测试日志对应修复后的版本。
+
+## 两端构建与 warning 列表
+
+macOS：
+
+```sh
+xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
+  -configuration Debug -destination 'platform=macOS' \
+  -derivedDataPath /tmp/myrss-dd build
+```
+
+退出码 **0**，`** BUILD SUCCEEDED **`；日志 `/tmp/myrss-phase3-macos-build.log`。
+
+iOS Simulator：
+
+```sh
+xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
+  -configuration Debug -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath /tmp/myrss-dd CODE_SIGNING_ALLOWED=NO build
+```
+
+退出码 **0**，`** BUILD SUCCEEDED **`；日志 `/tmp/myrss-phase3-ios-build.log`。两端均完整编译 MyRSSKit、MyRSSUI 与 App；Simulator 构建覆盖 iOS 条件编译分支。
+
+每端均只有以下 **1 条 warning**，无 Swift 编译 warning 或 error：
+
+```text
+appintentsmetadataprocessor: warning: Metadata extraction skipped, no AppIntents.framework dependency found
+```
+
+`git diff --check` 通过。构建与测试没有启动 App，编译成功不代表完成界面交互或真实服务验收。
+
+## 未验证的界面交互
+
+未运行 macOS App 或 iOS Simulator 中的 App，未进行真实服务联调。侧栏选中与三栏联动、iPhone 导航 / 滑动、实际滚动触底和下拉刷新、前后台切换、WebKit 初始文档呈现与外部浏览器跳转、正文空值回退、暗色模式 / 大字号 / VoiceOver 的实际效果仍需人工检查。安全策略的自动化证据是 HTML 生成与导航决策的纯函数测试；JavaScript 配置和 WKWebView 接线已由两端编译验证，尚未通过运行时界面测试验证。没有把模型桩测试或构建描述为端到端 UI 验收。
+
+## 本阶段文件
+
+修改（5 个）：
+
+- `clients/apple/Sources/MyRSSKit/Models.swift`
+- `clients/apple/Sources/MyRSSKit/LibraryModel.swift`
+- `clients/apple/Sources/MyRSSUI/LibraryView.swift`
+- `clients/apple/README.md`
+- `clients/apple/VALIDATION.md`
+
+新增（10 个）：
+
+- `clients/apple/Sources/MyRSSKit/Endpoints+Articles.swift`
+- `clients/apple/Sources/MyRSSKit/ArticlesModel.swift`
+- `clients/apple/Sources/MyRSSKit/ArticleDetailModel.swift`
+- `clients/apple/Sources/MyRSSKit/ArticleHTML.swift`
+- `clients/apple/Sources/MyRSSUI/ArticlesView.swift`
+- `clients/apple/Sources/MyRSSUI/ArticleReaderView.swift`
+- `clients/apple/Sources/MyRSSUI/ArticleWebView.swift`
+- `clients/apple/Tests/MyRSSKitTests/ArticleTestSupport.swift`
+- `clients/apple/Tests/MyRSSKitTests/ArticlesTests.swift`
+- `clients/apple/Tests/MyRSSKitTests/ArticleDetailTests.swift`
