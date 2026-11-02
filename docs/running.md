@@ -55,11 +55,11 @@ Worker 的 `MYRSS_TRUSTED_RSSHUB_ID` 标识实例；`MYRSS_TRUSTED_RSSHUB_URL` �
 `feeds.collection_mode` 是共享源属性，默认 `rss`；`browser` 模式将公开页面 URL 保存在 `browser_target_url`，供后续浏览器 Worker 使用。本阶段尚未运行浏览器 Worker：手动刷新会在子项报告 `browser_worker_unavailable`，定时刷新跳过这些源；HTTP 失败不会自动切换模式。管理员在服务器终端执行（不要在本阶段对生产数据运行）：
 
 ```bash
-myrss feed-mode <feed_id|feed_url> --mode browser --target-url https://example.com/public-page
+myrss feed-mode <feed_id|feed_url> --mode browser --target-url https://www.zhihu.com/people/deepseek-75/activities
 myrss feed-mode <feed_id|feed_url> --mode rss
 ```
 
-CLI 校验浏览器目标为公网 HTTP(S) 地址，切换时使排队或运行中的旧任务失效、清除 ETag / Last-Modified 与冷却状态，保留文章、阅读与收藏状态。共享 Feed 的切换会影响所有订阅它的用户。模式字段不在公开 HTTP 接口中新增；对外 `feed_url`、Feed ID 与订阅 ID 保持原样。
+CLI 校验浏览器目标为白名单内的公网 HTTP(S) 地址，切换时使排队或运行中的旧任务失效、清除 ETag / Last-Modified 与冷却状态，保留文章、阅读与收藏状态。共享 Feed 的切换会影响所有订阅它的用户。模式字段不在公开 HTTP 接口中新增；对外 `feed_url`、Feed ID 与订阅 ID 保持原样。
 
 ## 自动化验证
 
@@ -83,7 +83,7 @@ CLI 校验浏览器目标为公网 HTTP(S) 地址，切换时使排队或运行�
 .venv/bin/python -m myrss.agent_validation --task examples/browser-agent-task.json --observations examples/browser-agent-observations.json --result examples/browser-agent-result.json
 ```
 
-`valid=false` 时根据报告修正候选再运行；实际 Pi 工具调用尚未接入。示例 observations 是开发样本，生产应由执行网关写入可信观察记录，不能让 Agent 自己编写。详见 [Agent 契约](agent-contract.md)。
+`valid=false` 时根据报告修正候选再运行；本地 Pi 原型见下文（当前安装版本阻止 live）。示例 observations 是开发样本，生产应由执行网关写入可信观察记录，不能让 Agent 自己编写。详见 [Agent 契约](agent-contract.md)。
 
 ## 手动验收闭环
 
@@ -127,3 +127,23 @@ status 返回 Worker 心跳、是否在最近 60 秒内在线、排队与运行�
 3. 用更新后的 Compose 启动轻量 RSSHub、API 和 Worker，核实 RSSHub 无端口映射；检查转发规则仍阻止局域网直连容器网段，不增加 Cloudflare 路由。
 4. 检查健康状态、Worker 心跳、公开路由 RSS，以及普通源采集、手动刷新和已读 / 收藏读取；确认公开 URL、ID 和用户数据均保留。
 5. 回滚时先停新 Worker，切回旧应用版本与 Compose 配置，移除 RSSHub 服务；如确需回滚表结构，用新镜像执行 `alembic downgrade 4fb0826bd568`，该操作只删除新增模式与目标字段，保留文章和阅读状态。先导出模式配置以便以后恢复。只有数据损坏才使用已验证备份恢复，并在恢复前停写、另存故障现场。
+
+
+## 浏览器第 2 阶段开发入口（宿主机、默认关闭）
+
+使用 cherry-lite-ts 宿主机 TigerVNC :10 中用户已登录的 Chrome Default profile 和 OpenCLI 扩展，不启动容器浏览器、不新建 profile、不修改 daemon。登录状态留在 Chrome；Pi 使用已有 DeepSeek 凭据，不输出或复制凭据。执行用户必须为管理员，这是本地命令，不是公开 API。
+
+默认完全离线：不查询 DNS、不启动 Pi/OpenCLI、不碰 Chrome、不访问数据库：
+
+    .venv/bin/myrss browser-run --target-url https://www.zhihu.com/people/deepseek-75/activities
+    .venv/bin/myrss browser-run --dry-run --target-url https://www.zhihu.com/people/deepseek-75/activities
+
+只有显式 --live 会尝试运行；**当前 OpenCLI 2.0.2 / 扩展 1.0.26 缺少 fresh-only 标签页保证，在 Pi/Chrome 前返回 failed、browser_unavailable、0 条目（退出码 1）**。不要删除 prepare() 限制。修复底层能力并审核后，真实运行还需用户明确同意，因为会打开标签页并调用 DeepSeek。试运行前必须离线测试全绿、提交推送，再请求批准。
+
+管理员可用 MYRSS_BROWSER_TARGET_HOSTS 设置主机白名单 JSON 数组，默认值为 ["www.zhihu.com","zhihu.com","space.bilibili.com","www.bilibili.com"]；feed-mode 与 runner 都使用它。只接受管理员目标，模型无任意 URL、JS、shell、子命令、路径或请求头参数。登录/验证码由用户在虚拟桌面自行处理。
+
+输出仅含校验报告和 BrowserResult 摘要：状态、条目数、issue code、execution_error、观察数、tab_closed 和 network_enforcement；不打印全文、请求头、Cookie、令牌、原始 RPC 或子进程 stderr。不写数据库或改订阅。所有工具计入动作数，滚动额外计滚动数，最多 3 次校验；追加证据不重置次数，最终提交最后批准候选相同字节。清理失败返回 cleanup_failed。
+
+当前网络能力只有 top_level_pre_post_only：初始 URL/观察前后检查白名单、同源及公网 DNS，无法拦截子资源、DNS rebinding、中间重定向，这些请求在事后发现前可能已发生。扩展允许的 CDP 不含 Fetch 暂停/继续能力。详见 architecture.md 的已核实安装版本限制；不放宽限制、不改用户 Chrome/网络配置。
+
+离线测试使用 tests/fixtures/browser/fake_pi.py 和 fake_opencli.py，不调用 DeepSeek、不访问网站、不碰 Chrome；覆盖越权、注入、预算、进程组终止、导航、校验和证据追加、脱敏与清理。业务测试只用专用 _test 数据库。第 3 阶段需 fresh-only 浏览器接口、逐请求拦截、批准后真实试运行、证据/候选/回执持久化与崩溃恢复、调度/租约、正文对账/净化/去重和媒体策略；部署第 1 阶段不会自动启用原型。

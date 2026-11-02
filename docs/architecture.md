@@ -107,11 +107,35 @@ API 与 Worker 可以在同一台服务器分别启动。优先使用 Docker Com
 
 ## 6. 浏览器适配边界
 
-管理员已可用 `myrss feed-mode` 为共享源设置 `browser` 模式和公开页面目标；切换使旧代次任务失效并清除 HTTP 条件请求缓存，保留文章及用户状态。第二阶段才实现 Pi + DeepSeek 浏览器采集运行时。HTTP 失败不会默认启动浏览器。浏览器并发初始为 1，使用单独期限和进程控制。
+管理员已可用 `myrss feed-mode` 为共享源设置 `browser` 模式和公开页面目标；切换使旧代次任务失效并清除 HTTP 条件请求缓存，保留文章及用户状态。第二阶段提供默认关闭的 Pi + DeepSeek 本地原型，不接入采集调度。HTTP 失败不会默认启动浏览器。浏览器并发初始为 1，使用单独期限和进程控制。
 
 适配器应将错误区分为登录过期、验证码、页面结构变化、超时、不可访问；人工处理状态通过任务接口显示。不得把用户上传 URL 拼入 shell 命令执行。
 
-动态站点可由 Pi + DeepSeek 决策，通过受限 OpenCLI 工具执行。消息格式、读取边界、图文内容块和媒体元数据见 [Agent 契约](agent-contract.md)。契约和校验器已定义，运行时工具隔离、模型调用与媒体持久化尚未接入。
+动态站点可由 Pi + DeepSeek 决策，通过受限 OpenCLI 工具执行。消息格式、读取边界、图文内容块和媒体元数据见 [Agent 契约](agent-contract.md)。契约和校验器已定义；受限运行时见下文，持久化与调度仍未接入。
+
+### 第 2 阶段：本地执行原型（默认关闭）
+
+入口 myrss browser-run --target-url URL 默认 dry-run；必须显式 --live 才尝试运行，不读写数据库、不改变订阅、不新增 Compose 服务，也不自动启动宿主机 Worker。现有 browser_worker_unavailable 行为保留。运行环境是宿主机 cherry-lite-ts 上 TigerVNC :10 的用户 Chrome Default profile，沿用浏览器登录状态；不是容器、隔离 profile 或独立网络命名空间。DeepSeek 凭据由 Pi 已有配置读取，不进入参数、BrowserTask、日志或仓库。
+
+执行链为 Python runner → Pi 1.4.0 RPC → 仓库固定可信扩展 → 私有 Unix socket → Python 网关 → 固定 OpenCLI argv。runner 唯一持有 Pi JSONL 控制通道；扩展仅能传递 6 个固定工具，不能执行 shell。默认 bash/read/write/edit、MCP、扩展自动发现、skills、context files 和 prompt templates 全部禁用。精确工具清单和说明生成到现有 BrowserTask.tool_instructions，消息 v1.0 与两个 Schema 不变。
+
+工具只有 browser.open_target、browser.read_page、browser.wait、browser.scroll、browser.network、browser.validate_result。模型不能传 URL、shell、JS、路径、请求头、selector 或子命令。网关读取使用固定常量表达式（可见正文、链接、图片 currentSrc/尺寸、Performance 资源 URL 元数据），模型无 OpenCLI eval 权限；不读 Cookie、storage、脚本状态、表单值、认证头或网络响应正文。返回按字段选择、再移除敏感字段/参数与明显凭据文本，单次返回最多 64 KiB；这不是任意页面中全部隐秘信息的自动识别保证。页面内容始终为不可信数据。
+
+只允许 Agent 自己新建的后台标签页，不能绑定、列出、读取或操作用户其他标签页；成功、失败、超时都必须清理自己的标签页。只读，不登录、发帖、评论、点赞、关注、私信、上传、填写表单或修改设置；登录/验证码必须由用户在虚拟桌面处理，结果报告 requires_login / requires_attention。每个宿主用户共享文件锁，全局并发 1；每个运行只有一个 owned tab。锁不协调其他程序直接使用 Chrome，同一 Unix 用户不是恶意本地进程的隔离边界。
+
+管理员白名单 MYRSS_BROWSER_TARGET_HOSTS 默认 www.zhihu.com、zhihu.com、space.bilibili.com、www.bilibili.com。feed-mode 写入目标和运行入口都检查主机；运行继续检查同源（scheme/host/port）与现有公网 DNS 规则，拒绝 loopback、私网、link-local、元数据地址，不使用 RSSHub 私网例外。开发命令的 URL 是管理员对 feed-mode 目标的手动等价指定，不从模型或网页取得；因为不访问数据库，本原型不验证它与某条 Feed 记录相等。
+
+预算在每次工具调用前原子扣减：动作数、滚动数、最多 3 次校验，使用同一 monotonic 绝对期限。候选 JSON、流式文本、RPC 记录、IPC 输入与工具返回均有字节上限；超限先发 abort，再 TERM/KILL 整个 Pi 进程组，OpenCLI 子进程组同样受期限约束。标签页清理有独立最多 10 秒期限，不因任务预算耗尽跳过；无法确认清理时报告 cleanup_failed。
+
+证据由 runner 分配 ID，仅保留过滤 URL、动作、规范化值的 SHA-256 与字节数。CandidateReview.append_observations 需要 runner 的对象能力，追加观察撤销旧批准但不重置 3 次配额。最终 accept 再校验并比较最终 assistant 原始 UTF-8 字节 SHA-256，任何重排/空白修改都需重新校验。校验只验证协议和证据引用，不证明正文忠实；没有持久化、崩溃恢复、发布或媒体下载。
+
+### 已核实的安装版本限制（live 阻断）
+
+静态读取 OpenCLI 2.0.2 和扩展 1.0.26 源码，无需连接 Chrome：扩展 CDP_ALLOWLIST 没有 Fetch.enable、Fetch.continueRequest、Fetch.failRequest，也没有 Fetch.requestPaused 转发。因此无法实现所有导航/iframe/XHR/fetch/图片/重定向的事前公网过滤。原型只在显式导航前和观察前后检查顶层 URL/DNS；跨站/private 跳转发现后丢弃观察并返回 navigation_blocked，但浏览器可能已发出请求；看不到瞬时跨站后返回原站的中间链路，也不能固定 Chrome DNS，仍有 DNS rebinding、子资源 SSRF 与重定向竞态风险。不得称为完整请求拦截。
+
+首次 browser tab new / browser open 建立会话会调用 createOwnedTabLeaseUnlocked，可能复用既有 OpenCLI group 的可调试页面；--tab 内部验证会枚举该窗口标签页。它们不能证明“只碰自己新建的标签页”，因此真实 OpenCLI backend 的 prepare() 在打开页面和启动 Pi 前固定失败，返回 browser_unavailable，**没有配置或命令行绕过开关**。假进程测试完整链路，不能作为真实 Chrome 隔离已成立的证明。
+
+browser close 默认仅释放并保留复用空白占位页；OPENCLI_CLOSE_OWNED_TAB=1 才执行 close-owned-tab，真正移除 owned 标签页。browser open 自动启用含 requestHeaders/响应预览的 capture，原型改用固定 browser tab new 加管理员目标，不调用 browser network，只读 Performance 元数据。live 仍因所有权限制禁用。后续需经用户另行同意升级/扩展 fresh-only、精确单标签所有权与 Fetch 暂停事件接口，再明确批准试运行；本阶段不改 Chrome 参数、profile、扩展或 daemon。
 
 ## 7. 必要的安全与运维约束
 
