@@ -88,7 +88,7 @@ assets 返回绝对 HTTP(S) URL，不能返回相对路径、data URL、blob URL
 
 ### Agent 主动校验与修正
 
-每次最终输出前，Agent 必须主动调用校验程序。顺序固定为“读取 → 生成候选 JSON → 调用校验 → 根据错误修正 → 再校验 → 提交通过校验的原始 JSON”。可信执行指令见 [browser-agent-instructions.md](browser-agent-instructions.md)。
+每次最终提交前，Agent 必须主动调用校验程序。运行时顺序固定为“读取 → 生成候选 JSON → 调用校验 → 根据错误修正 → 再校验 → 显式提交通过校验的候选句柄”。运行器保存并接收原始 JSON，不依赖模型在最后回复中再次逐字输出。可信执行指令见 [browser-agent-instructions.md](browser-agent-instructions.md)。
 
 已实现的开发命令：
 
@@ -118,15 +118,19 @@ assets 返回绝对 HTTP(S) URL，不能返回相对路径、data URL、blob URL
 
 错误反馈包含字段位置、稳定错误码和说明，不回显完整正文、URL 中的凭据或原始输入。跨字段关系错误可能定位到整个对象 `$`，错误说明指出具体关系。不能通过删除真实内容、编造证据或降低完整性标记来规避问题；应补读页面或诚实报告采集限制。
 
-成功报告包含 `valid=true`、`candidate_sha256`、`next_action=submit_exact_candidate`、`result_status` 和已经检查的类别。`valid=true` 不等于采集 succeeded：一份准确描述登录失败的结果也应能通过协议校验。
+无状态 CLI 成功报告包含 `valid=true`、`candidate_sha256`、`next_action=submit_exact_candidate`、`result_status` 和已经检查的类别；CLI 不生成受信提交凭据。运行器的有状态校验另返回 `candidate_ref`（64 位随机小写十六进制字符串）、`next_action=submit_candidate_ref` 和 `attempts_remaining`。`valid=true` 不等于采集 succeeded：一份准确描述登录失败的结果也应能通过协议校验。
 
 ### 服务端最终提交校验门
 
-`CandidateReview` 是已实现、待接入执行器的校验门。执行器为每个任务持有一个实例，Agent 调用其 check 方法；尝试计入原任务的时间和动作预算，并且最多 3 次。失败后允许修正，耗尽时返回 stop_and_report。上下文由执行器提供，Agent 不能修改 task 或 observed_ids。
+`CandidateReview` 已接入 opt-in Pi 运行器。执行器为每个任务持有一个实例，`browser_validate_result({candidate: string})` 调用其 check 方法；尝试计入原任务的绝对期限和动作预算，并且最多 3 次。失败后允许修正，无效候选耗尽次数时返回 stop_and_report。上下文由执行器提供，Agent 不能修改 task 或 observed_ids。
 
-只有最近一次 check 成功且 SHA-256 与最终原始字节一致时，执行器的 accept 方法才会再次独立校验并接收；跳过主动校验、修改通过校验的输出、伪造成功报告、重复提交都会被拒绝。修改空白和重新格式化也需重新 check。成功结果随后一次校验失败会撤销之前的接收资格。
+成功 check 在运行器内保留同一原始 UTF-8 bytes、SHA-256 和随机 candidate_ref。Agent 必须显式调用 `browser_submit_result({candidate_ref: string})`；只能传该字段，不能附加任务、证据、候选文本或路径。受信 submit 查询最近批准快照，并将保存的同一 bytes 交给原 accept 方法；accept 比较摘要，重新验证结构、任务绑定、输出预算、媒体/条目引用和证据 ID，再一次性接收。回执包含 submitted=true、task_id、candidate_sha256、content_verification=not_performed、next_action=stop，不包含全文。
 
-CLI 报告中的摘要只是内容标识，不能充当可信凭证；不允许 Agent 自报“已通过校验”替代执行器内存中的状态。生产执行器需保存或在进程重启后恢复校验次数与任务预算，不能通过重启无限重试。校验失败且不能修复时，由执行器记录 validation_failed，不把无效结果入库。
+每次 check（包括失败或超出次数）以及提交前新增观察均撤销旧快照；重新校验相同 bytes 也生成新句柄，因此引用绑定当前任务实例与观察代次。其他任务/运行、伪造、过期、未校验、已撤销或重复引用均拒绝，保存 bytes 被篡改也拒绝。第 3 次校验成功后允许提交，但第 4 次校验会使整轮超预算。提交计入动作预算并受同一绝对期限限制；提交后任何工具调用使整轮失败。运行器仍等待 agent_settled、复查顶层 URL/DNS、期限与输出上限，后续错误或清理失败仍返回失败，不发布暂存结果。
+
+最终助手文字仅用于 RPC 生命周期及输出上限检查，不能替换快照；没有显式提交则拒绝，即使最后文字恰好等于候选也不自动接收。只支持旧版“校验后输出 JSON”的 Pi 提示/夹具必须更新为提交工具握手。BrowserTask/BrowserResult v1.0、两个 JSON Schema、CLI 文件校验和 Python accept(raw) 接口不变；受限 Pi 工具精确清单从 6 个增加为 7 个，新增项不提供浏览器/系统权限。
+
+CLI 报告中的摘要只是内容标识，不能充当可信凭证；不允许 Agent 自报“已通过校验”替代执行器内存中的状态。句柄/快照仅在本轮内存有效，尚无持久化或进程重启恢复。生产接入前需保存并恢复校验次数与任务预算，不能通过重启无限重试。校验/提交失败且不能修复时，由执行器记录 validation_failed，不把无效结果入库。
 
 证据 ID 存在只能证明工具记录可追溯，不能证明 Agent 没有篡改文本。后续执行网关还需核对记录的 URL、DOM / 网络提取值和可选内容摘要；未验证结果不能直接发布。
 

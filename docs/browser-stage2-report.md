@@ -144,3 +144,25 @@ DeepSeek API 的 function name 只接受字母、数字、下划线和连字符�
 - 本次仅文档追加；未部署、未触碰运行数据库或订阅、未修改主检出或 clients/apple。临时观测文件清理后不作为运行配置留存。
 - 本报告按正常提交推送到 `origin/feature/server-rsshub-browser-worker`；最终提交 SHA 见本文件 `git log` 及本次 worker_done。
 - 后续若要再做真实运行，需要新的明确授权；现有安全门继续保留。非空条目真实性验证、原生 fresh-only/请求拦截与第 3 阶段持久化/调度事项仍待完成。
+
+## 候选引用显式提交修复（离线阶段）
+
+起点 `0f0849abcda94b186ef6f8105f7f63794f0da6d8`，工作目录仍为独立 myrss-rsshub 检出。新进程工具上下文实际为 `danger-full-access` / `approval_policy=never`；在 /tmp 和工作区外 /home/yuweijie 成功创建、读回、删除临时探针，进程状态 NoNewPrivs=0 / Seccomp=0。起始工作区干净，分支正确；祖先及检出内未发现适用 AGENTS.md/CLAUDE.md。此阶段没有调用 Chrome/OpenCLI/DeepSeek、访问真实站点或操作运行数据库/订阅，也没有部署。
+
+根因：旧门仅保存获批 bytes 的摘要，最终 accept 的输入来自模型再次输出的助手文字；模型可以在结构校验成功后重新写出不同字节。`48cbcaf` 先独立提交离线复现：同一 Pi/OpenCLI fixture 完成两条观察、一次 valid=true 校验，最后改写 page_title，accept 拒绝并返回 0 条。该样本明确包含内容改写，不假设历史 live 仅发生空白变化，也不把历史候选通过当作 live 成功。
+
+实现提交 `722ca158c4193b9e5c48cd0f0a9e3273752ad091`：
+
+- CandidateReview 成功 check 保存不可变原始 bytes、SHA-256、随机 64 位十六进制 candidate_ref；每次 check 替换旧快照，新增观察撤销批准，次数不重置。
+- 新增唯一受限工具 browser_submit_result / 逻辑 browser.submit_result，仅接受 `{candidate_ref: string}`。受信 submit 选中当前任务/观察代次的最近快照，将保存的同一 bytes 交给原 accept，再做摘要及完整契约/引用复验；不解析重排模型最后文本、不自动提交未明确选择的候选。
+- 显式提交计入动作数、绝对期限；最多 3 次校验不变，第3次有效候选仍可提交。未校验、旧/跨任务/伪造/过期句柄、篡改 bytes、超预算、重复提交拒绝；提交后任何工具调用使整轮失败。仍需 agent_settled、最终顶层 URL/DNS/期限/输出检查及确认清理，后续失败不交付暂存结果。
+- 固定系统提示、task.tool_instructions、可信扩展及精确 allowlist 同步为 7 个工具，仅增加提交握手，没有新增浏览器或通用系统能力。BrowserTask/BrowserResult v1.0、两个 Schema、CLI 和 Python accept(raw) 接口保持兼容；旧“校验后最终输出 JSON”运行方式必须改为显式提交。无状态 CLI 的 submit_exact_candidate 报告不产生可信句柄。
+
+离线结果：
+
+- 旧失败 fixture 继续稳定拒收（valid=true → 最终改写 → validation_failed / 0条）。新 snapshot/submitted_rewrite fixture 均显式提交通过，接收1条中文标题及其观察链接；监视 check 和 accept 的参数，原始 UTF-8、缩进、尾换行及 SHA-256 完全相同，即使最终助手只回复确认文字或改写候选也不会替换已提交快照。此结论仅适用于离线样本，不构成真实站点采集验收。
+- `.venv/bin/pytest -q tests/test_agent_validation.py tests/test_browser_runtime.py tests/test_agent_contract.py`：初次修复回归 **121 passed**；追加失效期限/非法引用等边界后全量 `.venv/bin/pytest -q` **188 passed、1个既有 Starlette/httpx 弃用警告，49.09秒**。包括跨任务/跨运行、同字节重新校验、失败重检/第四次校验撤销、补观察、bytes/结构/证据故障注入、第三次成功提交、动作不足、提交后流上限、重复提交及提交后工具拒绝。
+- `.venv/bin/ruff check myrss tests migrations`、`git diff --check` 通过；重新运行 schema exporter，contracts 无差异。已安装 Pi 的 loadExtensions 在 /tmp 离线装载固定扩展，errors=[]，精确注册7个工具，没有启动模型或浏览器。
+- alembic check 先断言显式使用的数据库名以 `_test` 结尾，仅对该测试库运行，结果 No new upgrade operations detected；未输出连接信息。
+
+此阶段尚未做修复后的真实站点/生产验收，内容真实性仍是 not_performed；未接入调度、持久化或入库，默认 dry-run 与已部署 phase1 的 browser_worker_unavailable 不受本阶段改变。协调端随后转达新的用户持续联调授权，允许后续单独阶段真实读取现有源并接入刷新链路；离线结果与之后的真实/部署结果分开记录，部署仍须协调端审核具体实现后指示。

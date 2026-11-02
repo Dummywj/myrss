@@ -117,9 +117,9 @@ API 与 Worker 可以在同一台服务器分别启动。优先使用 Docker Com
 
 入口 myrss browser-run --target-url URL 默认 dry-run；必须显式 --live 才尝试运行，不读写数据库、不改变订阅、不新增 Compose 服务，也不自动启动宿主机 Worker。现有 browser_worker_unavailable 行为保留。运行环境是宿主机 cherry-lite-ts 上 TigerVNC :10 的用户 Chrome Default profile，沿用浏览器登录状态；不是容器、隔离 profile 或独立网络命名空间。DeepSeek 凭据由 Pi 已有配置读取，不进入参数、BrowserTask、日志或仓库。
 
-执行链为 Python runner → Pi 1.4.0 RPC → 仓库固定可信扩展 → 私有 Unix socket → Python 网关 → 固定 OpenCLI argv。runner 唯一持有 Pi JSONL 控制通道；扩展仅能传递 6 个固定工具，不能执行 shell。默认 bash/read/write/edit、MCP、扩展自动发现、skills、context files 和 prompt templates 全部禁用。精确工具清单和说明生成到现有 BrowserTask.tool_instructions，消息 v1.0 与两个 Schema 不变。
+执行链为 Python runner → Pi 1.4.0 RPC → 仓库固定可信扩展 → 私有 Unix socket → Python 网关 → 固定 OpenCLI argv。runner 唯一持有 Pi JSONL 控制通道；扩展仅能传递 7 个固定工具，不能执行 shell。默认 bash/read/write/edit、MCP、扩展自动发现、skills、context files 和 prompt templates 全部禁用。精确工具清单和说明生成到现有 BrowserTask.tool_instructions，消息 v1.0 与两个 Schema 不变。
 
-工具只有 browser.open_target、browser.read_page、browser.wait、browser.scroll、browser.network、browser.validate_result。模型不能传 URL、shell、JS、路径、请求头、selector 或子命令。网关读取使用固定常量表达式（可见正文、链接、图片 currentSrc/尺寸、Performance 资源 URL 元数据），模型无 OpenCLI eval 权限；不读 Cookie、storage、脚本状态、表单值、认证头或网络响应正文。返回按字段选择、再移除敏感字段/参数与明显凭据文本，单次返回最多 64 KiB；这不是任意页面中全部隐秘信息的自动识别保证。页面内容始终为不可信数据。
+工具只有 browser.open_target、browser.read_page、browser.wait、browser.scroll、browser.network、browser.validate_result、browser.submit_result。模型不能传 URL、shell、JS、路径、请求头、selector 或子命令。网关读取使用固定常量表达式（可见正文、链接、图片 currentSrc/尺寸、Performance 资源 URL 元数据），模型无 OpenCLI eval 权限；不读 Cookie、storage、脚本状态、表单值、认证头或网络响应正文。返回按字段选择、再移除敏感字段/参数与明显凭据文本，单次返回最多 64 KiB；这不是任意页面中全部隐秘信息的自动识别保证。页面内容始终为不可信数据。
 
 只允许 Agent 自己新建的后台标签页，不能绑定、列出、读取或操作用户其他标签页；成功、失败、超时都必须清理自己的标签页。只读，不登录、发帖、评论、点赞、关注、私信、上传、填写表单或修改设置；登录/验证码必须由用户在虚拟桌面处理，结果报告 requires_login / requires_attention。每个宿主用户共享文件锁，全局并发 1；每个运行只有一个 owned tab。锁不协调其他程序直接使用 Chrome，同一 Unix 用户不是恶意本地进程的隔离边界。
 
@@ -127,7 +127,7 @@ API 与 Worker 可以在同一台服务器分别启动。优先使用 Docker Com
 
 预算在每次工具调用前原子扣减：动作数、滚动数、最多 3 次校验，使用同一 monotonic 绝对期限。候选 JSON、流式文本、RPC 记录、IPC 输入与工具返回均有字节上限；超限先发 abort，再 TERM/KILL 整个 Pi 进程组，OpenCLI 子进程组同样受期限约束。标签页清理有独立最多 10 秒期限，不因任务预算耗尽跳过；无法确认清理时报告 cleanup_failed。
 
-证据由 runner 分配 ID，仅保留过滤 URL、动作、规范化值的 SHA-256 与字节数。CandidateReview.append_observations 需要 runner 的对象能力，追加观察撤销旧批准但不重置 3 次配额。最终 accept 再校验并比较最终 assistant 原始 UTF-8 字节 SHA-256，任何重排/空白修改都需重新校验。校验只验证协议和证据引用，不证明正文忠实；没有持久化、崩溃恢复、发布或媒体下载。
+证据由 runner 分配 ID，仅保留过滤 URL、动作、规范化值的 SHA-256 与字节数。CandidateReview.append_observations 需要 runner 的对象能力，追加观察撤销旧批准但不重置 3 次配额。成功校验保存原始候选 bytes/摘要，并返回本轮随机 candidate_ref；browser_submit_result 仅接收该句柄，由受信 submit 将保存的同一 bytes 交给 accept 比较 SHA-256 并独立复验。每次校验都替换句柄，失败或新增观察撤销旧批准；跨任务、伪造、过期和重复提交拒绝。提交消耗动作，成功后所有工具关闭；最终助手文字只作生命周期/字节预算检查，不作为结果，没有显式提交即失败。仍等待 agent_settled 并复查顶层 URL/DNS、绝对期限及清理，失败不交付暂存结果。校验只验证协议和证据引用，不证明正文忠实；没有持久化、崩溃恢复、发布或媒体下载。
 
 ### 已核实的安装版本限制（live 阻断）
 
@@ -170,4 +170,4 @@ browser open 自动启用含 requestHeaders/响应预览的 capture，因此绝�
 - [OPML 规范入口](https://opml.org/spec2.opml)
 
 
-DeepSeek API 的 function name 只接受字母、数字、下划线和连字符（官方 create-chat-completion 文档）。因此 Pi 精确白名单为 browser_open_target、browser_read_page、browser_wait、browser_scroll、browser_network、browser_validate_result；可信扩展映射回 browser.open_target 等逻辑名，tool_instructions 同时说明映射，BrowserTask/BrowserResult v1.0 无字段变动。依据：https://api-docs.deepseek.com/api/create-chat-completion/ 的 tools.function.name。已安装 Pi 的 openai-completions.js 原样传 tool.name，无自动转换，不能直接使用带点名字。
+DeepSeek API 的 function name 只接受字母、数字、下划线和连字符（官方 create-chat-completion 文档）。因此 Pi 精确白名单为 browser_open_target、browser_read_page、browser_wait、browser_scroll、browser_network、browser_validate_result、browser_submit_result；可信扩展映射回 browser.open_target 等逻辑名，tool_instructions 同时说明映射，BrowserTask/BrowserResult v1.0 无字段变动。依据：https://api-docs.deepseek.com/api/create-chat-completion/ 的 tools.function.name。已安装 Pi 的 openai-completions.js 原样传 tool.name，无自动转换，不能直接使用带点名字。
