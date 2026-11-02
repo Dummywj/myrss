@@ -1,0 +1,12 @@
+# myrss
+
+自托管 RSS 信息聚合服务。客户端导入 OPML；服务端保存订阅，定时或按需更新 RSS / Atom，并向多个客户端提供文章与阅读状态。
+
+当前处于设计阶段，尚无可运行的服务端代码。
+
+- [服务端功能与架构](docs/architecture.md)
+- [HTTP API 设计](docs/http-api.md)
+
+第一版按个人使用、多端同步设计；保留用户数据边界，暂不提供公开注册。建议采用 Python + FastAPI + PostgreSQL，API 和采集进程分别运行，共用代码和数据库。
+
+先完成标准订阅更新闭环，再接入 Chrome + OpenCLI 的站点适配与全文提取。具体依赖版本在实现时锁定。
