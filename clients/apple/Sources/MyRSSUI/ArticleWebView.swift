@@ -68,6 +68,11 @@ private struct HTMLWebView {
 extension HTMLWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView { makeWebView(context: context) }
     func updateNSView(_ view: WKWebView, context: Context) { update(view, coordinator: context.coordinator) }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: WKWebView, context: Context) -> CGSize? {
+        // The document scrolls inside WebKit. Its current native frame must not
+        // become a minimum height that pushes the reader header/footer offscreen.
+        return CGSize(width: proposal.width ?? 10, height: proposal.height ?? 10)
+    }
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) { view.stopLoading(); view.navigationDelegate = nil }
 }
 #else

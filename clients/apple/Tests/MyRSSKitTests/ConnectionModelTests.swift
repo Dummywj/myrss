@@ -55,9 +55,105 @@ private final class RequestGate: @unchecked Sendable {
     }
 }
 
+/// Instruments only fake credentials. The optional gate proves that a slow
+/// storage provider does not prevent the main actor from rendering progress.
+private final class CredentialProbe: TokenStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var token: String?
+    private var reads = 0
+    private var writes = 0
+    private var deletes = 0
+    private var usedMainThread = false
+    let beforeRead: @Sendable () throws -> Void
+    let failRead: Bool
+
+    init(token: String?, failRead: Bool = false, beforeRead: @escaping @Sendable () throws -> Void = {}) {
+        self.token = token
+        self.failRead = failRead
+        self.beforeRead = beforeRead
+    }
+
+    func readToken() throws -> String? {
+        let value = lock.withLock {
+            reads += 1
+            usedMainThread = usedMainThread || Thread.isMainThread
+            return token
+        }
+        try beforeRead()
+        if failRead { throw CocoaError(.fileReadNoPermission) }
+        return value
+    }
+    func saveToken(_ value: String) throws {
+        lock.withLock {
+            writes += 1; token = value
+            usedMainThread = usedMainThread || Thread.isMainThread
+        }
+    }
+    func deleteToken() throws {
+        lock.withLock {
+            deletes += 1; token = nil
+            usedMainThread = usedMainThread || Thread.isMainThread
+        }
+    }
+    var counts: (reads: Int, writes: Int, deletes: Int, usedMainThread: Bool) {
+        lock.withLock { (reads, writes, deletes, usedMainThread) }
+    }
+}
+
 @Suite("Connection settings lifecycle")
 @MainActor
 struct ConnectionModelTests {
+    @Test func slowStartupKeepsMainActorResponsiveAndReusesLoadedCredentials() async {
+        let gate = RequestGate()
+        let (started, signal) = AsyncStream.makeStream(of: Void.self)
+        let fixture = ConnectionFixture()
+        defer { gate.release(); signal.finish(); fixture.close() }
+        fixture.defaults.set("https://rss.test", forKey: ConnectionModel.serverURLKey)
+        let store = CredentialProbe(token: "fake-startup-token") { signal.yield(()); try gate.wait() }
+        let session = fixture.http.session
+        let model = ConnectionModel(tokenStore: store, defaults: fixture.defaults, makeSession: { session })
+        let load = Task { await model.load() }
+        for await _ in started { break }
+        #expect(model.isAccessingCredentials)
+        #expect(model.endpoint?.displayString == "https://rss.test")
+        #expect(!model.isConfigured)
+        gate.release()
+        await load.value
+        await model.recheckNow()
+        await model.load()
+        #expect(await model.test(serverURL: "rss.test", token: nil)
+            == .connected(ConnectionReport(live: true, ready: true, userId: "opaque:user/1")))
+        #expect(await model.save(serverURL: "rss.test", token: ""))
+        #expect(!model.isAccessingCredentials)
+        #expect(store.counts.reads == 1)
+        #expect(store.counts.writes == 0)
+        #expect(!store.counts.usedMainThread)
+    }
+
+    @Test func credentialReadFailureCanRecoverBySavingAndClearingOffMainActor() async {
+        let fixture = ConnectionFixture()
+        defer { fixture.close() }
+        fixture.defaults.set("https://rss.test", forKey: ConnectionModel.serverURLKey)
+        let store = CredentialProbe(token: "fake-old-token", failRead: true)
+        let session = fixture.http.session
+        let model = ConnectionModel(tokenStore: store, defaults: fixture.defaults, makeSession: { session })
+        await model.load()
+        if case .failed = model.state {} else { Issue.record("Expected a recoverable credential error") }
+        #expect(!model.isAccessingCredentials)
+        #expect(!model.isConfigured)
+        #expect(model.settingsError != nil)
+        #expect(await model.save(serverURL: "rss.test", token: "fake-new-token"))
+        #expect(model.isConfigured)
+        #expect(model.settingsError == nil)
+        await model.clearToken()
+        #expect(model.state == .unconfigured)
+        #expect(model.endpoint?.displayString == "https://rss.test")
+        #expect(store.counts.reads == 1)
+        #expect(store.counts.writes == 1)
+        #expect(store.counts.deletes == 1)
+        #expect(!store.counts.usedMainThread)
+    }
+
     @Test func savePersistsAddressAndTokenSeparately() async throws {
         let fixture = ConnectionFixture()
         defer { fixture.close() }
@@ -106,7 +202,7 @@ struct ConnectionModelTests {
         let fixture = ConnectionFixture()
         defer { fixture.close() }
         #expect(await fixture.model.save(serverURL: "rss.test", token: "test-token"))
-        fixture.model.clearToken()
+        await fixture.model.clearToken()
         #expect(try fixture.store.readToken() == nil)
         #expect(!fixture.model.hasToken)
         #expect(!fixture.model.isConfigured)
@@ -160,7 +256,7 @@ struct ConnectionModelTests {
         defer { gate.release(); signal.finish(); fixture.close() }
         let save = Task { await fixture.model.save(serverURL: "rss.test", token: "test-token") }
         for await _ in started { break }
-        fixture.model.clearToken()
+        await fixture.model.clearToken()
         gate.release()
         _ = await save.value
         #expect(fixture.model.state == .unconfigured)

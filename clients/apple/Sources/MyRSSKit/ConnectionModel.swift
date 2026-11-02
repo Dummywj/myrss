@@ -10,7 +10,7 @@ public enum ConnectionState: Equatable, Sendable {
     case failed(String)
 }
 
-/// Owns connection settings: server root in UserDefaults, token in the TokenStore (Keychain).
+/// Owns connection settings: server root in UserDefaults, token in the platform TokenStore.
 @MainActor
 @Observable
 public final class ConnectionModel {
@@ -21,14 +21,20 @@ public final class ConnectionModel {
     }
     public private(set) var client: APIClient?
     public private(set) var requests = RequestControl()
-    /// Last settings or Keychain error, shown inline in the settings form.
+    /// Last settings or credential storage error, shown inline in the settings form.
     public private(set) var settingsError: String?
+    public private(set) var isAccessingCredentials = false
 
     @ObservationIgnored private let tokenStore: TokenStore
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let makeSession: @Sendable () -> URLSession
     @ObservationIgnored private var checkTask: Task<Void, Never>?
     @ObservationIgnored private var checkRevision = UUID()
+    @ObservationIgnored private var credentialRevision = UUID()
+    @ObservationIgnored private var didLoad = false
+    // Kept only in process memory. Testing/saving an unchanged connection must not
+    // repeatedly read the credential store for the same secret.
+    @ObservationIgnored private var cachedToken: String?
 
     private struct ArticleObserver {
         weak var model: ArticlesModel?
@@ -48,7 +54,7 @@ public final class ConnectionModel {
     static let serverURLKey = "myrss.serverURL"
 
     public init(
-        tokenStore: TokenStore = KeychainTokenStore(),
+        tokenStore: TokenStore = PlatformTokenStore(),
         defaults: UserDefaults = .standard,
         makeSession: @escaping @Sendable () -> URLSession = { APIClient.defaultSession() }
     ) {
@@ -60,20 +66,39 @@ public final class ConnectionModel {
     public var isConfigured: Bool { client != nil }
 
     /// Loads persisted settings and checks the connection in the background.
-    public func load() {
+    public func load() async {
+        guard !didLoad else { return }
+        didLoad = true
         invalidateCheck()
         settingsError = nil
         endpoint = defaults.string(forKey: Self.serverURLKey).flatMap { try? ServerEndpoint(parsing: $0) }
-        let token: String?
+        await readCredentials()
+    }
+
+    private func readCredentials() async {
+        let revision = UUID()
+        credentialRevision = revision
+        isAccessingCredentials = true
+        settingsError = nil
+        let store = tokenStore
         do {
-            token = try tokenStore.readToken()
+            let token = try await Task.detached(priority: .userInitiated) {
+                try store.readToken()
+            }.value
+            guard credentialRevision == revision else { return }
+            cachedToken = token
+            hasToken = token != nil
+            rebuildClient(token: token)
+            if isConfigured { recheck() }
         } catch {
-            token = nil
+            guard credentialRevision == revision else { return }
+            cachedToken = nil
+            hasToken = false
+            rebuildClient(token: nil)
             settingsError = error.localizedDescription
+            state = .failed(error.localizedDescription)
         }
-        hasToken = token != nil
-        rebuildClient(token: token)
-        if isConfigured { recheck() }
+        isAccessingCredentials = false
     }
 
     /// Validates input without persisting it. `token` nil or empty reuses the stored token.
@@ -84,7 +109,7 @@ public final class ConnectionModel {
         let resolvedToken: String
         do {
             endpoint = try ServerEndpoint(parsing: serverURL)
-            resolvedToken = try resolveToken(token)
+            resolvedToken = try await resolveToken(token)
         } catch {
             return .failed(error.localizedDescription)
         }
@@ -100,6 +125,7 @@ public final class ConnectionModel {
     /// was invalid or could not be stored; a failed connection check still keeps the settings.
     @discardableResult
     public func save(serverURL: String, token: String?) async -> Bool {
+        guard !isAccessingCredentials else { return false }
         do { try requests.check(authenticated: false) }
         catch { settingsError = error.localizedDescription; return false }
         settingsError = nil
@@ -107,14 +133,17 @@ public final class ConnectionModel {
         let resolvedToken: String
         do {
             newEndpoint = try ServerEndpoint(parsing: serverURL)
-            resolvedToken = try resolveToken(token)
+            resolvedToken = try await resolveToken(token)
         } catch {
             settingsError = error.localizedDescription
             return false
         }
         do {
             if let token, !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                try tokenStore.saveToken(resolvedToken)
+                let store = tokenStore
+                isAccessingCredentials = true
+                defer { isAccessingCredentials = false }
+                try await Task.detached(priority: .userInitiated) { try store.saveToken(resolvedToken) }.value
             }
         } catch {
             settingsError = error.localizedDescription
@@ -123,6 +152,7 @@ public final class ConnectionModel {
         defaults.set(newEndpoint.displayString, forKey: Self.serverURLKey)
         endpoint = newEndpoint
         hasToken = true
+        cachedToken = resolvedToken
         invalidateCheck()
         rebuildClient(token: resolvedToken)
         let revision = checkRevision
@@ -140,16 +170,22 @@ public final class ConnectionModel {
         return true
     }
 
-    /// Removes the token from the Keychain. The server address is kept.
-    public func clearToken() {
+    /// Removes the token from the platform credential store. The server address is kept.
+    public func clearToken() async {
+        guard !isAccessingCredentials else { return }
         settingsError = nil
+        isAccessingCredentials = true
+        defer { isAccessingCredentials = false }
         do {
-            try tokenStore.deleteToken()
+            let store = tokenStore
+            try await Task.detached(priority: .userInitiated) { try store.deleteToken() }.value
         } catch {
             settingsError = error.localizedDescription
             return
         }
         hasToken = false
+        cachedToken = nil
+        credentialRevision = UUID()
         invalidateCheck()
         rebuildClient(token: nil)
     }
@@ -188,11 +224,15 @@ public final class ConnectionModel {
         return error.localizedDescription
     }
 
-    private func resolveToken(_ input: String?) throws -> String {
+    private func resolveToken(_ input: String?) async throws -> String {
         if let input, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return try TokenValidation.validate(input)
         }
-        if let stored = try tokenStore.readToken() { return stored }
+        if let cachedToken { return cachedToken }
+        let store = tokenStore
+        if let stored = try await Task.detached(priority: .userInitiated, operation: { try store.readToken() }).value {
+            return stored
+        }
         throw TokenValidation.TokenError.empty
     }
 

@@ -46,6 +46,7 @@ struct LibraryEditorView: View {
         #if os(macOS)
         .frame(minWidth: 420, idealWidth: 480, maxWidth: .infinity,
                minHeight: 320, idealHeight: 400, maxHeight: .infinity)
+        .background(ResizableWindow(minimum: CGSize(width: 420, height: 320)))
         #endif
     }
 

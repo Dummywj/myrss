@@ -1,3 +1,5 @@
+> 当前状态以文末「2026-11-03：macOS 私有文件凭据与布局复验」为准。历史章节保留当时结果，不能把旧测试或构建通过理解为最新真实 UI 验收完成；macOS 当前默认不再使用钥匙串，iOS 保留 Keychain。
+
 # 阶段 1 验收记录
 
 验证日期：2026-11-02。仓库分支为 `feat/apple-client`，远端为 `Dummywj/myrss`；本次仅写入 `clients/apple/`，没有提交、推送或切换分支。
@@ -569,3 +571,148 @@ codesign --verify --deep --strict --verbose=2 \
 检查发现用户副本仍以 PID `79021` 从 `/private/tmp/myrss-dd/Build/Products/Debug/MyRSS.app/Contents/MacOS/MyRSS` 运行。新包具有相同 bundle ID；独立 derivedDataPath 仅隔离构建产物，不隔离偏好、窗口恢复或钥匙串。原入口的 `.task { connection.load() }` 会无条件读取 `KeychainTokenStore`，其 service 固定为 `app.myrss.api-token`、account 固定为 `default`，仅替换 bundle ID 也无法保证不读取该条目。
 
 因此没有启动第二个普通 App 副本，没有读取钥匙串、连接真实服务、关闭或操作用户进程，也没有覆盖 `/tmp/myrss-dd`。结束检查时 PID `79021` 仍在原路径运行。设置两页缩小后的实际滚动、主窗口三栏随高度变化、以及各 sheet 拖动缩放仍需在用户可安全退出原副本后人工验收，或后续使用专门隔离的内存凭据和网络桩入口验证。
+
+## macOS 主窗口布局回归修复（2026-11-02，152b1f1 后）
+
+基于 `feat/apple-client` / `152b1f1`，仅修改 `clients/apple/`，未提交或推送。以下是本轮记录，取代上一节的运行时验收边界。
+
+### 原因与修复
+
+- `RootView` 新增的同时设置 min/max 的无限 frame，叠加主 `WindowGroup` 的 `contentMinSize`，改变了三栏原生导航容器接收的内容尺寸约束；主窗口三栏顶部出现遮挡，阅读头被推出可见区域。保留 `900 × 420` 最小尺寸，去掉无限 max 约束，使用顶部左对齐；主场景恢复默认 resizability。首轮真实 App 验证中侧栏首项、文章首行与阅读头均恢复。
+- 缩小真实窗口时额外发现 `WKWebView` 的当前 native frame 参与 SwiftUI 默认尺寸测量，阅读正文会撑住旧高度，底部摘要提示被推出窗口，部分尺寸变化后窗口反弹。仅为 macOS 的 `HTMLWebView: NSViewRepresentable` 实现 `sizeThatFits`，让滚动 viewport 采用 SwiftUI 提议尺寸；HTML 内容仍由 WebKit 内部滚动。
+- `ArticleReaderView` 的标题 `fixedSize(horizontal: false, vertical: true)` 仅保证文字换行；标题、作者、来源、日期和三个动作的视图结构不变。未用顶部 padding 或隐藏内容来掩盖布局问题。
+- 设置场景继续保留 `contentMinSize`，设置 / 时区 / 任务 / 编辑页的可变高度约束全部保留。改动均在 macOS 条件分支，iOS 布局和 `UIViewRepresentable` 不变。
+
+修改文件：`App/MyRSSApp.swift`、`Sources/MyRSSUI/RootView.swift`、`Sources/MyRSSUI/ArticleWebView.swift`、本验证记录。
+
+### 最终代码测试与构建
+
+```sh
+swift test --package-path clients/apple
+xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
+  -configuration Debug -destination 'platform=macOS,arch=arm64' \
+  -derivedDataPath /tmp/myrss-dd CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build
+xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
+  -configuration Debug -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath /tmp/myrss-layout-ios CODE_SIGNING_ALLOWED=NO build
+codesign --verify --deep --strict /tmp/myrss-dd/Build/Products/Debug/MyRSS.app
+```
+
+- Swift：119 tests / 15 suites 全通过，退出码 0，`/tmp/myrss-layout-swift-test.log`。
+- macOS：`BUILD SUCCEEDED`，退出码 0，产物位于用户原路径 `/tmp/myrss-dd/Build/Products/Debug/MyRSS.app`，日志 `/tmp/myrss-layout-macos-build.log`。
+- iOS Simulator：`BUILD SUCCEEDED`，退出码 0，日志 `/tmp/myrss-layout-ios-build.log`。
+- codesign 完整性验证通过；两端只有 AppIntents 元数据提取跳过 warning，没有 Swift 编译 warning/error。
+
+### 真实 App 操作与证据（最终验收被系统授权阻塞）
+
+已先执行 `orca skills get computer-use` 并遵循当前技能。Orca Computer Use 辅助功能和截图权限均已 granted，截图来自 `orca computer`，均保存于 `/tmp/myrss-evidence/`，不提交。每张截图旁有同名 `.json` 保存可访问性树、窗口尺寸与动作元数据。
+
+已退出用户原 App，再用新构建重启同一路径；首轮 PID 6994，中间轮 PID 14356。App 自己读取已有凭据连接真实服务；没有读取、打印或修改任何钥匙串条目、令牌，也未操作系统的凭据授权对话框。重编译导致 ad hoc 签名变化时出现系统访问确认，由协调者联系用户处理，不能将此阻塞误报为 App UI 验收通过。
+
+| 验收项 | 当前证据 / 状态 |
+| --- | --- |
+| 顶部布局 | `22-final-main.png`：侧栏“全部订阅”和中栏第一篇完整显示，均在工具栏下方，无红绿灯重叠；“正在加载订阅…”在加载完成后消失。 |
+| Hacker News 阅读头 | `26-hn-reader.png`：标题、FacZap、Hacker News、日期、标记未读 / 收藏 / 打开原文三个动作和 Article URL / Comments URL / Points 正文完整显示。 |
+| Python Blog 阅读头与摘要 | `01-main-python.png` 和对应 AX 树：标题、Hugo van Kemenade、来源、日期、动作、正文及“此订阅源只提供摘要”已显示；`32-python-reader.png` 暴露缩小窗口后的 WebKit 高度问题，已追加修复，等待最后构建复验。 |
+| 缓存往返 | `33-cache-hn.png` / `34-cache-python.png`：两个源首次加载后往返立即出现列表，无全屏加载，也无忙指示器；右栏恢复“选择一篇文章”是既有选中重置行为。 |
+| 主窗口缩放 | Orca 拖动已将窗口从 `1073 × 1009` 改为 `1001 × 600`，`27-main-resized.png` / `28-main-resized-stable.png`；中间版暴露 WebKit 高度问题，最后构建待复验。早期角拖动高度不稳定时也用 System Events AXSize 验证，未改用户数据。 |
+| 列表底部 / 加载更多 | 受阻：中间版 `35-python-bottom.png` / JSON 滚动条为 1，仅证明滚动到底部；未观测到新增页，因此不能报告分页成功。 |
+| 设置 / 时区 / 任务 / 编辑高度 | 受阻：保留全部现有可变高度实现，未取得本轮真实操作证据。 |
+| 浏览器源错误 / Hacker News 成功任务 | 受阻：未执行刷新验收，尚未将代码或模型测试等同实际任务验收。 |
+
+最后一次 WebKit 修复构建已完成并重新启动（PID 17241），但系统钥匙串访问确认未解除，App 无可访问窗口，`get-app-state` 持续 `action_timeout`、`list-windows` 持续空数组。已向协调者升级并通过 ask 等待 10 分钟，再恢复等待 1 分钟，均未收到回复；未自动点击系统确认或读取凭据。本次不能报告完整验收成功，最后 WebKit 修复的缩放复验、列表底部分页、设置与 sheet 高度、浏览器源错误和 Hacker News 成功任务仍受阻；需要系统授权解除后由代理继续验证，不将此工作转交用户测试。
+
+## 2026-11-03：macOS 私有文件凭据与布局复验
+
+### 当前结论与运行权限
+
+**文件版 macOS App 已实测冷启动和两次正常退出重启均无钥匙串密码框，真实服务的现有分组、订阅和文章已恢复；完整 UI 验收仍未完成。** 最后一次重编译后桌面已锁屏，不能观察真实窗口，阅读列约束与设置 / sheet 拖动修复尚不可认定通过。本节取代此前「只读 Keychain」和「119 测试 / 构建通过」作为当前验收结论，不改写旧记录。
+
+执行者为新启动的 Mac Codex Worker，Orca 会话 `orca_session_id:964511cb-db86-4d94-b63f-3292e296c126`，任务 `task_b9f733ef9d58`，dispatch `ctx_643a6371cfae`；初始 Codex app-server PID `40362`，本机 Orca runtime `709d2e99-f778-48bd-ac21-3c009ef6dd8a`。未创建子 Agent，也未复用已关闭的旧 Worker。
+
+开发前以运行时权限声明核对 `sandbox_mode=danger-full-access`、`approval_policy=never`，且环境文件系统 unrestricted；只读取 `~/.codex/config.toml` 的权限相关键，其值一致。随后在家目录独立临时文件完成写入、读取、删除，并通过本机 Orca 连通检查，实际均成功；已向协调者发送「新进程 Full Access 已核实」。没有输出配置全文或任何凭据。不能只用配置文件证明实际进程权限；本次同时有运行时声明和实际访问验证。
+
+工作分支 `feat/apple-client`；原有四个未提交文件 `MyRSSApp.swift`、`RootView.swift`、`ArticleWebView.swift`、`VALIDATION.md` 均保留并审核。本轮未提交、推送、切换分支或修改 Python 后端。协调者期间提交开发约定 `e07074afb5b344217d91dc169320d0ea1952033f`，已阅读新增根 AGENTS.md 与 `docs/development.md`，客户端实现仍未暂存，供协调者审阅。
+
+### 凭据机制与最终实现
+
+最初运行包使用 ad hoc 签名、无 Team ID，designated requirement 仅依赖该次构建的 cdhash（初始观察为 `3ade2d36cfb692748df65b9cb2a59a338f7b4499`）。重编译会改变这一身份，与旧通用密码项的访问授权不能稳定复用相符；初始 `ConnectionModel.load()` 又在主线程同步读取 `app.myrss.api-token / default`，授权等待可阻塞启动。没有读取真实令牌或旧项 ACL，因此不能将「每次启动提示」的全部原因断言为已完整证实。
+
+后续用户明确要求先关闭 Mac 钥匙串功能，协调者指定私有文件方案。最终实现如下：
+
+- `PlatformTokenStore` 在 macOS 默认为 `FileTokenStore`，iOS 仍为原有 `KeychainTokenStore`。Mac 的启动、测试、保存、清除均走文件，不自动读取或迁移旧 Keychain 项，也不删除旧项。未把令牌放进 UserDefaults、日志、源码或 Git，服务端 Bearer 认证保留。
+- 沙盒实际路径为 `~/Library/Containers/app.myrss.client/Data/Library/Application Support/MyRSS/credentials.json`；格式 `{"version":1,"token":"<设备令牌>"}`。目录 `0700`、文件 `0600`、所有者为当前用户。文件是明文，依赖文件权限与 App Sandbox，**不具备 Keychain 加密保护**。
+- 以 Foundation 提供的 Application Support 目录为可信锚点，使用描述符相对的 `openat` / `fstatat` 与 `O_NOFOLLOW` 打开私有目录及文件；拒绝符号链接、硬链接、FIFO 等特殊文件、错误所有者、非 `0600` 文件与无效 / 过大的 JSON。保存使用唯一临时文件、`fsync`、`renameat` 原子替换，正常完成或失败均清理本次临时文件；不会跟随目标链接读写其他文件。
+- 并发测试发现原子替换后已打开的旧 inode 可变成 link count 0；读取允许这种仍然私有且完整的已打开 inode，目标路径校验仍拒绝硬链接，避免把合法并发读取误报为权限错误。
+- 连接模型异步读取 / 保存 / 清除，存储操作移出 MainActor；加载期间显示进度，先恢复已保存地址，令牌仅在当前进程内缓存。一次 `load()` 幂等，测试与空令牌保存复用缓存；文件错误显示在连接页，可通过修正权限或保存有效令牌恢复。
+
+本轮没有写入或覆盖用户当前有效凭据文件。首次文件版冷启动时文件尚不存在，之后首次重启前文件出现；Worker 未执行保存或注入，因此无法确定创建者。仅检查路径、所有者、权限及时间（birth / mtime 均为本机 `Nov 3 00:08:36 2026`），没有读取文件内容。协调者随后在自己的进程内核对其与预备设备令牌不同，并验证现有凭据 HTTP 200、7 个订阅，决定保留；这是协调者提供的验证结果，不是本 Worker 的 HTTP 联调证据。
+
+此前调查曾安装一个本机代码签名身份 `MyRSS Local Development`（SHA-1 `727E2705C18A975523182B23FA724ECC4675E417`），私钥不可导出、仅授权 `/usr/bin/codesign`，用户域仅信任代码签名用途。后续按指令停止证书研究，相关构建 / 配置脚本未保留，工程最终恢复 ad hoc 签名并不依赖该身份；该本机身份仍存在，未通过可能触发系统授权的删除操作清理。调查的独立合成密码测试项已清理，真实旧密码项保持不变；未代替用户输入系统密码或处理系统授权框。
+
+### 最终测试和双端构建
+
+环境：macOS arm64，Xcode `27.2 (27B52)`，Apple Swift `6.4.2`；部署目标 macOS 14 / iOS 17。
+
+```sh
+swift test --package-path clients/apple
+xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
+  -configuration Debug -destination 'platform=macOS,arch=arm64' \
+  -derivedDataPath /tmp/myrss-dd CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build
+xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
+  -configuration Debug -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath /tmp/myrss-file-ios CODE_SIGNING_ALLOWED=NO build
+codesign --verify --deep --strict /tmp/myrss-dd/Build/Products/Debug/MyRSS.app
+```
+
+结果：
+
+- Swift **126 tests / 16 suites 全通过，退出 0**，日志 `/tmp/myrss-file-tests.log`。新增文件存储测试覆盖重新实例化恢复、缺失文件、权限、原子替换 / 删除、符号链接 / 硬链接 / FIFO 拒绝、无效数据不泄漏和 20 个独立实例并发替换；新增连接测试证明慢速存储不阻塞 MainActor、重复 load 与空令牌操作复用一次读取、存储读错后保存恢复以及后台清除。均用假令牌、隔离 UserDefaults 和独立临时目录，不访问真实凭据。
+- macOS **BUILD SUCCEEDED，退出 0**，日志 `/tmp/myrss-file-macos-build.log`；产物 `/tmp/myrss-dd/Build/Products/Debug/MyRSS.app`，最终 ad hoc 签名，codesign 完整性验证通过。
+- iOS Simulator 通用目标 **BUILD SUCCEEDED，退出 0**，日志 `/tmp/myrss-file-ios-build.log`。两端构建仅有无 AppIntents 依赖的元数据提取提示，无 Swift 编译错误。
+- 额外为已启动 iPhone 18 Pro（`C52EAB40-FFC8-4B53-A745-E24A8C64F8A9`，iOS 27.2）使用 `CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-` 构建，derivedDataPath `/tmp/myrss-file-ios-run`，日志 `/tmp/myrss-file-ios-run-build.log`，**BUILD SUCCEEDED**；实际安装、启动 `app.myrss.client`，PID `65662`。通过 `simctl io ... screenshot` 取得 `/tmp/myrss-evidence/v3-36-ios-file-build-launch.png` 并打开检查：原生连接页、空地址 / 令牌、尚未配置，无钥匙串错误，文案明确 iOS 保留 Keychain。没有为 Simulator 配置真实服务或令牌，不能据此宣称 iOS 真实服务闭环。
+
+### 实际 macOS 启动与服务加载
+
+实际运行原路径的新 App，通过 `orca computer` 观察；每个 `.png` 旁保留同名 JSON 状态。没有以 mock 替代以下真实服务结果。
+
+| 时点 | 真实结果与证据 |
+| --- | --- |
+| 文件版冷启动，PID `56886` | `v3-25-file-cold.png`：正常连接页，恢复原服务地址，无凭据时「尚未配置」，无存储错误；`v3-25-prompts.txt` 对当时屏幕上的 SecurityAgent / CoreAuthUI / authorizationhost 窗口检查为空数组。 |
+| 正常退出后重启 1，PID `57083` | `v3-26-file-relaunch-1.png`：恢复主界面，无密码框；对应 `-prompts.txt` 为空数组。该截图处于初始加载，不能单凭它宣称订阅已加载。 |
+| 正常退出后重启 2，PID `57133` | `v3-26-file-relaunch-2.png`：恢复主界面，无密码框；对应 `-prompts.txt` 为空数组。 |
+| 随后重新打开，PID `59415` | `v3-29-file-loaded.png`：真实分组、7 个订阅及文章可见，全部未读 67、HN 23、Python 44，证明现有地址与有效凭据恢复并实际加载服务数据。 |
+| 再次重编译后启动，PID `61372` | 最终包可运行、无同步凭据调用；但此时桌面锁屏，不能取得真实窗口内容。`v3-34-prompts.txt` 为空只说明该时刻未列出授权窗口，**不足以认定锁屏下跨重编译完整恢复或所有交互通过**。此项仍待活动桌面复验。 |
+
+上述截图与 AX / 系统窗口证据均在 `/tmp/myrss-evidence/`，不提交。无密码框的三轮实测在锁屏前完成；真实加载截图在独立时点完成，二者未混为同一次瞬时快照。当前有效凭据已存在，不需要用户再次输入系统密码或进行旧 Keychain 迁移。
+
+锁屏后另用与 App 一致的 Foundation ephemeral URLSession 执行无凭据只读 HTTP 检查：`/health/live` 与 `/health/ready` 均为 **200 / ok**，不带 Authorization 的 `/api/v1/me` 为 **401 / invalid_token**，证明该传输路径健康且服务端认证没有被关闭；仅保存状态 / code，证据 `/tmp/myrss-evidence/v3-38-foundation-public-health.json`。初次 Python urllib 诊断收到三个 403（`v3-37-public-health.json`），其差异原因未调查，不能将它误报为 App URLSession 路径不可用。这些公共端点不证明浏览器源采集或已认证文章链路完成。
+
+### 布局问题、已写入的修复与未通过项
+
+本轮重新检查证明上个 Worker 的布局补丁不足。`v3-12-ax-layout.txt` 和 `v3-31-ax.txt` 显示，窗口 `1085 × 621` 时，正文加载后侧栏和文章列高度变为 `2005`，摘要提示 y 约 `2269`，超出窗口底部 `908`；截图 `v3-12-hn-small-ready.png` 与 `v3-31-hn-loaded.png` 中提示不可见。因此「AX 树里有摘要提示」不能认定用户可见。旧 `991 × 541` 证据仍在 `/tmp/myrss-evidence/v2-*`。
+
+已写入且双端编译通过的修复：根内容按窗口 GeometryReader 的有限尺寸布局；macOS 阅读详情列再单独使用 GeometryReader 隔离原生 split controller 的理想尺寸测量；HTML viewport 按剩余有限高度布局并裁剪；macOS representable 响应提议尺寸。最后的详情列外层约束加入后已重编译，但锁屏使其真实效果无法验收，不能宣称正文空白 / 越界 / 摘要可见性已修好。
+
+设置原先即使使用 `.contentMinSize` 和柔性 frame，真实 AX 仍是 `AXSize settable=false`，底边 / 边角拖动无效（`v3-18-ax.txt` 及该轮截图）。本轮将专用 SwiftUI `Settings` 场景替换为可调整大小的独立 `Window("设置", id: "myrss-settings")`，菜单 `⌘,` 与工具栏齿轮共用 openWindow；设置、时区、任务、编辑页均保留原有 Form / List 滚动和柔性高度，并通过 macOS WindowProbe 配置原生 `.resizable` 与最小内容尺寸。该实现已编译，拖动效果待真实复验。
+
+| 验收项 | 最终状态 |
+| --- | --- |
+| 无密码冷启动 / 两次重启 | **通过**，锁屏前实际操作，见上表。 |
+| 原配置与真实服务文章恢复 | **通过**，`v3-29-file-loaded.png`；只读取现有数据。 |
+| 跨重编译连接恢复 | **未验收**，最终包启动后锁屏，不能以无窗口提示或进程存在替代。 |
+| HN / Python 小窗口正文、滚动、摘要可见性 | **未通过最终复验**；最后可见版本仍有越界 / 空白问题，新增详情列约束仅完成构建。 |
+| 极长标题 / 极窄详情列 / 最小高度 | **未验收且存在边界风险**：header 的固定理想高度与摘要区可能合计超过 viewport，正文被压缩甚至被父 clip 隐藏，需活动桌面测量后决定是否增加有界可滚动头部，未盲加新的布局分支。 |
+| 设置底边 / 角拖动、连接和调度页滚动 | **未验收**，独立窗口实现待实际 AXSize 与截图核对。 |
+| 时区 / 任务 / 编辑 sheet 调高调低与滚动 | **未验收**，保留滚动容器并配置可调整窗口，尚无最终运行证据。 |
+| 列表底部分页与跨源缓存往返 | **未完成本轮最终复验**，旧截图的滚动到底不能证明新增页。模型分页 / 缓存测试通过不代表真实 UI 已通过。 |
+| HN 实际刷新终态 / 浏览器源实际明确错误 | **本轮未验证**，没有在锁屏前完成正常刷新任务链路，不能假设 Pi / Chrome OpenCLI 服务端新阶段已部署；需依据真实任务和当前 HTTP 响应继续验收。 |
+| 读 / 收藏状态往返 | **本轮未新增写入验收**；查看 HN 首篇时原本已读、未收藏，未切换状态，未改变原值。 |
+
+### 当前阻塞与后续代理复验
+
+Orca 辅助功能和截图权限均为 granted；新包启动后 `get-app-state` 报「visible windows but no accessibility window」，单独 AX 查询也返回空窗口。进一步只读取系统会话锁定标志，实际 `IOConsoleLocked=true`、`CGSSessionScreenIsLocked=true`。因此这是活动桌面不可用，而非已证明应用崩溃或要求 Keychain 密码；短暂置前重试也不能恢复。已向协调者升级，按后续指示不请求用户解锁或操作系统密码，继续完成测试、双端构建、iOS Simulator 截图和文档。
+
+当前没有需要用户完成的一次性钥匙串授权 / 迁移步骤。待活动桌面自然恢复后由代理继续验证以上未通过项，重点依次为最终包跨重编译冷启动、`991 × 541` 的 HN / Python viewport 和摘要、最小高度长标题可达性、设置 / 各 sheet 拖动与滚动、真实分页、HN 刷新成功和浏览器源现阶段的实际结果；保留非破坏性边界，不新增 / 导入 / 删除订阅、不保存调度、不操作用户浏览器，任何测试读 / 收藏状态均恢复。
+
+完整工作区变更清单以协调者审阅时的 `git status --short` 为准；本轮实现 / 测试 / 文档只在 `clients/apple/`、`docs/apple-client-running.md`、`docs/apple-client-task.md`，没有更改后端、HTTP 契约或生产配置。`git diff --check` 通过；未暂存或创建实现提交，不将「review-ready」等同完整 UI 验收成功。

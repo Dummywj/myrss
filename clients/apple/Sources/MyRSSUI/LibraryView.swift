@@ -32,6 +32,9 @@ struct LibraryDeletion: Identifiable {
 }
 
 struct MainView: View {
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
     @Environment(ConnectionModel.self) private var connection
     @Environment(\.scenePhase) private var scenePhase
     @Binding var showSettings: Bool
@@ -118,10 +121,18 @@ struct MainView: View {
             scope(selection ?? .all)
                 .navigationSplitViewColumnWidth(min: 280, ideal: 380)
         } detail: {
-            if let articleSelection {
-                ArticleReaderView(id: articleSelection, articles: articles, library: library).id(articleSelection)
-            } else {
-                ContentUnavailableView("选择一篇文章", systemImage: "doc.text", description: Text("从文章列表中选择文章开始阅读。"))
+            // The native split controller otherwise measures the loaded reader's
+            // ideal size as a column minimum, expanding every column vertically.
+            GeometryReader { viewport in
+                SwiftUI.Group {
+                    if let articleSelection {
+                        ArticleReaderView(id: articleSelection, articles: articles, library: library).id(articleSelection)
+                    } else {
+                        ContentUnavailableView("选择一篇文章", systemImage: "doc.text", description: Text("从文章列表中选择文章开始阅读。"))
+                    }
+                }
+                .frame(width: viewport.size.width, height: viewport.size.height)
+                .clipped()
             }
         }
         #else
@@ -181,7 +192,7 @@ struct MainView: View {
     @ToolbarContentBuilder private var mainToolbar: some ToolbarContent {
         ToolbarItemGroup {
             #if os(macOS)
-            SettingsLink { Label("设置", systemImage: "gearshape") }
+            Button { openWindow(id: "myrss-settings") } label: { Label("设置", systemImage: "gearshape") }
             #else
             Button { showSettings = true } label: { Label("设置", systemImage: "gearshape") }
             #endif

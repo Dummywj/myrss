@@ -9,6 +9,18 @@ public struct RootView: View {
     public init() {}
 
     public var body: some View {
+        #if os(macOS)
+        GeometryReader { viewport in
+            content
+                .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
+        }
+        .frame(minWidth: 900, minHeight: 420)
+        #else
+        content
+        #endif
+    }
+
+    private var content: some View {
         SwiftUI.Group {
             if let client = connection.client {
                 MainView(client: client, connection: connection, showSettings: $showSettings)
@@ -17,10 +29,6 @@ public struct RootView: View {
                 NavigationStack { ConnectionSettingsView() }
             }
         }
-        #if os(macOS)
-        .frame(minWidth: 900, maxWidth: .infinity,
-               minHeight: 420, maxHeight: .infinity)
-        #endif
         .sheet(isPresented: $showSettings) {
             NavigationStack {
                 AppSettingsView()

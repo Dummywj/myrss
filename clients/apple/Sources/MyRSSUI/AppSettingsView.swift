@@ -26,6 +26,7 @@ public struct AppSettingsView: View {
         // Keep the grouped forms' scroll areas flexible in both the window and sheet.
         .frame(minWidth: 480, idealWidth: 560, maxWidth: .infinity,
                minHeight: 320, idealHeight: 560, maxHeight: .infinity)
+        .background(ResizableWindow(minimum: CGSize(width: 480, height: 320)))
         #endif
     }
 }
@@ -121,6 +122,7 @@ private struct TimezonePicker: View {
         #if os(macOS)
         .frame(minWidth: 360, idealWidth: 480, maxWidth: .infinity,
                minHeight: 300, idealHeight: 460, maxHeight: .infinity)
+        .background(ResizableWindow(minimum: CGSize(width: 360, height: 300)))
         #endif
     }
 }

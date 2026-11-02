@@ -305,7 +305,7 @@ struct ArticleCacheTests {
         switch change {
         case "address": _ = await connection.save(serverURL: "other.test", token: nil)
         case "token": _ = await connection.save(serverURL: "rss.test", token: "other-test-token")
-        case "clear": connection.clearToken()
+        case "clear": await connection.clearToken()
         default: connection.reportUnauthorized()
         }
         #expect(articles.articles.isEmpty && articles.knownArticles.isEmpty && detail.detail == nil)

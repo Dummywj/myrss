@@ -45,7 +45,11 @@ public struct ConnectionSettingsView: View {
             } header: {
                 Text("访问令牌")
             } footer: {
-                Text("令牌由服务端管理员通过 myrss token-create 生成，仅保存在本机钥匙串中。")
+                #if os(macOS)
+                Text("令牌由服务端管理员提供，保存在当前用户专用的本机凭据文件中。此 Mac 版本不使用钥匙串。")
+                #else
+                Text("令牌由服务端管理员提供，仅保存在本机钥匙串中。")
+                #endif
             }
 
             Section {
@@ -63,7 +67,7 @@ public struct ConnectionSettingsView: View {
                         Text("\(connection.requests.remainingSeconds) 秒后可重试").foregroundStyle(.secondary)
                     }
                 }
-                if isWorking {
+                if isWorking || connection.isAccessingCredentials {
                     ProgressView().controlSize(.small)
                 }
                 if let error = connection.settingsError {
@@ -78,12 +82,15 @@ public struct ConnectionSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .disabled(connection.isAccessingCredentials)
         .navigationTitle("连接设置")
         .onAppear { serverURL = connection.endpoint?.displayString ?? serverURL }
+        .onChange(of: connection.endpoint) { _, endpoint in
+            if serverURL.isEmpty { serverURL = endpoint?.displayString ?? "" }
+        }
         .confirmationDialog("清除令牌后需要重新输入才能访问服务器。", isPresented: $confirmClear) {
             Button("清除令牌", role: .destructive) {
-                connection.clearToken()
-                testResult = nil
+                Task { await connection.clearToken(); testResult = nil }
             }
         }
     }

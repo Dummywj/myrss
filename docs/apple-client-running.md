@@ -26,7 +26,7 @@ xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
 swift test --package-path clients/apple
 ```
 
-Swift package 测试使用 URLProtocol 桩、假令牌和内存 TokenStore，不访问真实服务或钥匙串。App scheme 没有 UI 测试 target；模型测试、两端编译和模拟器截图的证据边界见 [VALIDATION.md](../clients/apple/VALIDATION.md)。
+Swift package 测试使用 URLProtocol 桩、假令牌、内存 TokenStore 和独立临时目录的文件存储，不访问真实服务或钥匙串。App scheme 没有 UI 测试 target；模型测试、两端编译和实际界面的证据边界见 [VALIDATION.md](../clients/apple/VALIDATION.md)。
 
 上面的 `CODE_SIGNING_ALLOWED=NO` 命令用于编译验证。在本次 iOS 27.2 Simulator 中，直接安装该产物会导致钥匙串缺少授权（-34018）；实际运行请使用 Xcode 的 Run，或为指定模拟器进行本地签名构建（将 `<设备UDID>` 替换为 `xcrun simctl list devices available` 中的值）：
 
@@ -37,7 +37,7 @@ xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
   CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build
 ```
 
-此处 Simulator 的本地签名不需要真机开发证书。不要通过改用内存存储或忽略钥匙串错误来绕过该授权问题。
+此处 Simulator 的本地签名不需要真机开发证书。iOS 继续使用原生钥匙串，不应改用内存存储或忽略钥匙串错误。
 
 ## 服务地址与令牌
 
@@ -47,9 +47,19 @@ xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
 docker compose exec api myrss token-create --name <名称>
 ```
 
-令牌只显示一次，请当场安全保存。App 的令牌框只填令牌本身，不加 `Bearer `。“测试连接”检查健康状态与身份，不保存输入；“保存”会保存地址与令牌并检查连接。地址保存在本机设置中，令牌只保存在本机钥匙串，不写入 UserDefaults 或日志。已保存令牌时，输入框留空会复用它。
+令牌只显示一次，请当场安全保存。App 的令牌框只填令牌本身，不加 `Bearer `。“测试连接”检查健康状态与身份，不保存输入；“保存”会保存地址与令牌并检查连接。地址保存在本机设置中，令牌不写入 UserDefaults 或日志。已保存令牌时，输入框留空会复用它。
 
-Mac 在“myrss → 设置”中进入“连接”页签；iPhone 通过齿轮进入设置。“连接”页输入新令牌并保存即可更换。“清除已保存的令牌”经确认后只移除本机令牌，保留地址；清除不会撤销服务端令牌。
+**macOS 当前按用户要求关闭钥匙串凭据路径**：令牌保存在当前用户的 Application Support 中，目录 `MyRSS` 权限为 `0700`，`credentials.json` 权限为 `0600`，使用原子替换。沙盒 App 的实际位置是：
+
+```text
+~/Library/Containers/app.myrss.client/Data/Library/Application Support/MyRSS/credentials.json
+```
+
+文件是版本化 JSON，结构为 `{"version":1,"token":"<令牌>"}`，属于当前用户，不得是符号链接、硬链接或其他特殊文件。文件中的令牌为明文，保护依赖 macOS 用户权限和 App Sandbox，**不提供钥匙串的加密保护**。不要将该目录放进仓库或分享给其他人，也不要把真实令牌写进命令参数。iOS 仍将令牌保存在本机钥匙串中，使用 `AfterFirstUnlockThisDeviceOnly`，不通过 iCloud 同步。
+
+Mac 启动、测试、保存和清除均不访问旧钥匙串项，也不自动读取或迁移旧令牌；原条目保持不变。已有有效私有文件时直接恢复连接；只有旧钥匙串、尚无凭据文件的安装会显示连接页，需要将服务端提供的设备令牌保存一次，此后正常重启或重编译不应再要求钥匙串密码。本轮现有有效凭据文件已保留，未覆盖。凭据读取在后台执行，加载期间显示进度；文件损坏或权限异常会在连接页显示错误，用户可修正本机权限或保存有效令牌后恢复，不会因同步存储操作卡住启动界面。
+
+Mac 在“myrss → 设置”或按 `⌘,` 进入可调整大小的设置窗口；iPhone 通过齿轮进入设置。“连接”页输入新令牌并保存即可更换。“清除已保存的令牌”经确认后只移除当前平台存储中的令牌，保留地址；Mac 不删除旧钥匙串项，清除也不会撤销服务端令牌。
 
 管理员可查询令牌 ID 并撤销已泄露或不再使用的令牌：
 
@@ -86,4 +96,5 @@ App 回到前台或网络恢复时会检查连接、重新加载订阅、按缓�
 - 只提供摘要的订阅源需要通过“打开原文”阅读完整内容。
 - 没有离线写入队列；离线操作不会在后台自动提交，联网后需重新操作。
 - 文章与任务跟踪缓存只保留在本次 App 会话内；退出 App 后不持久化未完成任务记录。
-- 模拟器构建使用无签名配置不代表真机签名或真实服务闭环已完成，具体人工验收范围见验证记录。
+- 模拟器构建使用无签名配置不代表真机签名或真实服务闭环已完成，具体实际验收范围见验证记录。
+- 2026-11-03 本轮已实测 Mac 文件版冷启动及两次退出重启无密码框，且真实订阅和文章已恢复。后续重编译后桌面锁屏，最新阅读列边界和设置 / sheet 拖动仍待代理在活动桌面继续验收，不能仅依据编译成功认定布局问题已解决。

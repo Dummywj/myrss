@@ -38,6 +38,7 @@ struct JobsView: View {
         #if os(macOS)
         .frame(minWidth: 520, idealWidth: 640, maxWidth: .infinity,
                minHeight: 420, idealHeight: 520, maxHeight: .infinity)
+        .background(ResizableWindow(minimum: CGSize(width: 520, height: 420)))
         #endif
     }
 }

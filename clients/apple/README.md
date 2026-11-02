@@ -1,6 +1,6 @@
 # myrss Apple 客户端
 
-阶段 4 包含 macOS 14+ / iOS 17+ 工程、HTTP 网络层、连接设置与 Keychain、订阅分组、OPML、任务进度、文章阅读与状态同步、每日调度和前台 / 网络恢复。
+阶段 4 包含 macOS 14+ / iOS 17+ 工程、HTTP 网络层、连接设置、订阅分组、OPML、任务进度、文章阅读与状态同步、每日调度和前台 / 网络恢复。凭据存储按当前用户要求区分平台：Mac 默认使用当前用户私有文件（目录 `0700`、文件 `0600`、原子写入，不读取或迁移旧钥匙串），iOS 保留原生 Keychain；Mac 文件不提供钥匙串加密保护，具体位置与恢复方式见运行说明。
 
 打开工程、Xcode 目标选择、命令行构建测试、令牌管理、Mac SSH 隧道与 iPhone 真机说明统一见 [Apple 客户端运行说明](../../docs/apple-client-running.md)。本机使用 Xcode 27.2 验证；本地 package 的核心库在 `Sources/MyRSSKit/`，共享界面在 `Sources/MyRSSUI/`，App 入口在 `App/`。
 
@@ -13,7 +13,7 @@ clients/apple/scripts/build.sh kit
 clients/apple/scripts/build.sh test
 ```
 
-脚本使用 `swiftc` 和 CLT 中的 swift-testing，每次先重建核心库，所有编译都将警告视为错误；产物默认放在 `/tmp/myrss-build/core/`。测试使用按会话隔离的 URLProtocol、独立 UserDefaults suite 和内存令牌存储，仅使用明显的假令牌，不访问真实服务或 Keychain。
+脚本使用 `swiftc` 和 CLT 中的 swift-testing，每次先重建核心库，所有编译都将警告视为错误；产物默认放在 `/tmp/myrss-build/core/`。测试使用按会话隔离的 URLProtocol、独立 UserDefaults suite、内存令牌存储及独立临时目录的文件存储，仅使用明显的假令牌，不访问真实服务或 Keychain。
 
 该脚本仅验证核心库，不验证 MyRSSUI、App、签名、沙盒运行或 iOS Simulator。完整 Xcode 环境优先使用运行说明中的 `swift test` 与 `xcodebuild`；本次证据见 [VALIDATION.md](VALIDATION.md)。
 
@@ -39,7 +39,7 @@ Mac 使用侧栏、文章列表和阅读详情三栏；iPhone 按侧栏 → 文�
 
 ## 调度与恢复（阶段 4）
 
-Mac 的 Settings 场景与 iPhone 设置中提供连接、调度两个页签。调度表单加载服务端当前值，只保存变动字段；支持 HH:mm 本地校验、IANA 时区搜索与设备时区建议，保存失败保留草稿。保存仅重算未来计划，不立即刷新。
+Mac 的独立设置窗口（`⌘,`）与 iPhone 设置中提供连接、调度两个页签。调度表单加载服务端当前值，只保存变动字段；支持 HH:mm 本地校验、IANA 时区搜索与设备时区建议，保存失败保留草稿。保存仅重算未来计划，不立即刷新。
 
 回到前台与联网恢复共用恢复流程：检查连接、重新加载订阅、按 60 秒缓存期限更新当前文章筛选、恢复未完成任务轮询；后台 / 离线时暂停轮询。共享请求控制器阻止离线与令牌失效后的请求，任何端点返回 401 都进入连接设置，保存新令牌后重新加载。错误提示提供重试入口，429 显示剩余秒数并在等待期间禁用重试。
 

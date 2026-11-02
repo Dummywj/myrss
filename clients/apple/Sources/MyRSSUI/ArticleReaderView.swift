@@ -24,7 +24,14 @@ struct ArticleReaderView: View {
                         .padding(20)
                         .frame(maxWidth: .infinity, alignment: .center)
                 }
-                ArticleWebView(html: html)
+                // A representable's ideal/native size must never become the
+                // viewport's minimum. Allocate the remaining height explicitly.
+                GeometryReader { viewport in
+                    ArticleWebView(html: html)
+                        .frame(width: viewport.size.width, height: viewport.size.height)
+                        .clipped()
+                }
+                .frame(minHeight: 0)
                 if summaryOnly(detail) { summaryNotice }
             } else {
                 ScrollView {
@@ -62,6 +69,7 @@ struct ArticleReaderView: View {
             .frame(maxWidth: 736, alignment: .leading)
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .center)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var headerContent: some View {
