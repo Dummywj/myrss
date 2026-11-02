@@ -24,7 +24,7 @@ if args[:2] == ["chrome", "call"]:
     group = {"id": 7, "windowId": 8, "title": "OpenCLI Browser", "color": "orange"}
     if method == "tabGroups.query":
         assert positional == [{"title": "OpenCLI Browser", "color": "orange"}]
-        absent = mode == "no_group" or mode == "missing_then_create" and not state["lease"]
+        absent = state.get("removed", False) or mode == "no_group" or mode == "missing_then_create" and not state["lease"]
         value = [] if absent else [group, group] if mode == "duplicate_groups" else [group]
     elif method == "tabGroups.get":
         assert positional == [7]
@@ -36,14 +36,19 @@ if args[:2] == ["chrome", "call"]:
                   "windowId": 8, "url": tab_url, "title": "PRIVATE TITLE"}]
         if mode == "multiple_blanks":
             value.append({"id": 10, "groupId": 7, "windowId": 8, "url": "about:blank"})
+        if state.get("removed", False):
+            value = []
     else:
         sys.exit(2)
 elif args == ["close"]:
     if mode == "close_failed":
         sys.exit(1)
+    state.update(lease=False, removed=True)
+    state_path.write_text(json.dumps(state))
     value = "Browser session tab lease released"
 elif args == ["tab", "new"]:
     state["lease"] = True
+    state["removed"] = False
     state["url"] = "https://untrusted.test/SECRET" if mode == "new_nonblank" else "about:blank"
     state_path.write_text(json.dumps(state))
     if mode == "open_timeout":

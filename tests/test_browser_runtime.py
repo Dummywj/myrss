@@ -369,6 +369,16 @@ def test_opt_in_blank_group_creation_claims_only_one_verified_blank(runtime):
                for command in log if command[:3] == ["chrome", "call", "tabs.query"])
 
 
+def test_repeated_runs_recreate_removed_owned_group_and_both_succeed(runtime):
+    first = runtime[0](create_blank_group=True)
+    second = runtime[0](create_blank_group=True)
+    assert first.execution_error is None and second.execution_error is None
+    assert first.tab_closed and second.tab_closed
+    log = commands(runtime[1])
+    assert sum(command == ["tab", "new"] for command in log) == 2
+    assert sum(command == ["close"] for command in log) == 2
+
+
 def test_opt_in_group_creation_never_replaces_nonblank_pages(runtime):
     report = runtime[0](cli_mode="group_nonblank", create_blank_group=True)
     assert report.execution_error == "browser_unavailable" and report.tab_closed

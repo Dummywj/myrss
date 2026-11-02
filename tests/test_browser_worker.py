@@ -27,6 +27,7 @@ def enabled(monkeypatch):
 @pytest.fixture
 def browser_run(request, monkeypatch):
     request.getfixturevalue("runtime")
+    monkeypatch.setattr(settings(), "browser_create_blank_group", True)
     monkeypatch.setenv("FAKE_PI_MODE", "snapshot_text")
     monkeypatch.setenv("FAKE_OPENCLI_MODE", "success")
 
@@ -65,7 +66,8 @@ def test_browser_refresh_to_http_articles_dedup_and_read_state(
     second = refresh(client, auth)
     execute_browser_task(claim_task("browser"), browser_run)
     summarize()
-    assert client.get("/api/v1/jobs/" + second, headers=auth).json()["result"]["new_articles"] == 0
+    repeated = client.get("/api/v1/jobs/" + second, headers=auth).json()
+    assert repeated["status"] == "succeeded" and repeated["result"]["new_articles"] == 0
     assert db.scalar(select(func.count()).select_from(Article)) == 1
     article = client.get("/api/v1/articles/" + ident, headers=auth).json()
     assert article["is_read"] and article["is_starred"]
