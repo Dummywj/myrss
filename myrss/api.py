@@ -12,8 +12,19 @@ from starlette.exceptions import HTTPException
 from myrss.auth import DB, Owner
 from myrss.config import settings
 from myrss.errors import Problem, http_error, response, validation_error
+from myrss.schemas import ProblemOut
 
-app = FastAPI(title="myrss", version="0.1.0")
+app = FastAPI(
+    title="myrss",
+    version="0.1.0",
+    responses={
+        code: {
+            "description": "API error",
+            "content": {"application/problem+json": {"schema": ProblemOut.model_json_schema()}},
+        }
+        for code in (400, 401, 403, 404, 409, 413, 415, 422, 429, 500, 503)
+    },
+)
 app.add_exception_handler(HTTPException, http_error)
 app.add_exception_handler(RequestValidationError, validation_error)
 
@@ -39,13 +50,19 @@ async def request_context(request: Request, call_next):
     if request.method in {"POST", "PATCH"}:
         upload = request.url.path == "/api/v1/imports/opml"
         expected = "multipart/form-data" if upload else "application/json"
-        if not request.headers.get("content-type", "").startswith(expected):
-            return response(request, 415, "不支持的 Content-Type", "unsupported_media_type")
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != expected:
+            result = response(request, 415, "不支持的 Content-Type", "unsupported_media_type")
+            result.headers["Cache-Control"] = "no-store"
+            result.headers["X-Request-ID"] = request.state.request_id
+            return result
         size, chunks = 0, []
         async for chunk in request.stream():
             size += len(chunk)
             if size > (5 * 1024 * 1024 + 65536 if upload else 65536):
-                return response(request, 413, "请求体过大", "request_too_large")
+                result = response(request, 413, "请求体过大", "request_too_large")
+                result.headers["Cache-Control"] = "no-store"
+                result.headers["X-Request-ID"] = request.state.request_id
+                return result
             chunks.append(chunk)
         request._body = b"".join(chunks)
     try:

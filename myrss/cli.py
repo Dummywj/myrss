@@ -20,7 +20,19 @@ def main():
     revoke = commands.add_parser("token-revoke")
     revoke.add_argument("id")
     commands.add_parser("worker")
+    commands.add_parser("status")
+    commands.add_parser("cleanup")
     args = parser.parse_args()
+    if args.command in {"status", "cleanup"}:
+        import json
+
+        from myrss.maintenance import cleanup, status
+
+        if args.command == "cleanup":
+            cleanup()
+        else:
+            print(json.dumps(status(), ensure_ascii=False))
+        return
     if args.command == "worker":
         logging.basicConfig(level=logging.INFO)
         from myrss.worker import run

@@ -6,7 +6,7 @@ from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 from defusedxml.ElementTree import fromstring
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from myrss.errors import Problem
@@ -76,15 +76,18 @@ def next_refresh(config, after=None):
     date = local.date()
     if (local.hour, local.minute) >= (hour, minute):
         date += timedelta(days=1)
-    candidate = datetime(date.year, date.month, date.day, hour, minute, tzinfo=zone)
-    result = candidate.astimezone(UTC)
-    # If wall time does not exist, select the first valid minute after the gap.
-    if result.astimezone(zone).replace(tzinfo=None) != candidate.replace(tzinfo=None):
-        while (result - timedelta(minutes=1)).astimezone(zone).replace(
-            tzinfo=None
-        ) >= candidate.replace(tzinfo=None):
-            result -= timedelta(minutes=1)
-    return result
+    while True:
+        candidate = datetime(date.year, date.month, date.day, hour, minute, tzinfo=zone)
+        result = candidate.astimezone(UTC)
+        # If wall time does not exist, select the first valid minute after the gap.
+        if result.astimezone(zone).replace(tzinfo=None) != candidate.replace(tzinfo=None):
+            while (result - timedelta(minutes=1)).astimezone(zone).replace(
+                tzinfo=None
+            ) >= candidate.replace(tzinfo=None):
+                result -= timedelta(minutes=1)
+        if result > after:
+            return result
+        date += timedelta(days=1)
 
 
 def parse_opml(content):
@@ -145,14 +148,16 @@ def refresh_job(db, owner, subscriptions, trigger="manual"):
     db.flush()
     for sub in subscriptions:
         # Serialize shared feed task creation, including different owners.
-        db.scalar(select(Feed).where(Feed.id == sub.feed_id).with_for_update())
+        feed = db.scalar(select(Feed).where(Feed.id == sub.feed_id).with_for_update())
         task = db.scalar(
             select(FeedTask).where(
                 FeedTask.feed_id == sub.feed_id, FeedTask.status.in_(["queued", "running"])
             )
         )
         if not task:
-            task = FeedTask(feed_id=sub.feed_id)
+            task = FeedTask(
+                feed_id=sub.feed_id, available_at=max(now(), feed.cooldown_until or now())
+            )
             db.add(task)
             db.flush()
         db.add(JobItem(job_id=job.id, subscription_id=sub.id, task_id=task.id))
@@ -165,6 +170,9 @@ def import_job(db, job):
     result = {"created": 0, "existing": 0, "duplicates": 0, "invalid": 0}
     seen = set()
     new_subs = []
+    group_count = db.scalar(
+        select(func.count()).select_from(Group).where(Group.owner_id == job.owner_id)
+    )
     for index, entry in enumerate(job.payload):
         item = JobItem(job_id=job.id, source_index=index, status="succeeded")
         db.add(item)
@@ -188,6 +196,9 @@ def import_job(db, job):
                 )
             )
             if not group:
+                group_count += 1
+                if group_count > 1000:
+                    raise Problem(422, "too_many_groups", "导入后分组不能超过 1,000 个")
                 group = Group(owner_id=job.owner_id, parent_id=parent, name=name)
                 db.add(group)
                 db.flush()

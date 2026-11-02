@@ -1,6 +1,6 @@
 # HTTP API v1 设计
 
-这是实现前的接口基线，并非已上线接口。实现阶段由 FastAPI 生成 OpenAPI 文档，并通过契约检查保持与本设计一致。
+这是第一版接口基线。标准 RSS / Atom 路径已实现；运行后由 FastAPI 在 /docs 和 /openapi.json 提供请求与响应模型，使用方式见 running.md。
 
 ## 1. 通信约定
 
@@ -37,6 +37,7 @@
 | PATCH | `/api/v1/settings` | 修改每日刷新配置，200 |
 | GET | `/health/live` | 进程存活，200，无需认证 |
 | GET | `/health/ready` | 数据库与迁移就绪，200 / 503，无需认证，不暴露内部详情 |
+| GET | `/api/v1/me` | 查询当前令牌所属用户 ID，200 |
 
 普通订阅列表与任务子项列表使用 `limit` 和 `cursor`，默认 50、最多 200；分组最多 1,000 个，一次返回完整平铺树。列表统一为 `{ "items": [], "next_cursor": null }`。
 

@@ -30,3 +30,12 @@ def test_worker_heartbeat(db):
     heartbeat("worker-test")
     heartbeat("worker-test")
     assert len(list(db.scalars(select(WorkerHeartbeat)))) == 1
+
+
+def test_openapi_exposes_response_contracts(client):
+    spec = client.get("/openapi.json").json()
+    article = spec["paths"]["/api/v1/articles/{article_id}"]["get"]["responses"]["200"]
+    assert article["content"]["application/json"]["schema"]["$ref"].endswith("/ArticleDetail")
+    invalid = spec["paths"]["/api/v1/refresh-jobs"]["post"]["responses"]["422"]
+    assert "code" in invalid["content"]["application/problem+json"]["schema"]["properties"]
+    assert spec["components"]["schemas"]["SubscriptionPatch"]["additionalProperties"] is False

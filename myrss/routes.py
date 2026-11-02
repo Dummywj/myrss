@@ -20,6 +20,16 @@ from myrss.models import (
     Subscription,
     now,
 )
+from myrss.schemas import (
+    GroupOut,
+    JobItemOut,
+    JobOut,
+    JobRef,
+    Page,
+    SettingsOut,
+    SubscriptionCreated,
+    SubscriptionOut,
+)
 from myrss.service import (
     TERMINAL,
     add_subscription,
@@ -123,7 +133,7 @@ def check_group_parent(db, owner, group_id, parent_id):
     return depth
 
 
-@router.get("/groups")
+@router.get("/groups", response_model=Page[GroupOut])
 def groups(db: DB, owner: Owner):
     return {
         "items": [
@@ -134,7 +144,7 @@ def groups(db: DB, owner: Owner):
     }
 
 
-@router.post("/groups", status_code=201)
+@router.post("/groups", status_code=201, response_model=GroupOut)
 def create_group(body: GroupCreate, db: DB, owner: Owner):
     lock_owner(db, owner)
     check_group_parent(db, owner, None, body.parent_id)
@@ -146,7 +156,7 @@ def create_group(body: GroupCreate, db: DB, owner: Owner):
     return group_json(group)
 
 
-@router.patch("/groups/{group_id}")
+@router.patch("/groups/{group_id}", response_model=GroupOut)
 def patch_group(group_id: str, body: GroupPatch, db: DB, owner: Owner):
     lock_owner(db, owner)
     group = owned(db, Group, group_id, owner)
@@ -207,7 +217,7 @@ def subscription_json(db, sub):
     }
 
 
-@router.get("/subscriptions")
+@router.get("/subscriptions", response_model=Page[SubscriptionOut])
 def subscriptions(
     db: DB,
     owner: Owner,
@@ -233,7 +243,7 @@ def subscriptions(
     )
 
 
-@router.post("/subscriptions", status_code=201)
+@router.post("/subscriptions", status_code=201, response_model=SubscriptionCreated)
 def create_subscription(body: SubscriptionCreate, db: DB, owner: Owner):
     lock_owner(db, owner)
     if body.group_id:
@@ -246,7 +256,7 @@ def create_subscription(body: SubscriptionCreate, db: DB, owner: Owner):
     return {**subscription_json(db, sub), "initial_refresh_job_id": job.id}
 
 
-@router.patch("/subscriptions/{subscription_id}")
+@router.patch("/subscriptions/{subscription_id}", response_model=SubscriptionOut)
 def patch_subscription(subscription_id: str, body: SubscriptionPatch, db: DB, owner: Owner):
     lock_owner(db, owner)
     sub = owned(db, Subscription, subscription_id, owner)
@@ -267,7 +277,7 @@ def delete_subscription(subscription_id: str, db: DB, owner: Owner):
     db.commit()
 
 
-@router.post("/imports/opml", status_code=202)
+@router.post("/imports/opml", status_code=202, response_model=JobRef)
 def import_opml(
     db: DB,
     owner: Owner,
@@ -290,7 +300,7 @@ def import_opml(
     return result
 
 
-@router.post("/refresh-jobs", status_code=202)
+@router.post("/refresh-jobs", status_code=202, response_model=JobRef)
 def create_refresh(
     body: RefreshRequest,
     response: Response,
@@ -344,7 +354,7 @@ def item_json(db, item):
     }
 
 
-@router.get("/jobs/{job_id}")
+@router.get("/jobs/{job_id}", response_model=JobOut)
 def get_job(job_id: str, db: DB, owner: Owner):
     job = visible_job(db, job_id, owner)
     items = [item_json(db, i) for i in db.scalars(select(JobItem).where(JobItem.job_id == job.id))]
@@ -370,7 +380,7 @@ def get_job(job_id: str, db: DB, owner: Owner):
     }
 
 
-@router.get("/jobs/{job_id}/items")
+@router.get("/jobs/{job_id}/items", response_model=Page[JobItemOut])
 def get_items(job_id: str, db: DB, owner: Owner, limit: Limit = 50, cursor: str | None = None):
     visible_job(db, job_id, owner)
     return page(
@@ -384,7 +394,7 @@ def get_items(job_id: str, db: DB, owner: Owner, limit: Limit = 50, cursor: str 
     )
 
 
-@router.get("/settings")
+@router.get("/settings", response_model=SettingsOut)
 def get_settings(db: DB, owner: Owner):
     lock_owner(db, owner)
     value = preferences(db, owner)
@@ -392,7 +402,7 @@ def get_settings(db: DB, owner: Owner):
     return {k: getattr(value, k) for k in ("refresh_enabled", "daily_refresh_time", "timezone")}
 
 
-@router.patch("/settings")
+@router.patch("/settings", response_model=SettingsOut)
 def patch_settings(body: SettingsPatch, db: DB, owner: Owner):
     lock_owner(db, owner)
     value = preferences(db, owner)

@@ -55,3 +55,36 @@ docker compose logs --tail 100 api worker
 当前检查覆盖健康状态、OpenAPI、认证与撤销、Worker 心跳、OPML 导入与去重、分组、任务复用、定时调度、夏令时、RSS / Atom 解析、正文净化、增量更新、条件请求、重试、部分失败、租约恢复与过期结果隔离、文章分页、阅读状态和用户权限。
 
 采集测试在网络边界注入可控响应，不依赖外部网站可用性，也不会为测试关闭生产内网访问限制。
+
+## 手动验收闭环
+
+1. 打开 `/docs` 并认证；通过 `POST /api/v1/imports/opml` 上传 `examples/subscriptions.opml`。
+2. 将返回的 ID 填入 `GET /api/v1/jobs/{job_id}`，等待导入完成。
+3. 使用导入结果中的 `refresh_job_id` 查询首次采集，查看各子项结果。
+4. 通过 `GET /api/v1/subscriptions` 和 `GET /api/v1/articles` 查看订阅与文章。
+5. 选择文章 ID，获取详情，修改已读和收藏，再查询验证状态。
+6. 发起 `POST /api/v1/refresh-jobs`，正文为 `{}`；没有新内容时新增数为零也是正常成功。
+7. 再次上传同一 OPML，确认没有重复订阅；暂停一个源后，确认全部手动刷新会跳过它，指定 ID 仍可刷新。
+
+也可用脚本检查运行中的 API 与 Worker。将令牌单独存入仅自己可读的文件后运行：
+
+```bash
+.venv/bin/python scripts/smoke.py --token-file data/development.token
+```
+
+脚本导入示例清单、等待后台采集、读取文章、修改并恢复一篇文章的已读状态，最后再次刷新。它会保留导入的示例订阅；令牌不会输出到日志或命令行参数中。
+
+示例使用真实网站；返回条目数和可用性会随时间变化。第一版只读取源提供的正文，未接入 Chrome / OpenCLI 或额外全文提取。
+
+## 运行状态与备份
+
+```bash
+docker compose exec api myrss status
+./scripts/backup.sh
+```
+
+status 返回 Worker 心跳、是否在最近 60 秒内在线、排队与运行中的源任务数。备份以 PostgreSQL custom 格式保存到 `data/backups`，目录已被 Git 忽略。生产部署时应按需要为该脚本配置定时任务，将备份复制到其他设备，并验证恢复；仓库不自动修改服务器的 cron。
+
+恢复时应先在独立空数据库验证，使用 `pg_restore`；不要直接覆盖运行库。数据库迁移、定时计划、阅读状态和令牌摘要都包含在备份中，`.env` 与客户端持有的令牌需另外安全保存。
+
+跨域客户端可设置 `MYRSS_ALLOWED_ORIGINS='["https://your-client.example"]'`；原生 App 无需浏览器 CORS 配置。

@@ -1,6 +1,7 @@
 import logging
 import signal
 import threading
+import time
 import uuid
 
 from sqlalchemy import select
@@ -42,10 +43,12 @@ def process_import():
     except Exception:
         if ident:
             with Session(engine()) as db:
-                job = db.get(Job, ident)
-                job.status = "failed"
-                job.error = {"code": "import_failed", "message": "导入未完成，事务已回滚"}
-                job.finished_at = now()
+                job = db.scalar(select(Job).where(Job.id == ident).with_for_update())
+                if job.status == "queued":
+                    job.status = "failed"
+                    job.error = {"code": "import_failed", "message": "导入未完成，事务已回滚"}
+                    job.payload = None
+                    job.finished_at = now()
                 db.commit()
         log.error("import_failed job_id=%s", ident)
         return False
@@ -88,6 +91,7 @@ def run():
     log.info("worker_started worker_id=%s", worker_id)
     pool = ThreadPoolExecutor(max_workers=5, thread_name_prefix="fetch")
     futures = set()
+    last_cleanup = 0
     while not stopped.is_set():
         try:
             heartbeat(worker_id)
@@ -106,6 +110,11 @@ def run():
                     break
                 futures.add(pool.submit(execute_task, task))
             summarize()
+            if time.monotonic() - last_cleanup > 3600:
+                from myrss.maintenance import cleanup
+
+                cleanup()
+                last_cleanup = time.monotonic()
         except Exception:
             log.error("worker_tick_failed worker_id=%s", worker_id)
         stopped.wait(settings().worker_poll_seconds)
@@ -140,6 +149,9 @@ def claim_task():
             )
             task.lease_until = None
             task.generation += 1
+            if task.status == "failed":
+                feed = db.get(Feed, task.feed_id)
+                feed.refresh_status, feed.last_error = "error", task.error
         db.flush()
         active = list(db.scalars(select(Feed).join(FeedTask).where(FeedTask.status == "running")))
         if len(active) >= 5:
@@ -191,6 +203,8 @@ def execute_task(claimed, fetcher=None):
         feed = db.get(Feed, task.feed_id)
         if error:
             task.error = error.json()
+            if error.retry_after:
+                feed.cooldown_until = now() + timedelta(seconds=error.retry_after)
             if error.retryable and task.attempts < 3:
                 task.status = "queued"
                 task.available_at = now() + timedelta(
@@ -200,6 +214,7 @@ def execute_task(claimed, fetcher=None):
                 task.status = "failed"
             feed.refresh_status, feed.last_error = "error", error.json()
         else:
+            feed.cooldown_until = None
             if parsed:
                 new_count = 0
                 for entry in parsed["entries"]:

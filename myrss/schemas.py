@@ -1,0 +1,122 @@
+"""Public response contracts shared by OpenAPI and runtime validation."""
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel
+
+
+class Page[T](BaseModel):
+    items: list[T]
+    next_cursor: str | None
+
+
+class GroupOut(BaseModel):
+    id: str
+    name: str
+    parent_id: str | None
+
+
+class ErrorInfo(BaseModel):
+    code: str
+    message: str
+
+
+class SubscriptionOut(BaseModel):
+    id: str
+    feed_id: str
+    feed_url: str
+    display_title: str
+    group_id: str | None
+    paused: bool
+    unread_count: int
+    refresh_status: str
+    last_attempt_at: datetime | None
+    last_success_at: datetime | None
+    next_refresh_at: datetime
+    last_error: ErrorInfo | None
+
+
+class SubscriptionCreated(SubscriptionOut):
+    initial_refresh_job_id: str
+
+
+class JobRef(BaseModel):
+    id: str
+    type: Literal["opml_import", "refresh"]
+    status: str
+    poll_after_seconds: int
+
+
+class Progress(BaseModel):
+    total: int
+    completed: int
+    succeeded: int
+    failed: int
+
+
+class JobOut(BaseModel):
+    id: str
+    type: Literal["opml_import", "refresh"]
+    trigger: Literal["manual", "scheduled", "import"]
+    status: Literal["queued", "running", "succeeded", "partial_failed", "failed"]
+    progress: Progress
+    result: dict
+    error: ErrorInfo | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+    poll_after_seconds: int | None
+
+
+class JobItemOut(BaseModel):
+    id: str
+    subscription_id: str | None
+    source_index: int | None
+    status: Literal["queued", "running", "succeeded", "failed"]
+    outcome: str | None
+    new_articles: int
+    error: ErrorInfo | None
+
+
+class SettingsOut(BaseModel):
+    refresh_enabled: bool
+    daily_refresh_time: str
+    timezone: str
+
+
+class ArticleOut(BaseModel):
+    id: str
+    feed_id: str
+    subscription_id: str | None
+    title: str
+    url: str | None
+    author: str | None
+    published_at: datetime | None
+    first_seen_at: datetime
+    summary: str
+    is_read: bool
+    is_starred: bool
+
+
+class ArticleDetail(ArticleOut):
+    content_html: str | None
+    content_text: str | None
+    content_source: Literal["feed", "web", "none"]
+
+
+class StateOut(BaseModel):
+    article_id: str
+    is_read: bool
+    is_starred: bool
+    updated_at: datetime
+
+
+class ProblemOut(BaseModel):
+    type: str
+    title: str
+    status: int
+    detail: str
+    instance: str
+    code: str
+    request_id: str

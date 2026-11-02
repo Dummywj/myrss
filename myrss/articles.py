@@ -9,6 +9,7 @@ from myrss.auth import DB, Owner
 from myrss.errors import Problem
 from myrss.models import Article, ArticleState, Group, Subscription, now, uid
 from myrss.routes import Limit, Write
+from myrss.schemas import ArticleDetail, ArticleOut, Page, StateOut
 from myrss.service import cursor_decode, cursor_encode, lock_owner, owned
 
 router = APIRouter(prefix="/api/v1")
@@ -80,7 +81,7 @@ def visible_article(db, owner, ident):
     return value
 
 
-@router.get("/articles")
+@router.get("/articles", response_model=Page[ArticleOut])
 def articles(
     db: DB,
     owner: Owner,
@@ -143,12 +144,12 @@ def articles(
     return {"items": [article_json(row) for row in rows[:limit]], "next_cursor": next_cursor}
 
 
-@router.get("/articles/{article_id}")
+@router.get("/articles/{article_id}", response_model=ArticleDetail)
 def article_detail(article_id: str, db: DB, owner: Owner):
     return article_json(visible_article(db, owner, article_id), detail=True)
 
 
-@router.patch("/articles/{article_id}/state")
+@router.patch("/articles/{article_id}/state", response_model=StateOut)
 def patch_state(article_id: str, body: StatePatch, db: DB, owner: Owner):
     lock_owner(db, owner)
     visible_article(db, owner, article_id)

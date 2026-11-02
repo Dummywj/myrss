@@ -48,6 +48,7 @@ def public_addresses(host, port, timeout):
         mapped = getattr(ip, "ipv4_mapped", None)
         if (
             not ip.is_global
+            or ip.is_multicast
             or (mapped and not mapped.is_global)
             or (
                 ip.version == 6

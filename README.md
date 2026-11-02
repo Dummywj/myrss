@@ -8,6 +8,6 @@
 - [HTTP API 设计](docs/http-api.md)
 - [运行与验证](docs/running.md)
 
-第一版按个人使用、多端同步设计；保留用户数据边界，暂不提供公开注册。建议采用 Python + FastAPI + PostgreSQL，API 和采集进程分别运行，共用代码和数据库。
+第一版按个人使用、多端同步设计；保留用户数据边界，暂不提供公开注册。采用 Python + FastAPI + PostgreSQL，API 和采集进程分别运行，共用代码和数据库。
 
 先完成标准订阅更新闭环，再接入 Chrome + OpenCLI 的站点适配与全文提取。具体依赖版本在实现时锁定。
