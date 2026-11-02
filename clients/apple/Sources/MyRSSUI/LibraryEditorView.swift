@@ -44,7 +44,8 @@ struct LibraryEditorView: View {
             .onAppear(perform: prepare)
         }
         #if os(macOS)
-        .frame(minWidth: 420, minHeight: 320)
+        .frame(minWidth: 420, idealWidth: 480, maxWidth: .infinity,
+               minHeight: 320, idealHeight: 400, maxHeight: .infinity)
         #endif
     }
 

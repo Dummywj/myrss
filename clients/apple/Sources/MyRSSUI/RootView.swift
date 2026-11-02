@@ -17,6 +17,10 @@ public struct RootView: View {
                 NavigationStack { ConnectionSettingsView() }
             }
         }
+        #if os(macOS)
+        .frame(minWidth: 900, maxWidth: .infinity,
+               minHeight: 420, maxHeight: .infinity)
+        #endif
         .sheet(isPresented: $showSettings) {
             NavigationStack {
                 AppSettingsView()
@@ -26,9 +30,6 @@ public struct RootView: View {
                         }
                     }
             }
-            #if os(macOS)
-            .frame(minWidth: 480, minHeight: 420)
-            #endif
         }
         .onChange(of: connection.state) { _, state in
             if state == .unauthorized { showSettings = true }

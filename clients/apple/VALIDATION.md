@@ -507,3 +507,65 @@ xcrun simctl io C52EAB40-FFC8-4B53-A745-E24A8C64F8A9 screenshot \
 - `clients/apple/Tests/MyRSSKitTests/StubURLProtocol.swift`（修改）
 - `clients/apple/VALIDATION.md`（修改）
 - `docs/apple-client-running.md`（新增）
+
+## macOS 窗口尺寸修复（2026-11-02）
+
+
+基于 `feat/apple-client` / `b3b3191`，2026-11-02。仅修改 `clients/apple/`，未提交或推送。
+
+## 原因与检查结果
+
+- 设置场景在 `App/MyRSSApp.swift` 对内容使用固定的 `560 × 560` frame。SwiftUI 的 Settings 场景默认采用 `contentSize` 策略，会同时根据内容限制窗口的最小和最大尺寸，因此此 frame 将设置窗口锁定。
+- `Sources/MyRSSUI/AppSettingsView.swift` 原第 117 行的 `480 × 460` frame 实际属于 `TimezonePicker`，限制的是独立的时区选择 sheet；它不与设置场景的 frame 直接叠加。
+- 主窗口的三栏使用 `List`、`ScrollView` 和 `WKWebView`，没有固定整栏高度。`ArticleReaderView` 中唯一的 `fixedSize(horizontal: false, vertical: true)` 仅作用于标题文字，保留以支持标题换行。未发现整栏被该修饰符固定高度的情况。
+- 连接和调度页均已使用 `.formStyle(.grouped)`；这是带滚动能力的 Form，无需再嵌套 ScrollView。
+- 任务和编辑 sheet 原本仅有最小尺寸；OPML 导入使用系统 `fileImporter`，没有自定义的固定尺寸容器。
+
+依据：[Apple windowResizability 文档](https://developer.apple.com/documentation/swiftui/scene/windowresizability(_:))、[contentMinSize](https://developer.apple.com/documentation/swiftui/windowresizability/contentminsize)、[GroupedFormStyle](https://developer.apple.com/documentation/swiftui/groupedformstyle)。
+
+## 修改
+
+| 文件 | 改动 |
+| --- | --- |
+| `App/MyRSSApp.swift` | 主场景和设置场景显式采用 `.windowResizability(.contentMinSize)`；删除设置场景的固定 frame，以 defaultSize 提供初始 560 × 560。 |
+| `Sources/MyRSSUI/AppSettingsView.swift` | 共享设置内容采用最小 480 × 320、理想 560 × 560、双向无限最大尺寸，窗口与设置 sheet 共用约束；时区 sheet 改为最小 360 × 300、理想 480 × 460、双向无限最大尺寸。 |
+| `Sources/MyRSSUI/RootView.swift` | macOS 主内容使用最小 900 × 420、双向无限最大尺寸，允许三栏随窗口伸缩；设置 sheet 删除重复的外层最小尺寸约束，统一使用 AppSettingsView 的约束。 |
+| `Sources/MyRSSUI/JobsView.swift` | 保留最小 520 × 420，补充理想 640 × 520 和双向无限最大尺寸。 |
+| `Sources/MyRSSUI/LibraryEditorView.swift` | 保留最小 420 × 320，补充理想 480 × 400 和双向无限最大尺寸。 |
+
+所有布局改动均置于 `#if os(macOS)`；iOS 布局修饰符与视图层级不变。
+
+## 测试与构建
+
+环境：Xcode 27.2（27B52），macOS arm64。
+
+```sh
+swift test --package-path clients/apple
+
+xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
+  -configuration Debug -destination 'platform=macOS,arch=arm64' \
+  -derivedDataPath /tmp/myrss-dd-fix \
+  CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build
+
+xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
+  -configuration Debug -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath /tmp/myrss-dd-fix-ios CODE_SIGNING_ALLOWED=NO build
+
+codesign --verify --deep --strict --verbose=2 \
+  /tmp/myrss-dd-fix/Build/Products/Debug/MyRSS.app
+```
+
+- Swift 测试退出码 0：119 tests，15 suites 全部通过；日志 `/tmp/myrss-fix-swift-test.log`。
+- macOS 构建退出码 0：`BUILD SUCCEEDED`；日志 `/tmp/myrss-fix-macos-build.log`。
+- iOS Simulator 构建退出码 0：`BUILD SUCCEEDED`；日志 `/tmp/myrss-fix-ios-build.log`。
+- macOS 产物 `/tmp/myrss-dd-fix/Build/Products/Debug/MyRSS.app` 为 ad hoc 本地签名；codesign 完整性检查通过，Identifier 为 `app.myrss.client`。
+- 两端仅有 AppIntents 元数据提取跳过的工具 warning，没有 Swift 编译 warning 或 error。
+- `git diff --check` 通过。未为纯布局 frame 改动添加镜像单元测试。
+
+## 运行时验证边界
+
+本轮未启动验证包，未通过 AppleScript/System Events 操作任何 App 窗口，因此**没有调整前后 size 的运行时证据**。按任务允许的回退条件，仅完成代码修复、测试和构建。
+
+检查发现用户副本仍以 PID `79021` 从 `/private/tmp/myrss-dd/Build/Products/Debug/MyRSS.app/Contents/MacOS/MyRSS` 运行。新包具有相同 bundle ID；独立 derivedDataPath 仅隔离构建产物，不隔离偏好、窗口恢复或钥匙串。原入口的 `.task { connection.load() }` 会无条件读取 `KeychainTokenStore`，其 service 固定为 `app.myrss.api-token`、account 固定为 `default`，仅替换 bundle ID 也无法保证不读取该条目。
+
+因此没有启动第二个普通 App 副本，没有读取钥匙串、连接真实服务、关闭或操作用户进程，也没有覆盖 `/tmp/myrss-dd`。结束检查时 PID `79021` 仍在原路径运行。设置两页缩小后的实际滚动、主窗口三栏随高度变化、以及各 sheet 拖动缩放仍需在用户可安全退出原副本后人工验收，或后续使用专门隔离的内存凭据和网络桩入口验证。

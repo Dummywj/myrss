@@ -36,7 +36,8 @@ struct JobsView: View {
         .task { await jobs.loadPendingResults() }
         .onDisappear { if !continueInBackground { jobs.stopAll() } }
         #if os(macOS)
-        .frame(minWidth: 520, minHeight: 420)
+        .frame(minWidth: 520, idealWidth: 640, maxWidth: .infinity,
+               minHeight: 420, idealHeight: 520, maxHeight: .infinity)
         #endif
     }
 }

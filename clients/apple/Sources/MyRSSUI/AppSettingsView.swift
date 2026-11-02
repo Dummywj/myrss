@@ -22,6 +22,11 @@ public struct AppSettingsView: View {
             .tabItem { Label("调度", systemImage: "clock") }
         }
         .navigationTitle("设置")
+        #if os(macOS)
+        // Keep the grouped forms' scroll areas flexible in both the window and sheet.
+        .frame(minWidth: 480, idealWidth: 560, maxWidth: .infinity,
+               minHeight: 320, idealHeight: 560, maxHeight: .infinity)
+        #endif
     }
 }
 
@@ -114,7 +119,8 @@ private struct TimezonePicker: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
         }
         #if os(macOS)
-        .frame(width: 480, height: 460)
+        .frame(minWidth: 360, idealWidth: 480, maxWidth: .infinity,
+               minHeight: 300, idealHeight: 460, maxHeight: .infinity)
         #endif
     }
 }
