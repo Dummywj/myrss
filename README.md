@@ -2,7 +2,7 @@
 
 自托管 RSS 信息聚合服务。客户端导入 OPML；服务端保存订阅，定时或按需更新 RSS / Atom，并向多个客户端提供文章与阅读状态。
 
-正在按阶段实现服务端；已提供 API、认证、数据库迁移和独立 Worker 骨架。
+正在按阶段实现服务端；已提供 API、认证、订阅与分组管理、OPML 导入、持久化任务、刷新配置和独立 Worker。
 
 - [服务端功能与架构](docs/architecture.md)
 - [HTTP API 设计](docs/http-api.md)

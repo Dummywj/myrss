@@ -1,7 +1,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, UniqueConstraint
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -47,3 +47,140 @@ class RateLimit(Base):
     bucket: Mapped[str] = mapped_column(String(30))
     window: Mapped[int]
     count: Mapped[int] = mapped_column(default=0)
+
+
+class Group(Base):
+    __tablename__ = "groups"
+    __table_args__ = (
+        Index(
+            "groups_path_unique", "owner_id", text("coalesce(parent_id, '')"), "name", unique=True
+        ),
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    parent_id: Mapped[str | None] = mapped_column(ForeignKey("groups.id"))
+    name: Mapped[str] = mapped_column(String(200))
+
+
+class Feed(Base):
+    __tablename__ = "feeds"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    feed_url: Mapped[str] = mapped_column(Text, unique=True)
+    title: Mapped[str | None] = mapped_column(Text)
+    etag: Mapped[str | None] = mapped_column(Text)
+    last_modified: Mapped[str | None] = mapped_column(Text)
+    refresh_status: Mapped[str] = mapped_column(default="never_fetched")
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[dict | None] = mapped_column(JSON)
+
+
+class Subscription(Base):
+    __tablename__ = "subscriptions"
+    __table_args__ = (UniqueConstraint("owner_id", "feed_id"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    feed_id: Mapped[str] = mapped_column(ForeignKey("feeds.id"), index=True)
+    group_id: Mapped[str | None] = mapped_column(ForeignKey("groups.id"))
+    display_title: Mapped[str] = mapped_column(Text)
+    paused: Mapped[bool] = mapped_column(default=False)
+    next_refresh_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class UserSettings(Base):
+    __tablename__ = "settings"
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    refresh_enabled: Mapped[bool] = mapped_column(default=True)
+    daily_refresh_time: Mapped[str] = mapped_column(default="03:00")
+    timezone: Mapped[str] = mapped_column(default="UTC")
+
+
+class Job(Base):
+    __tablename__ = "jobs"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    type: Mapped[str]
+    trigger: Mapped[str]
+    status: Mapped[str] = mapped_column(default="queued", index=True)
+    payload: Mapped[list | None] = mapped_column(JSON)
+    result: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FeedTask(Base):
+    __tablename__ = "feed_tasks"
+    __table_args__ = (
+        Index(
+            "one_active_task_per_feed",
+            "feed_id",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    feed_id: Mapped[str] = mapped_column(ForeignKey("feeds.id"), index=True)
+    status: Mapped[str] = mapped_column(default="queued", index=True)
+    generation: Mapped[int] = mapped_column(default=0)
+    attempts: Mapped[int] = mapped_column(default=0)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    new_articles: Mapped[int] = mapped_column(default=0)
+    error: Mapped[dict | None] = mapped_column(JSON)
+
+
+class JobItem(Base):
+    __tablename__ = "job_items"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), index=True)
+    subscription_id: Mapped[str | None] = mapped_column(String(32))
+    source_index: Mapped[int | None]
+    task_id: Mapped[str | None] = mapped_column(ForeignKey("feed_tasks.id"), index=True)
+    status: Mapped[str] = mapped_column(default="queued")
+    outcome: Mapped[str | None]
+    error: Mapped[dict | None] = mapped_column(JSON)
+
+
+class Idempotency(Base):
+    __tablename__ = "idempotency"
+    __table_args__ = (UniqueConstraint("owner_id", "path", "key"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    path: Mapped[str]
+    key: Mapped[str] = mapped_column(String(128))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    response: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Article(Base):
+    __tablename__ = "articles"
+    __table_args__ = (
+        UniqueConstraint("feed_id", "dedupe_key"),
+        Index("articles_read_order", "first_seen_at", "id"),
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    feed_id: Mapped[str] = mapped_column(ForeignKey("feeds.id"), index=True)
+    dedupe_key: Mapped[str] = mapped_column(String(64))
+    title: Mapped[str] = mapped_column(Text)
+    url: Mapped[str | None] = mapped_column(Text)
+    author: Mapped[str | None] = mapped_column(Text)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    summary: Mapped[str] = mapped_column(Text)
+    content_html: Mapped[str | None] = mapped_column(Text)
+    content_text: Mapped[str | None] = mapped_column(Text)
+    content_source: Mapped[str] = mapped_column(default="none")
+
+
+class ArticleState(Base):
+    __tablename__ = "article_states"
+    __table_args__ = (UniqueConstraint("owner_id", "article_id"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    article_id: Mapped[str] = mapped_column(ForeignKey("articles.id"), index=True)
+    is_read: Mapped[bool] = mapped_column(default=False)
+    is_starred: Mapped[bool] = mapped_column(default=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

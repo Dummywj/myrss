@@ -6,6 +6,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from starlette.exceptions import HTTPException
 
 from myrss.auth import DB, Owner
@@ -15,6 +16,13 @@ from myrss.errors import Problem, http_error, response, validation_error
 app = FastAPI(title="myrss", version="0.1.0")
 app.add_exception_handler(HTTPException, http_error)
 app.add_exception_handler(RequestValidationError, validation_error)
+
+
+@app.exception_handler(IntegrityError)
+async def integrity_error(request, exc):
+    return response(request, 409, "资源重复或关联状态发生变化", "resource_conflict")
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings().allowed_origins,
@@ -28,6 +36,18 @@ log = logging.getLogger("myrss.api")
 async def request_context(request: Request, call_next):
     request.state.request_id = uuid.uuid4().hex
     started = time.monotonic()
+    if request.method in {"POST", "PATCH"}:
+        upload = request.url.path == "/api/v1/imports/opml"
+        expected = "multipart/form-data" if upload else "application/json"
+        if not request.headers.get("content-type", "").startswith(expected):
+            return response(request, 415, "不支持的 Content-Type", "unsupported_media_type")
+        size, chunks = 0, []
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > (5 * 1024 * 1024 + 65536 if upload else 65536):
+                return response(request, 413, "请求体过大", "request_too_large")
+            chunks.append(chunk)
+        request._body = b"".join(chunks)
     try:
         result = await call_next(request)
     except Exception:
@@ -70,3 +90,8 @@ def ready(db: DB):
 @app.get("/api/v1/me")
 def me(owner: Owner):
     return {"id": owner}
+
+
+from myrss.routes import router  # noqa: E402
+
+app.include_router(router)
