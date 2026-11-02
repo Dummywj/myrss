@@ -72,6 +72,28 @@
 
 启动结果已立即报协调端；七源公网刷新、HTTP文章和去重/已读收藏验收由协调端使用Mac现有私有凭据执行，届时补充Job ID和实际结果。此时未以服务启动代替端到端生产验收，也未创建新设备Token。
 
+### 生产刷新与 Mac 客户端模型验收
+
+协调端随后使用 Mac 现有私有文件凭据，在进程内通过实际 MyRSSKit / Foundation URLSession 发起公网刷新；没有创建新 Token 或读取旧 Keychain。脱敏完整结果见 [生产验收 JSON](browser-production-acceptance.json)，最终只读交叉核对时间为 `2026-11-02T17:15:32Z`。本节补齐前述启动记录中尚待完成的生产验收，生产部署仍固定 `397eccd0a98624ce3b9a9651c251af1d53b2317c`，未因文档更新重新发布代码。
+
+全源 Job `f1b904d41ae44110aa5cbc07f480a1a1` 为 **succeeded，7/7 成功、0失败**，约333.33秒；新增59篇，其中44篇为浏览器源。各源公网文章数与生产只读数据库查询一致：
+
+| 订阅 | 本次新增 | 当前文章数 | 浏览器内容范围 |
+| --- | ---: | ---: | --- |
+| Hacker News | 15 | 47 | 普通 RSS |
+| Python Blog | 0 | 50 | 普通 RSS |
+| 知乎 yahah-97 | 10 | 10 | 页面摘要 |
+| 知乎 91-53-41-34 | 10 | 10 | 页面摘要 |
+| 知乎 DeepSeek | 4 | 4 | 页面摘要 |
+| B站 67079745 | 10 | 10 | 页面摘要 |
+| B站 38061207 | 10 | 10 | 标题和链接，无正文 |
+
+实际客户端实现为 `196240636555653647517134b63f3fee071d8c3b`。LibraryModel 读取全部7个原订阅；ArticlesModel 经3页读取141篇，每源URL与全部Article ID均无重复；44篇浏览器详情逐一查询，标题/链接与列表一致，34篇web正文均有“页面摘要（非完整正文）”标记，另10篇为none链接条目。JobsModel / JobPoller 读取真实成功终态、全部7个子项并完成订阅重载，无残留轮询。
+
+刷新前82篇原文章的已读/收藏保持。ArticleDetailModel 加载及真实状态 PATCH/GET 往返后，测试文章已恢复原值，临时恢复日志已删除。再次真实刷新DeepSeek，Job `ca7f4780154042dd8167ccfb28a29adb` 为 **succeeded，1/1成功、新增0**；4篇原Article ID、URL、已读与收藏保持，URL无重复。生产数据库使用只读事务交叉核对，两个角色心跳在线，browser-worker active/running、NRestarts=0，队列无queued/running任务。
+
+这次验证覆盖生产Pi/已有Chrome/OpenCLI、入库、公网API和真实客户端模型，浏览器摘要/链接不等于全文或下载媒体。Mac桌面仍锁屏，最终小窗口布局、长标题、设置及sheet缩放滚动、真实UI分页和任务面板展示仍未复验；无界面模型结果不能代替这些界面证据，客户端仍保留Draft。
+
 ## 回滚
 
 先停宿主用户服务等清理；API/RSS Worker 的 enabled 恢复 false，部署检出/镜像恢复记录的旧版本。旧代码恢复前，对未终结 browser queued/running 任务用受审查事务明确 failed 并推进代次，避免旧 Worker 重新领取未知结果；不删除订阅、文章或阅读状态，不自动重试。没有 schema downgrade。仅回滚宿主代码时，current 与 venv 的项目包均恢复至同一旧 release。
