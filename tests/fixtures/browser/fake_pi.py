@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 mode = os.getenv("FAKE_PI_MODE", "success")
+assert "MYRSS_DATABASE_URL" not in os.environ
 argv = sys.argv[1:]
 expected = {"browser_open_target", "browser_read_page", "browser_wait", "browser_scroll",
             "browser_network", "browser_validate_result", "browser_submit_result"}
@@ -96,13 +97,31 @@ for line in sys.stdin.buffer:
                                   "message": "User action required", "item_id": None}])
     if mode == "candidate_secret":
         candidate["page_title"] = "Cookie: secret-cookie"
-    if mode in {"snapshot", "submitted_rewrite"}:
+    if mode.startswith("snapshot") or mode in {"submitted_rewrite", "repair_content"}:
         link = observation["data"]["data"]["links"][0]
         candidate["items"] = [{
             "id": "item_1", "url": link["url"], "title": link["text"],
             "author": None, "published_at": None, "content_extent": "none",
             "blocks": [], "evidence_ids": [evidence[-1]],
         }]
+        if mode == "snapshot_text":
+            candidate["items"][0].update(content_extent="summary", blocks=[{
+                "type": "text", "text": "离线正文 <script>bad</script>",
+            }])
+        if mode == "repair_content":
+            candidate["items"][0].update(content_extent="summary", blocks=[{
+                "type": "text", "text": "A paraphrased summary absent from the page",
+            }])
+        if mode == "snapshot_fabricated":
+            candidate["items"][0]["title"] = "An invented title not present on the page"
+        if mode == "snapshot_navigation":
+            candidate["items"][0].update(url=task["target_url"], title="账户导航")
+        if mode == "snapshot_empty_title":
+            candidate["items"][0]["title"] = None
+        if mode == "snapshot_partial":
+            candidate.update(status="partial", stop_reason="budget_exceeded", issues=[{
+                "code": "extraction_incomplete", "message": "Only a bounded sample", "item_id": None,
+            }])
     # Non-ASCII, indentation and trailing LF exercise preservation of original bytes.
     raw = json.dumps(candidate, ensure_ascii=False, indent=2) + "\n"
     if mode == "oversize":
@@ -110,6 +129,14 @@ for line in sys.stdin.buffer:
     result = None
     if mode != "skip_validation":
         result = call("browser.validate_result", {"candidate": raw})
+        if mode == "repair_content":
+            assert not result["data"]["valid"]
+            assert result["data"]["errors"][0]["code"] == "content_mismatch"
+            assert result["data"]["errors"][0]["path"] == "$.items[0].blocks[0].text"
+            assert "candidate_ref" not in result["data"]
+            candidate["items"][0]["blocks"][0]["text"] = observation["data"]["data"]["text"].splitlines()[0]
+            raw = json.dumps(candidate, ensure_ascii=False)
+            result = call("browser.validate_result", {"candidate": raw})
         if mode == "validations":
             for _ in range(3):
                 call("browser.validate_result", {"candidate": raw})

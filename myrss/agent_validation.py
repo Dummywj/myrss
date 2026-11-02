@@ -79,6 +79,7 @@ class CandidateReview:
     def __init__(
         self, task: BrowserTask, observed_ids: set[str], max_attempts: int = 3,
         *, observation_authority: object | None = None,
+        candidate_verifier=None,
     ):
         if not 1 <= max_attempts <= 3:
             raise ValueError("Allow between one and three validation attempts")
@@ -88,6 +89,7 @@ class CandidateReview:
         self._approved_candidate = None
         self._submitted = False
         self._observation_authority = observation_authority or object()
+        self._candidate_verifier = candidate_verifier
 
     def append_observations(self, observed_ids: set[str], *, authority: object):
         """Runner capability only: revoke approval without replenishing review attempts."""
@@ -117,6 +119,11 @@ class CandidateReview:
             }
         self._remaining -= 1
         report = validation_report(raw, self._task, self._observed_ids)
+        if report["valid"] and self._candidate_verifier is not None:
+            audit = self._candidate_verifier(validate_result(raw, self._task, self._observed_ids))
+            report["content_audit"] = audit
+            if not audit["matched"]:
+                report.update(valid=False, errors=audit["errors"], next_action="revise_and_revalidate")
         if report["valid"]:
             # Each check issues a fresh opaque reference, even for identical bytes.
             # The per-task gate and revocation bind it to this observation generation.
@@ -151,6 +158,8 @@ class CandidateReview:
                 "unvalidated_submission", "$", "Final output must match the last approved candidate"
             )
         result = validate_result(raw, self._task, self._observed_ids)
+        if self._candidate_verifier is not None and not self._candidate_verifier(result)["matched"]:
+            raise ContractViolation("content_mismatch", "$", "Candidate must match cited observations")
         self._submitted = True
         self._approved_candidate = None
         return result

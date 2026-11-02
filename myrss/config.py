@@ -11,6 +11,8 @@ class Settings(BaseSettings):
     browser_target_hosts: list[str] = [
         "www.zhihu.com", "zhihu.com", "space.bilibili.com", "www.bilibili.com"
     ]
+    browser_worker_enabled: bool = False
+    browser_create_blank_group: bool = False
     worker_poll_seconds: float = Field(default=2, ge=0.1, le=60)
     lease_seconds: int = Field(default=120, ge=60)
     request_limit: int = 300

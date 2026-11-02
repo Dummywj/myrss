@@ -78,6 +78,7 @@ def main():
     revoke = commands.add_parser("token-revoke")
     revoke.add_argument("id")
     commands.add_parser("worker")
+    commands.add_parser("browser-worker", help="Opt-in host worker using existing Pi and Chrome")
     commands.add_parser("status")
     commands.add_parser("cleanup")
     mode_command = commands.add_parser("feed-mode")
@@ -129,6 +130,15 @@ def main():
         logging.basicConfig(level=logging.INFO)
         from myrss.worker import run
 
+        run()
+        return
+    if args.command == "browser-worker":
+        from myrss.browser_worker import run
+        from myrss.config import settings
+
+        if not settings().browser_worker_enabled:
+            parser.error("Set MYRSS_BROWSER_WORKER_ENABLED=true to enable the host browser worker")
+        logging.basicConfig(level=logging.INFO)
         run()
         return
     with Session(engine()) as db:

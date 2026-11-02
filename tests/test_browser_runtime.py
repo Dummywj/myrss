@@ -30,6 +30,7 @@ from myrss.collector import public_addresses
 
 FIXTURES = Path(__file__).parent / "fixtures" / "browser"
 URL = "https://www.zhihu.com/people/test/activities"
+ITEM_URL = "https://www.zhihu.com/question/123/answer/456"
 
 
 class FakeBackend(OpenCLI):
@@ -54,13 +55,14 @@ def runtime(tmp_path, monkeypatch):
         (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
     ])
 
-    def run(pi_mode="success", cli_mode="success", **policy):
+    def run(pi_mode="success", cli_mode="success", *, create_blank_group=False, **policy):
         monkeypatch.setenv("FAKE_PI_MODE", pi_mode)
         monkeypatch.setenv("FAKE_OPENCLI_MODE", cli_mode)
         task = make_task(URL, Policy(**policy))
         return run_browser(task, pi_executable=FIXTURES / "fake_pi.py",
                            opencli_executable=FIXTURES / "fake_opencli.py",
-                           resolver=public_addresses, backend_factory=FakeBackend)
+                           resolver=public_addresses, backend_factory=FakeBackend,
+                           create_blank_group=create_blank_group)
 
     return run, tmp_path
 
@@ -137,7 +139,7 @@ def test_submit_reference_accepts_original_snapshot_not_final_text(runtime, monk
     assert report.validation["next_action"] == "submit_candidate_ref"
     assert report.validation["content_verification"] == "not_performed"
     assert report.result.page_title == "A page"
-    assert [(item.title, item.url) for item in report.result.items] == [("离线测试条目", URL)]
+    assert [(item.title, item.url) for item in report.result.items] == [("离线测试条目", ITEM_URL)]
     assert report.result.items[0].evidence_ids == [report.observations[-1]["id"]]
 
 
@@ -355,6 +357,45 @@ def test_nonblank_tab_new_is_never_navigated_or_read(runtime):
     assert ["tab", "new"] in log
     assert not any(command[0] in {"eval", "get", "close"} for command in log)
     assert "SECRET" not in json.dumps(report.summary())
+
+
+def test_opt_in_blank_group_creation_claims_only_one_verified_blank(runtime):
+    report = runtime[0](cli_mode="missing_then_create", create_blank_group=True)
+    assert report.execution_error is None and report.tab_closed
+    log = commands(runtime[1])
+    assert sum(command == ["tab", "new"] for command in log) == 1
+    assert log[-1] == ["close"]
+    assert all(json.loads(command[3]) == [{"groupId": 7}]
+               for command in log if command[:3] == ["chrome", "call", "tabs.query"])
+
+
+def test_opt_in_group_creation_never_replaces_nonblank_pages(runtime):
+    report = runtime[0](cli_mode="group_nonblank", create_blank_group=True)
+    assert report.execution_error == "browser_unavailable" and report.tab_closed
+    assert not any(command[0] in {"tab", "get", "eval", "close"}
+                   for command in commands(runtime[1]))
+
+
+@pytest.mark.parametrize("mode,path", [
+    ("snapshot_fabricated", "$.items[0].title"),
+    ("snapshot_navigation", "$.items[0].url"),
+    ("snapshot_empty_title", "$.items[0].title"),
+])
+def test_structurally_valid_fabrication_fails_content_match(runtime, mode, path):
+    report = runtime[0](mode)
+    assert not report.validation["valid"]
+    assert report.validation["errors"][0]["code"] == "content_mismatch"
+    assert report.validation["errors"][0]["path"] == path
+    assert report.execution_error == "validation_failed" and report.result.items == []
+    assert not report.validation["content_audit"]["matched"] and report.tab_closed
+
+
+def test_content_error_can_be_repaired_in_same_three_attempt_budget(runtime):
+    report = runtime[0]("repair_content")
+    assert report.execution_error is None and report.tab_closed
+    assert report.validation["attempts_remaining"] == 1
+    assert report.validation["content_audit"]["text_matches"] == 1
+    assert report.result.items[0].plain_text() == "离线正文 <script>bad</script>"
 
 
 def test_pi_argv_fixed_extension_and_no_builtin_tools():

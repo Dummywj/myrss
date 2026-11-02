@@ -1,0 +1,18 @@
+[Unit]
+Description=MyRSS host browser worker (existing Pi and Chrome profile)
+After=default.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/myrss-browser/current
+EnvironmentFile=%h/.config/myrss/browser-worker.env
+ExecStart=%h/.local/share/myrss-browser/venv/bin/myrss browser-worker
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=210
+KillMode=mixed
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

@@ -70,7 +70,8 @@ def schedule():
                         Subscription.owner_id == user.id,
                         Subscription.paused.is_(False),
                         Subscription.next_refresh_at <= now(),
-                        Feed.collection_mode == "rss",
+                        Feed.collection_mode.in_(["rss", "browser"])
+                        if settings().browser_worker_enabled else Feed.collection_mode == "rss",
                     )
                     .order_by(Subscription.feed_id)
                 )
@@ -124,7 +125,7 @@ def run():
     pool.shutdown(wait=True)
 
 
-def claim_task():
+def claim_task(mode="rss"):
     from datetime import timedelta
     from urllib.parse import urlsplit
 
@@ -132,6 +133,10 @@ def claim_task():
 
     from myrss.models import FeedTask
 
+    if mode not in {"rss", "browser"}:
+        raise ValueError("Unsupported worker mode")
+    if mode == "browser" and not settings().browser_worker_enabled:
+        return None
     with Session(engine(), expire_on_commit=False) as db:
         # Serialize the brief claim decision across workers, not network operations.
         db.execute(text("SELECT pg_advisory_xact_lock(726202611)"))
@@ -143,7 +148,10 @@ def claim_task():
             )
         )
         for task in expired:
-            task.status = "failed" if task.attempts >= 3 else "queued"
+            feed = db.get(Feed, task.feed_id)
+            # A crashed browser run cannot restore its in-memory validation budget.
+            # Fail this task; only an explicit new refresh may start another run.
+            task.status = "failed" if task.attempts >= 3 or feed.collection_mode == "browser" else "queued"
             task.error = (
                 {"code": "lease_expired", "message": "执行进程中断，租约已过期"}
                 if task.status == "failed"
@@ -155,8 +163,10 @@ def claim_task():
                 feed = db.get(Feed, task.feed_id)
                 feed.refresh_status, feed.last_error = "error", task.error
         db.flush()
-        active = list(db.scalars(select(Feed).join(FeedTask).where(FeedTask.status == "running")))
-        if len(active) >= 5:
+        active = list(db.scalars(select(Feed).join(FeedTask).where(
+            FeedTask.status == "running", Feed.collection_mode == mode,
+        )))
+        if len(active) >= (1 if mode == "browser" else 5):
             db.commit()
             return None
         hosts = {urlsplit(feed.feed_url).hostname for feed in active}
@@ -166,7 +176,7 @@ def claim_task():
             .where(
                 FeedTask.status == "queued",
                 FeedTask.available_at <= now(),
-                Feed.collection_mode == "rss",
+                Feed.collection_mode == mode,
             )
             .order_by(FeedTask.available_at)
             .with_for_update(skip_locked=True)
@@ -179,21 +189,21 @@ def claim_task():
             task.status = "running"
             task.generation += 1
             task.attempts += 1
-            task.lease_until = now() + timedelta(seconds=settings().lease_seconds)
+            task.lease_until = now() + timedelta(
+                seconds=max(240, settings().lease_seconds) if mode == "browser"
+                else settings().lease_seconds,
+            )
             feed.last_attempt_at = now()
-            claimed = (task.id, task.generation, feed.feed_url, feed.etag, feed.last_modified)
+            claimed = (task.id, task.generation,
+                       feed.browser_target_url if mode == "browser" else feed.feed_url,
+                       feed.etag, feed.last_modified)
             break
         db.commit()
         return claimed
 
 
 def execute_task(claimed, fetcher=None):
-    from datetime import timedelta
-
-    from sqlalchemy import text
-
     from myrss.collector import FetchError, fetch, parse_feed
-    from myrss.models import Article, Feed, FeedTask, uid
 
     task_id, generation, url, etag, modified = claimed
     error, response, parsed = None, None, None
@@ -205,6 +215,17 @@ def execute_task(claimed, fetcher=None):
         error = exc
     except Exception:
         error = FetchError("collector_error", "采集器异常", True)
+    complete_task(claimed, error, response, parsed)
+
+
+def complete_task(claimed, error, response, parsed, *, mode="rss"):
+    from datetime import timedelta
+
+    from sqlalchemy import text
+
+    from myrss.models import FeedTask
+
+    task_id, generation, url, _, _ = claimed
     with Session(engine()) as db:
         db.execute(text("SELECT pg_advisory_xact_lock(726202611)"))
         # Use the same feed-then-task lock order as refresh_job and feed-mode.
@@ -213,8 +234,15 @@ def execute_task(claimed, fetcher=None):
         task = db.scalar(select(FeedTask).where(FeedTask.id == task_id).with_for_update())
         if task.generation != generation or task.status != "running":
             return  # A newer lease holder owns the result.
-        if feed.collection_mode != "rss":
-            return  # The administrator switched transports while HTTP was in flight.
+        if feed.collection_mode != mode:
+            return  # The administrator switched transports while collection was in flight.
+        if mode == "browser" and (
+            feed.browser_target_url != url or not task.lease_until or task.lease_until <= now()
+        ):
+            return
+        if parsed:
+            task.new_articles = store_entries(db, feed.id, parsed["entries"], match_url=mode == "browser")
+            feed.title = (parsed["title"] or feed.title) if mode == "browser" else parsed["title"]
         if error:
             task.error = error.json()
             if error.retry_after:
@@ -230,38 +258,42 @@ def execute_task(claimed, fetcher=None):
         else:
             feed.cooldown_until = None
             if parsed:
-                new_count = 0
-                for entry in parsed["entries"]:
-                    stmt = insert(Article).values(id=uid(), feed_id=feed.id, **entry)
-                    inserted = db.scalar(
-                        stmt.on_conflict_do_nothing(
-                            index_elements=["feed_id", "dedupe_key"]
-                        ).returning(Article.id)
-                    )
-                    if inserted:
-                        new_count += 1
-                    else:
-                        from sqlalchemy import update
-
-                        db.execute(
-                            update(Article)
-                            .where(
-                                Article.feed_id == feed.id,
-                                Article.dedupe_key == entry["dedupe_key"],
-                            )
-                            .values(**entry)
-                        )
-                task.new_articles = new_count
-                feed.title, feed.etag, feed.last_modified = (
-                    parsed["title"],
-                    response["etag"],
-                    response["last_modified"],
-                )
+                feed.etag, feed.last_modified = response["etag"], response["last_modified"]
             task.status, task.error = "succeeded", None
             feed.refresh_status, feed.last_error, feed.last_success_at = "ok", None, now()
         task.lease_until = None
         db.commit()
     log.info("fetch_finished task_id=%s code=%s", task_id, error.code if error else "ok")
+
+
+def store_entries(db, feed_id, entries, *, match_url=False):
+    from sqlalchemy import update
+
+    from myrss.models import Article, uid
+
+    new_count = 0
+    for entry in entries:
+        if match_url and entry["url"]:
+            existing = db.scalar(select(Article).where(
+                Article.feed_id == feed_id, Article.url == entry["url"],
+            ).order_by(Article.first_seen_at, Article.id).limit(1))
+            if existing:
+                # Preserve the original GUID identity, article ID and all user state.
+                for name, value in entry.items():
+                    if name != "dedupe_key":
+                        setattr(existing, name, value)
+                continue
+        stmt = insert(Article).values(id=uid(), feed_id=feed_id, **entry)
+        inserted = db.scalar(stmt.on_conflict_do_nothing(
+            index_elements=["feed_id", "dedupe_key"],
+        ).returning(Article.id))
+        if inserted:
+            new_count += 1
+        else:
+            db.execute(update(Article).where(
+                Article.feed_id == feed_id, Article.dedupe_key == entry["dedupe_key"],
+            ).values(**entry))
+    return new_count
 
 
 def summarize():

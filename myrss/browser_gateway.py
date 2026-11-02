@@ -69,7 +69,7 @@ class OpenCLI:
     An absent/ambiguous group, multiple tabs or unknown ownership fails closed.
     """
 
-    def __init__(self, executable, budget, directory):
+    def __init__(self, executable, budget, directory, *, create_blank_group=False):
         self.executable = str(Path(executable).expanduser().absolute())
         self.budget = budget
         self.directory = directory
@@ -78,6 +78,7 @@ class OpenCLI:
         self.started = False
         self.claim_attempted = False
         self.closed = False
+        self.create_blank_group = create_blank_group
         self.env = {
             key: value for key, value in os.environ.items()
             if key in {"PATH", "HOME", "LANG", "LC_ALL", "DISPLAY", "XAUTHORITY"}
@@ -126,6 +127,14 @@ class OpenCLI:
         # The approved exception allows internal inspection only within OpenCLI's
         # named managed group. Never tabs.query({}) or windows.getAll / bind.
         groups = self._native("tabGroups.query", [{"title": "OpenCLI Browser", "color": "orange"}])
+        if groups == [] and self.create_blank_group:
+            # Administrator opt-in: create only a new blank managed container, without URL.
+            self.claim_attempted = True
+            created = self.command("tab", "new")
+            if not isinstance(created, dict) or not isinstance(created.get("page"), str):
+                self._blocked()
+            self.page = created["page"]
+            groups = self._native("tabGroups.query", [{"title": "OpenCLI Browser", "color": "orange"}])
         if not isinstance(groups, list) or len(groups) != 1:
             self._blocked()
         group = groups[0]
@@ -140,6 +149,9 @@ class OpenCLI:
         if len(tabs) != 1:
             self._blocked()
         self.tab_id = tabs[0]["id"]
+        if self.page is not None:
+            self._owned(blank=True)
+            self.started = True  # Newly created and verified blank lease must be cleaned too.
 
     def _owned(self, *, blank=False, budget=None):
         tabs = self._group_tabs(budget)
@@ -159,11 +171,12 @@ class OpenCLI:
         tabs = self._group_tabs()
         if len(tabs) != 1 or tabs[0]["id"] != self.tab_id or not self._blank(tabs[0]):
             self._blocked()
-        self.claim_attempted = True
-        result = self.command("tab", "new")
-        if not isinstance(result, dict) or not isinstance(result.get("page"), str):
-            self._blocked()
-        self.page = result["page"]
+        if self.page is None:
+            self.claim_attempted = True
+            result = self.command("tab", "new")
+            if not isinstance(result, dict) or not isinstance(result.get("page"), str):
+                self._blocked()
+            self.page = result["page"]
         self._owned(blank=True)
         self.started = True  # Cleanup is authorized only after the blank lease was verified.
         # browser open automatically captures headers/bodies, and native tabs.update
@@ -211,10 +224,11 @@ class OpenCLI:
 
 
 class BrowserGateway:
-    def __init__(self, task, policy, budget, review, authority, backend):
+    def __init__(self, task, policy, budget, review, authority, backend, *, content_observations=None):
         self.task, self.policy, self.budget = task, policy, budget
         self.review, self.authority, self.backend = review, authority, backend
         self.observations = []
+        self.content_observations = {} if content_observations is None else content_observations
         self.last_validation = None
         self.submitted_result = None
         self.final_url = None
@@ -229,6 +243,8 @@ class BrowserGateway:
             "action": action, "value": evidence_summary(value),
         })
         self.review.append_observations({evidence_id}, authority=self.authority)
+        if action == "browser.read_page":
+            self.content_observations[evidence_id] = value
         response = {"evidence_id": evidence_id, "url": safe_url(self.final_url), "data": value}
         self.budget.output(json.dumps(response, ensure_ascii=False).encode(), 65_536)
         return response

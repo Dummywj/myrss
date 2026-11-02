@@ -9,6 +9,7 @@ from defusedxml.ElementTree import fromstring
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
+from myrss.config import settings
 from myrss.errors import Problem
 from myrss.models import (
     Feed,
@@ -149,7 +150,7 @@ def refresh_job(db, owner, subscriptions, trigger="manual"):
     for sub in subscriptions:
         # Serialize shared feed task creation, including different owners.
         feed = db.scalar(select(Feed).where(Feed.id == sub.feed_id).with_for_update())
-        if feed.collection_mode == "browser":
+        if feed.collection_mode == "browser" and not settings().browser_worker_enabled:
             db.add(
                 JobItem(
                     job_id=job.id,
