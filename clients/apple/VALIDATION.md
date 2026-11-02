@@ -100,3 +100,13 @@ Debug 仅增加 `NSAllowsLocalNetworking = YES`，Release 没有 ATS 放宽项�
 本机只有 Command Line Tools，没有 Xcode.app、iOS SDK 或 Simulator；CLT 的 SwiftPM manifest 链接损坏，SwiftUI 的 `@State` 宏插件不可用。因此本次没有验证 MyRSSUI/App 编译、Xcode 是否能打开/解析/构建该工程、macOS App 启动与界面、iOS Simulator 编译/启动、真机签名、ATS/沙盒运行行为或真实 Keychain 存储。
 
 没有运行 xcodebuild、simctl、SwiftPM 构建或测试，没有安装 Xcode、执行 sudo、修改 xcode-select 或替换 `@State`。工程与 plist 的静态校验不能代替完整 Xcode 构建；这些验证仍须在有完整 Xcode 的 Mac 上完成。真实服务联调也尚未进行。
+
+## 补充验证（2026-11-02，安装 Xcode 后）
+
+上面“尚未验证”部分记录的是初次验收时的状态。安装 Xcode 27.2（27B52）后补充了以下验证：
+
+- macOS 构建：`xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS -configuration Debug -destination 'platform=macOS' -derivedDataPath /tmp/myrss-dd build` 结果为 `BUILD SUCCEEDED`。唯一的 warning 来自 appintentsmetadataprocessor（“no AppIntents.framework dependency found”），与本工程代码无关。MyRSSUI 与 App 已由 Xcode 完整编译。
+- 签名中的 entitlements 只有 app-sandbox、network.client、files.user-selected.read-only。
+- macOS App 已启动。用户在连接设置中填写 `https://api.yuweijie101.top` 和自己生成的令牌后，界面显示“已连接”，这是对真实服务端的 /health/live、/health/ready、/api/v1/me 检查。令牌由用户直接输入，没有经过协调者或日志。
+- 存储位置：令牌在登录钥匙串中（service `app.myrss.api-token`，account `default`），沙盒 UserDefaults 只有 `myrss.serverURL`，没有令牌。
+- 仍未验证：iOS Simulator 构建与运行（运行时下载中）、iPhone 真机。
