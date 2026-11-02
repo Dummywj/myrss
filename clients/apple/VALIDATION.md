@@ -716,3 +716,34 @@ Orca 辅助功能和截图权限均为 granted；新包启动后 `get-app-state`
 当前没有需要用户完成的一次性钥匙串授权 / 迁移步骤。待活动桌面自然恢复后由代理继续验证以上未通过项，重点依次为最终包跨重编译冷启动、`991 × 541` 的 HN / Python viewport 和摘要、最小高度长标题可达性、设置 / 各 sheet 拖动与滚动、真实分页、HN 刷新成功和浏览器源现阶段的实际结果；保留非破坏性边界，不新增 / 导入 / 删除订阅、不保存调度、不操作用户浏览器，任何测试读 / 收藏状态均恢复。
 
 完整工作区变更清单以协调者审阅时的 `git status --short` 为准；本轮实现 / 测试 / 文档只在 `clients/apple/`、`docs/apple-client-running.md`、`docs/apple-client-task.md`，没有更改后端、HTTP 契约或生产配置。`git diff --check` 通过；未暂存或创建实现提交，不将「review-ready」等同完整 UI 验收成功。
+
+## 部署后生产数据链路验收（协调端补充）
+
+客户端实现已审查、提交并推送为 `196240636555653647517134b63f3fee071d8c3b`；服务端在独立部署检出固定为 `397eccd0a98624ce3b9a9651c251af1d53b2317c`。本节记录协调端随后完成的生产验收，服务器只读交叉核对时间为 `2026-11-02T17:15:32Z`。此前锁屏前未执行刷新的记录仍是对应时点的事实，当前生产数据链路结果以本节为准。
+
+临时 Swift 验收程序链接本提交构建的实际 `MyRSSKit`，在进程内通过 `FileTokenStore` 读取现有 Mac 私有凭据，使用 Foundation URLSession 连接 `https://api.yuweijie101.top`。没有创建新 Token、读取旧 Keychain 或输出凭据；这是真实公网 API 与客户端模型验收，未调用 mock，也未将无界面的程序当作 UI 操作证据。
+
+`checkConnection()` 的 live、ready、authenticated 均为 true。全源刷新 Job `f1b904d41ae44110aa5cbc07f480a1a1` 为 **succeeded，7 / 7 成功、0 失败**，约 333.33 秒完成，新增59篇，其中浏览器源44篇。生产数据库只读查询与公网任务子项 / 文章查询的数量一致：
+
+| 订阅 | 本次新增 | 当前文章数 | 浏览器内容范围 |
+| --- | ---: | ---: | --- |
+| Hacker News | 15 | 47 | 普通 RSS |
+| Python Blog | 0 | 50 | 普通 RSS |
+| 知乎 yahah-97 动态 | 10 | 10 | 页面摘要 |
+| 知乎 91-53-41-34 动态 | 10 | 10 | 页面摘要 |
+| 知乎 DeepSeek 动态 | 4 | 4 | 页面摘要 |
+| B站 67079745 视频投稿 | 10 | 10 | 页面摘要 |
+| B站 38061207 视频投稿 | 10 | 10 | 标题和链接，无正文 |
+
+实际客户端模型的检查结果：
+
+- `LibraryModel` 加载全部7个原有订阅，ID集合与刷新前一致；`ArticlesModel` 通过3页加载全部141篇，无重复 Article ID，每源 URL 无重复。
+- 逐一查询44篇浏览器文章详情，标题和来源链接与列表一致；34篇 `content_source=web` 均保留“页面摘要（非完整正文）”正文标记，另10篇为 `none` 的链接条目。没有将摘要或链接条目报告为全文，也未下载 / 验收媒体。
+- `JobsModel` / `JobPoller` 经真实 API 加载上述成功终态及全部7个子项，无错误、无残留轮询；完成回调重新加载7个订阅。
+- 刷新前82篇文章的已读和收藏值全部保持。`ArticleDetailModel.load()` 与真实状态 PATCH / GET 往返通过；本次选中文章的原始已读和收藏值已恢复，恢复日志文件已删除，没有待恢复状态。
+
+随后再次真实刷新 DeepSeek：Job `ca7f4780154042dd8167ccfb28a29adb` 为 **succeeded，1 / 1 成功、新增0**。4篇原文章 ID、URL、已读和收藏值均保持，URL 无重复；没有用失败任务的0新增冒充去重成功。
+
+服务器交叉核对使用只读数据库事务：两个角色心跳均在线，宿主 browser-worker 为 active / running、`NRestarts=0`，队列无 queued / running 任务。脱敏汇总在服务器分支 `docs/browser-production-acceptance.json`；本机原始元数据保留于 `/tmp/myrss-evidence/production-*.json`，不包含 Token、请求头或浏览器登录资料。
+
+以上补齐了生产采集、入库、公网查询、客户端分页 / 详情 / 任务模型与状态保持的验证。Mac 此时仍为 `CGSSessionScreenIsLocked=Yes`，**最终小窗口正文 / 摘要可见性、长标题可达性、设置和 sheet 拖动滚动、真实 UI 分页与任务面板展示仍未完成复验**；这些界面项目继续保留 Draft，不能由本节的无界面结果替代。
