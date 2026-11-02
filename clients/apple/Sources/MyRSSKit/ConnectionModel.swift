@@ -1,0 +1,184 @@
+import Foundation
+import Observation
+
+public enum ConnectionState: Equatable, Sendable {
+    case unconfigured
+    case checking
+    case connected(ConnectionReport)
+    /// Server rejected the token (401); user must update it.
+    case unauthorized
+    case failed(String)
+}
+
+/// Owns connection settings: server root in UserDefaults, token in the TokenStore (Keychain).
+@MainActor
+@Observable
+public final class ConnectionModel {
+    public private(set) var endpoint: ServerEndpoint?
+    public private(set) var hasToken = false
+    public private(set) var state: ConnectionState = .unconfigured
+    public private(set) var client: APIClient?
+    /// Last settings or Keychain error, shown inline in the settings form.
+    public private(set) var settingsError: String?
+
+    @ObservationIgnored private let tokenStore: TokenStore
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let makeSession: @Sendable () -> URLSession
+    @ObservationIgnored private var checkTask: Task<Void, Never>?
+    @ObservationIgnored private var checkRevision = UUID()
+
+    static let serverURLKey = "myrss.serverURL"
+
+    public init(
+        tokenStore: TokenStore = KeychainTokenStore(),
+        defaults: UserDefaults = .standard,
+        makeSession: @escaping @Sendable () -> URLSession = { APIClient.defaultSession() }
+    ) {
+        self.tokenStore = tokenStore
+        self.defaults = defaults
+        self.makeSession = makeSession
+    }
+
+    public var isConfigured: Bool { client != nil }
+
+    /// Loads persisted settings and checks the connection in the background.
+    public func load() {
+        invalidateCheck()
+        settingsError = nil
+        endpoint = defaults.string(forKey: Self.serverURLKey).flatMap { try? ServerEndpoint(parsing: $0) }
+        let token: String?
+        do {
+            token = try tokenStore.readToken()
+        } catch {
+            token = nil
+            settingsError = error.localizedDescription
+        }
+        hasToken = token != nil
+        rebuildClient(token: token)
+        if isConfigured { recheck() }
+    }
+
+    /// Validates input without persisting it. `token` nil or empty reuses the stored token.
+    public func test(serverURL: String, token: String?) async -> ConnectionState {
+        let endpoint: ServerEndpoint
+        let resolvedToken: String
+        do {
+            endpoint = try ServerEndpoint(parsing: serverURL)
+            resolvedToken = try resolveToken(token)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+        let client = APIClient(endpoint: endpoint, token: resolvedToken, session: makeSession())
+        return await Self.check(client)
+    }
+
+    /// Validates and persists settings, then checks the connection. Returns false if the input
+    /// was invalid or could not be stored; a failed connection check still keeps the settings.
+    @discardableResult
+    public func save(serverURL: String, token: String?) async -> Bool {
+        settingsError = nil
+        let newEndpoint: ServerEndpoint
+        let resolvedToken: String
+        do {
+            newEndpoint = try ServerEndpoint(parsing: serverURL)
+            resolvedToken = try resolveToken(token)
+        } catch {
+            settingsError = error.localizedDescription
+            return false
+        }
+        do {
+            if let token, !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                try tokenStore.saveToken(resolvedToken)
+            }
+        } catch {
+            settingsError = error.localizedDescription
+            return false
+        }
+        defaults.set(newEndpoint.displayString, forKey: Self.serverURLKey)
+        endpoint = newEndpoint
+        hasToken = true
+        invalidateCheck()
+        rebuildClient(token: resolvedToken)
+        let revision = checkRevision
+        state = .checking
+        if let client {
+            let result = await Self.check(client)
+            if checkRevision == revision { state = result }
+        }
+        return true
+    }
+
+    /// Removes the token from the Keychain. The server address is kept.
+    public func clearToken() {
+        settingsError = nil
+        do {
+            try tokenStore.deleteToken()
+        } catch {
+            settingsError = error.localizedDescription
+            return
+        }
+        hasToken = false
+        invalidateCheck()
+        rebuildClient(token: nil)
+    }
+
+    public func recheck() {
+        guard let client else { return }
+        invalidateCheck()
+        let revision = checkRevision
+        state = .checking
+        checkTask = Task { [weak self] in
+            let result = await Self.check(client)
+            guard !Task.isCancelled, self?.checkRevision == revision else { return }
+            self?.state = result
+        }
+    }
+
+    /// Called by feature models when any request returns 401.
+    public func reportUnauthorized() {
+        if client != nil {
+            invalidateCheck()
+            state = .unauthorized
+        }
+    }
+
+    /// Routes an error from a feature request; returns a user-facing message.
+    public func message(for error: Error) -> String {
+        if case APIError.unauthorized = error { reportUnauthorized() }
+        return error.localizedDescription
+    }
+
+    private func resolveToken(_ input: String?) throws -> String {
+        if let input, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return try TokenValidation.validate(input)
+        }
+        if let stored = try tokenStore.readToken() { return stored }
+        throw TokenValidation.TokenError.empty
+    }
+
+    private func invalidateCheck() {
+        checkTask?.cancel()
+        checkTask = nil
+        checkRevision = UUID()
+    }
+
+    private func rebuildClient(token: String?) {
+        if let endpoint, let token {
+            client = APIClient(endpoint: endpoint, token: token, session: makeSession())
+            if state == .unconfigured { state = .checking }
+        } else {
+            client = nil
+            state = .unconfigured
+        }
+    }
+
+    private static func check(_ client: APIClient) async -> ConnectionState {
+        do {
+            return .connected(try await client.checkConnection())
+        } catch APIError.unauthorized {
+            return .unauthorized
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+}

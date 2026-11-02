@@ -1,0 +1,170 @@
+import Foundation
+
+public struct HTTPMethod: RawRepresentable, Sendable, Equatable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let get = HTTPMethod(rawValue: "GET")
+    public static let post = HTTPMethod(rawValue: "POST")
+    public static let patch = HTTPMethod(rawValue: "PATCH")
+    public static let delete = HTTPMethod(rawValue: "DELETE")
+}
+
+public struct APIRequest: Sendable {
+    public var method: HTTPMethod
+    public var path: String
+    public var query: [URLQueryItem]
+    public var body: Data?
+    public var contentType: String?
+    /// Set only for OPML import and refresh-job creation. Reused across network retries.
+    public var idempotencyKey: String?
+    public var authenticated: Bool
+
+    public init(
+        _ method: HTTPMethod, _ path: String, query: [URLQueryItem] = [], body: Data? = nil,
+        contentType: String? = nil, idempotencyKey: String? = nil, authenticated: Bool = true
+    ) {
+        self.method = method
+        self.path = path
+        self.query = query
+        self.body = body
+        self.contentType = contentType
+        self.idempotencyKey = idempotencyKey
+        self.authenticated = authenticated
+    }
+
+    public static func json<Body: Encodable>(
+        _ method: HTTPMethod, _ path: String, body: Body, idempotencyKey: String? = nil
+    ) throws -> APIRequest {
+        let data: Data
+        do { data = try JSONCoding.encoder().encode(body) } catch {
+            throw APIError.decoding("请求编码失败：\(error)")
+        }
+        return APIRequest(
+            method, path, body: data, contentType: "application/json", idempotencyKey: idempotencyKey)
+    }
+
+    /// Network retries are safe for reads and for writes protected by an idempotency key.
+    var isRetrySafe: Bool { method == .get || idempotencyKey != nil }
+}
+
+public struct APIResponse: Sendable {
+    public let data: Data
+    public let http: HTTPURLResponse
+}
+
+public final class APIClient: Sendable {
+    public let endpoint: ServerEndpoint
+    private let token: String
+    private let session: URLSession
+    private let maxNetworkRetries: Int
+    private let retryBaseDelay: Duration
+
+    public init(
+        endpoint: ServerEndpoint, token: String, session: URLSession = APIClient.defaultSession(),
+        maxNetworkRetries: Int = 2, retryBaseDelay: Duration = .milliseconds(500)
+    ) {
+        self.endpoint = endpoint
+        self.token = token
+        self.session = session
+        self.maxNetworkRetries = maxNetworkRetries
+        self.retryBaseDelay = retryBaseDelay
+    }
+
+    public static func defaultSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 120
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }
+
+    func urlRequest(for request: APIRequest) -> URLRequest {
+        var r = URLRequest(url: endpoint.url(path: request.path, query: request.query))
+        r.httpMethod = request.method.rawValue
+        r.setValue("application/json, application/problem+json", forHTTPHeaderField: "Accept")
+        if request.authenticated {
+            r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let contentType = request.contentType {
+            r.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        }
+        if let key = request.idempotencyKey {
+            r.setValue(key, forHTTPHeaderField: "Idempotency-Key")
+        }
+        r.httpBody = request.body
+        return r
+    }
+
+    public func send(_ request: APIRequest) async throws -> APIResponse {
+        let urlRequest = urlRequest(for: request)
+        var attempt = 0
+        while true {
+            do {
+                try Task.checkCancellation()
+                let (data, response) = try await session.data(for: urlRequest)
+                guard let http = response as? HTTPURLResponse else {
+                    throw APIError.transport("非 HTTP 响应")
+                }
+                if (200..<300).contains(http.statusCode) {
+                    return APIResponse(data: data, http: http)
+                }
+                throw Self.error(status: http.statusCode, data: data, response: http)
+            } catch let error as APIError {
+                // Only pure network failures are retried; HTTP errors are returned as-is.
+                let networkFailure: Bool
+                switch error {
+                case .timedOut, .offline, .transport: networkFailure = true
+                default: networkFailure = false
+                }
+                guard networkFailure, request.isRetrySafe, attempt < maxNetworkRetries else { throw error }
+            } catch is CancellationError {
+                throw APIError.cancelled
+            } catch let error as URLError {
+                let mapped = APIError.from(urlError: error)
+                guard mapped.isTransient, request.isRetrySafe, attempt < maxNetworkRetries else { throw mapped }
+            } catch {
+                throw APIError.transport(error.localizedDescription)
+            }
+            attempt += 1
+            do {
+                try await Task.sleep(for: retryBaseDelay * (1 << (attempt - 1)))
+            } catch {
+                throw APIError.cancelled
+            }
+        }
+    }
+
+    public func send<T: Decodable>(_ request: APIRequest, as type: T.Type = T.self) async throws -> T {
+        let response = try await send(request)
+        return try Self.decode(T.self, from: response.data)
+    }
+
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        do {
+            return try JSONCoding.decoder().decode(T.self, from: data)
+        } catch {
+            throw APIError.decoding(String(describing: error))
+        }
+    }
+
+    static func error(status: Int, data: Data, response: HTTPURLResponse) -> APIError {
+        let problem = try? JSONCoding.decoder().decode(ProblemDetails.self, from: data)
+        switch status {
+        case 401:
+            return .unauthorized(problem)
+        case 429:
+            let retryAfter = APIError.parseRetryAfter(response.value(forHTTPHeaderField: "Retry-After"))
+            return .rateLimited(retryAfter: retryAfter, problem)
+        default:
+            return .server(status: status, problem)
+        }
+    }
+}
+
+public enum IdempotencyKey {
+    /// A new key per user-initiated operation; the client reuses it for that operation's retries.
+    public static func make() -> String { UUID().uuidString.lowercased() }
+}
