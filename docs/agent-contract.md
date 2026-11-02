@@ -134,6 +134,8 @@ CLI 报告中的摘要只是内容标识，不能充当可信凭证；不允许 
 
 证据 ID 存在只能证明工具记录可追溯，不能证明 Agent 没有篡改文本。后续执行网关还需核对记录的 URL、DOM / 网络提取值和可选内容摘要；未验证结果不能直接发布。
 
+可选宿主运行器已增加有界观察对应检查：通过结构校验后，按条目引用的 read_page 数据对照内容 URL、非空标题、原文块和图片 URL，不匹配在本次 check 返回逐字段 content_mismatch，仍只消耗原有一次校验尝试；accept 和最终交付前复查。content_audit 单独说明范围/匹配计数，content_verification=not_performed 继续表示没有一般真实性证明。当前仅支持知乎内容路径与B站视频路径；配置新主机白名单不会自动获得文章发布支持。同一观察中的标题与链接各自存在也不证明二者语义关联，作者/日期和全文完整性也未被该检查证明。刷新任务、去重入库和宿主部署见 [接入说明](browser-worker-integration.md)。
+
 输入 / 输出 Schema 放在 contracts/。修改模型后运行 `.venv/bin/python scripts/export_agent_contract.py` 同步生成文件。
 
 后续通过独立 Browser / Agent Worker 调用 Pi，为其提供受限浏览器工具，禁用通用文件和 shell 能力；使用独立并发、期限和可续租任务。现有 HTTP RSS Worker 不等待 Agent。Agent 状态须在适配层映射到现有任务状态和逐项错误，不能直接复用全部状态枚举。

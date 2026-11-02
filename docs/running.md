@@ -52,7 +52,7 @@ Compose 中的 `rsshub` 使用官方无 Chromium 镜像，固定为 `ghcr.io/diy
 
 Worker 的 `MYRSS_TRUSTED_RSSHUB_ID` 标识实例；`MYRSS_TRUSTED_RSSHUB_URL` 必须是精确的 scheme、主机和端口（默认 `http://rsshub:1200`）；`MYRSS_TRUSTED_RSSHUB_ALIAS_HOST` 默认为 `rsshub.app`；`MYRSS_TRUSTED_RSSHUB_ROUTE_PREFIXES` 是 JSON 数组，默认 `["/zhihu","/bilibili","/github"]`。只有公开别名主机、默认 URL 端口和白名单路径同时匹配时才连接内部实例，路径编码与 `/rsshub/transform` 不享受例外。其他 URL 继续走公网 DNS 和 80/443 端口检查。重定向逐跳检查，同实例保留白名单约束，离开实例后重新执行公网校验。
 
-`feeds.collection_mode` 是共享源属性，默认 `rss`；`browser` 模式将公开页面 URL 保存在 `browser_target_url`，供后续浏览器 Worker 使用。本阶段尚未运行浏览器 Worker：手动刷新会在子项报告 `browser_worker_unavailable`，定时刷新跳过这些源；HTTP 失败不会自动切换模式。管理员在服务器终端执行（不要在本阶段对生产数据运行）：
+`feeds.collection_mode` 是共享源属性，默认 `rss`；`browser` 模式将公开页面 URL 保存在 `browser_target_url`，供后续浏览器 Worker 使用。默认尚未启用宿主浏览器 Worker：手动刷新会在子项报告 `browser_worker_unavailable`，定时刷新跳过这些源；HTTP 失败不会自动切换模式。管理员在服务器终端执行（不要在本阶段对生产数据运行）：
 
 ```bash
 myrss feed-mode <feed_id|feed_url> --mode browser --target-url https://www.zhihu.com/people/deepseek-75/activities
@@ -152,3 +152,8 @@ status 返回 Worker 心跳、是否在最近 60 秒内在线、排队与运行�
 
 
 DeepSeek API 的 function name 只接受字母、数字、下划线和连字符（官方 create-chat-completion 文档）。因此 Pi 精确白名单为 browser_open_target、browser_read_page、browser_wait、browser_scroll、browser_network、browser_validate_result、browser_submit_result；可信扩展映射回 browser.open_target 等逻辑名，tool_instructions 同时说明映射，BrowserTask/BrowserResult v1.0 无字段变动。依据：https://api-docs.deepseek.com/api/create-chat-completion/ 的 tools.function.name。已安装 Pi 的 openai-completions.js 原样传 tool.name，无自动转换，不能直接使用带点名字。
+
+
+## 可选宿主浏览器刷新集成
+
+功能分支已提供默认关闭的 `myrss browser-worker`，通过 `MYRSS_BROWSER_WORKER_ENABLED` 接入现有刷新任务/日程、全局并发1、代次和租约、观察对应检查、净化/去重入库与现有文章API。生产尚未启用；具体审核、同版本宿主用户服务、启用和回滚见 [宿主浏览器 Worker 接入与验收](browser-worker-integration.md)。`MYRSS_BROWSER_CREATE_BLANK_GROUP` 是独立管理员开关，仅允许在受检组不存在时创建自己的空白组，已有非空白仍阻断。

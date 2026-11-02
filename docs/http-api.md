@@ -194,7 +194,7 @@ Authorization: Bearer <token>
 
 文章默认按不可变的 `(first_seen_at DESC, id DESC)` 排序，避免源修改发布时间造成翻页移动；不是按源发布时间排序。limit 默认 50、最多 200。游标绑定用户、筛选条件、初始查询上界和排序位置，更改筛选需重新查询；非法游标返回 400。排序上界阻止后续新文章插入当前翻页窗口，但未读 / 收藏改变或退订仍会改变结果集合，不承诺完整快照。无更多数据返回 next_cursor=null。
 
-详情接口在列表字段上增加 `content_html`、`content_text`、`content_source`。正文可为 null；`content_source` 为 `feed|web|none`，第一版仅产生 feed 或 none。content_html 必须经过服务端净化，原文链接供用户跳转；列表不传完整 HTML。退订后的收藏文章 subscription_id 可为 null。
+详情接口在列表字段上增加 `content_html`、`content_text`、`content_source`。正文可为 null；`content_source` 为 `feed|web|none`，默认 RSS 路径产生 feed 或 none；可选宿主浏览器 Worker 的原文摘录可产生 web，列表摘要在正文中明确标记“页面摘要（非完整正文）”。content_html 必须经过服务端净化，原文链接供用户跳转；列表不传完整 HTML。退订后的收藏文章 subscription_id 可为 null。
 
 ```http
 PATCH /api/v1/articles/article_01/state HTTP/1.1

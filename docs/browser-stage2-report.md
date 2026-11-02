@@ -166,3 +166,19 @@ DeepSeek API 的 function name 只接受字母、数字、下划线和连字符�
 - alembic check 先断言显式使用的数据库名以 `_test` 结尾，仅对该测试库运行，结果 No new upgrade operations detected；未输出连接信息。
 
 此阶段尚未做修复后的真实站点/生产验收，内容真实性仍是 not_performed；未接入调度、持久化或入库，默认 dry-run 与已部署 phase1 的 browser_worker_unavailable 不受本阶段改变。协调端随后转达新的用户持续联调授权，允许后续单独阶段真实读取现有源并接入刷新链路；离线结果与之后的真实/部署结果分开记录，部署仍须协调端审核具体实现后指示。
+
+## 新用户持续联调授权：宿主刷新接入阶段
+
+协调端随后明确覆盖旧的“只离线/每轮live另批”限制，允许持续只读联调现有五源、创建自己的 OpenCLI 空白组，以及接入现有刷新/租约/去重/入库/API；生产部署仍须协调端审核具体提交后指示。完整操作契约、逐源结果和部署/回滚见 [宿主浏览器 Worker 接入与验收](browser-worker-integration.md)。
+
+- `a8addd0`：安全 cherry-pick 协调端共同规范 e07074a，仅 AGENTS.md、README 入口、docs/development.md，已读取遵循。
+- `a7115498accec3966c1a431fda30f5e5edea2c27`：默认关闭的宿主 browser-worker，复用 FeedTask/240秒租约/代次隔离/全局浏览器并发1、日程和文章存储；错误/崩溃不自动重试，防止重置候选校验预算；Pi 不继承 MYRSS_* 数据库配置。浏览器和RSS心跳分角色，互不掩盖。
+- 结构通过后增加有界观察对照，逐字段 content_mismatch 在同一3次校验预算内反馈，accept及交付前复验；要求实际内容路径、非空标题，匹配引用观察中的链接/标题/文本/图片，仍不证明title-link语义关联、作者/日期或全文完整性。文本安全转义；摘要明确标记，媒体不下载。复用同URL旧RSS文章的原ID/GUID摘要及用户状态。
+- `5220aec`：进一步使假OpenCLI真正移除owned组、下轮重建，并要求重复刷新状态 succeeded 且0新增，避免只看到“0新增”把失败算去重成功。
+- 最终全量 `.venv/bin/pytest -q`：**209 passed、1个既有 Starlette/httpx 弃用警告，68.28秒**；ruff、diff检查通过；BrowserTask/Result Schema和HTTP OpenAPI再生成均无差异；只在明确 `_test` 库执行 alembic check，无变更。systemd模板经临时路径代换通过verify，尚未安装/启动；只读确认现有用户管理器running、Linger=yes。
+
+五源均已有真实非空原型结果：deepseek知乎4条、91-53-41-34知乎14条、yahah知乎10条、两个B站各10条。均经显式候选提交，已完成范围明确的观察对应并清理owned页；早期超预算/原文不匹配拒收保留在接入报告，不计成功。源读取成功没有被混称生产刷新成功。
+
+独立 `myrss_browser_live_test` 库进一步进行真实“Pi读取→受信提交→观察对照→刷新任务→去重入库→HTTP文章查询”验收，创建前断言该库不存在，未清空任何已有库；截至此提交已有yahah10条和B站67079745 10条通过，可经同版API查到20条，余下源及重复刷新继续执行，完成后追加最终结果。生产只读核实五源历史文章均0，没有写生产文章/订阅，也未部署或重启服务。
+
+按协调端最初要求，经production管理员CLI只创建了一枚独立临时Mac设备Token，输出只在进程内捕获并写0700目录/0600文件；之后协调端确认Mac已使用原有有效文件凭据，指示仅撤销这枚未用Token。已按唯一名称精确定位、通过原CLI撤销并确认，再删除本次唯一导出文件；未读/改其他凭据，没有秘密进入消息/Git/日志。`/home/yuweijie/.codex/config.toml` 顶层默认两项已持久化为 danger-full-access/never，仅核实两字段，没有输出配置全文或改其他项。
