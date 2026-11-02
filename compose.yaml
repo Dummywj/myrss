@@ -42,11 +42,37 @@ services:
       start_period: 10s
   worker:
     build: .
-    environment: *environment
+    environment:
+      <<: *environment
+      MYRSS_TRUSTED_RSSHUB_ID: internal-rsshub
+      MYRSS_TRUSTED_RSSHUB_URL: http://rsshub:1200
+      MYRSS_TRUSTED_RSSHUB_ALIAS_HOST: ${MYRSS_TRUSTED_RSSHUB_ALIAS_HOST:-rsshub.app}
+      MYRSS_TRUSTED_RSSHUB_ROUTE_PREFIXES: '${MYRSS_TRUSTED_RSSHUB_ROUTE_PREFIXES:-["/zhihu","/bilibili","/github"]}'
     command: ["myrss", "worker"]
+    networks:
+      - default
+      - rsshub_backend
     depends_on:
       migrate:
         condition: service_completed_successfully
+      rsshub:
+        condition: service_started
     restart: unless-stopped
+  rsshub:
+    image: ghcr.io/diygod/rsshub:2026-11-01@sha256:2704bc6925532260daebc438fda55315688c9de6fb34dd791e6855871c06f324
+    environment:
+      CACHE_TYPE: memory
+      CACHE_EXPIRE: "600"
+      CACHE_CONTENT_EXPIRE: "3600"
+      MEMORY_MAX: "256"
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    networks:
+      - rsshub_backend
+    restart: unless-stopped
+networks:
+  rsshub_backend:
+    driver: bridge
 volumes:
   postgres:
