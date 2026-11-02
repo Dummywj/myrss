@@ -7,12 +7,12 @@
 - 代码提交：2b579e18c81f8d47e0aaccb533fdb9ff09cb0b1d — opt-in Pi RPC runner、固定可信扩展、私有 Unix IPC、固定 argv OpenCLI 网关、原子预算、进程组终止、候选门与离线测试。
 - 文档提交 SHA 见该报告所在提交（说明：运行边界、版本能力、阻断与第 3 阶段清单）；推送结果由 worker_done 单独列出。
 - 本地开发命令默认 dry-run，不访问数据库，也不改变第 1 阶段 browser_worker_unavailable。BrowserTask/BrowserResult 模型及两个消息 Schema 无改动；agent-contract.md 只替换 Cookie 留存实现说明。
-- 初版因 fresh-only 能力阻断；提交推送后按要求通过 ask 协调者批准了“仅复用受检 OpenCLI 空白页，否则 fail closed”例外，已改为逐次验证。网关查询唯一 title=OpenCLI Browser/color=orange 组、仅按 groupId 读取该组元数据，必须唯一空白页；tab new 不带 URL，确认 lease/组/page 一致且空白后才固定导航。组外标签不查询、不操作；组内非空白报告仅中文人工清理提示。当前真实试运行尚未批准、未进行。
+- 初版因 fresh-only 能力阻断；提交推送后按要求通过 ask 协调者批准了“仅复用受检 OpenCLI 空白页，否则 fail closed”例外，已改为逐次验证。网关查询唯一 title=OpenCLI Browser/color=orange 组、仅按 groupId 读取该组元数据，必须唯一空白页；tab new 不带 URL，确认 lease/组/page 一致且空白后才固定导航。组外标签不查询、不操作；组内非空白报告仅中文人工清理提示。随后已获得用户对一次真实试运行的明确批准并执行，前置检查阻断；详见末尾真实试运行结果。
 
 
 ## 验证结果
 
-- .venv/bin/pytest -q：156 passed，1 warning（既有 Starlette TestClient/httpx 弃用警告），35.83s。
+- .venv/bin/pytest -q：156 passed，1 warning（既有 Starlette TestClient/httpx 弃用警告），35.53s（最终 wire 名修订后全量运行）。
 - 原有 95 项继续通过；新增 61 项，其中 subprocess fixture 不访问网站/Chrome/DeepSeek。旧 browser 模式测试目标换成默认许可 www.zhihu.com，保留原测试断言。
 - .venv/bin/ruff check myrss tests migrations：All checks passed。
 - .venv/bin/alembic check：No new upgrade operations detected。执行前单独断言功能 worktree .env 数据库名称以 _test 结尾；未显示连接信息。
@@ -69,3 +69,30 @@ browser open 自动启动 header/body capture，不使用；浏览器操作只�
 
 
 DeepSeek API 的 function name 只接受字母、数字、下划线和连字符（官方 create-chat-completion 文档）。因此 Pi 精确白名单为 browser_open_target、browser_read_page、browser_wait、browser_scroll、browser_network、browser_validate_result；可信扩展映射回 browser.open_target 等逻辑名，tool_instructions 同时说明映射，BrowserTask/BrowserResult v1.0 无字段变动。依据：https://api-docs.deepseek.com/api/create-chat-completion/ 的 tools.function.name。已安装 Pi 的 openai-completions.js 原样传 tool.name，无自动转换，不能直接使用带点名字。
+
+
+## 最终提交与推送
+
+按顺序提交，均已普通 push 到 origin/feature/server-rsshub-browser-worker，无 main 合并、无 force push：
+
+- 2b579e18c81f8d47e0aaccb533fdb9ff09cb0b1d：受限 Pi RPC、可信扩展/IPC、固定 OpenCLI 网关、预算/证据/校验门和离线测试。
+- 8d5fe55755f8db68c9fc5c22721c9e3661eacb33：架构/运行边界、初始 live 阻断和执行报告。
+- d0c7394：落实协调者批准的受检 OpenCLI 唯一空白页复用，前后归属检查，组外不查询，固定导航不启用 capture，并扩展离线测试。
+- b6a8620：DeepSeek function wire 名 browser_*，映射回契约逻辑名 browser.*；156 项回归通过，ruff/alembic check 通过，Pi extension loader errors=[]。
+- 本报告最后更新提交：记录下面唯一一次获准真实试运行的前置阻断结果；提交 SHA 可由本文件 git log 查询，worker_done 同时列出。
+
+## 唯一一次获准真实试运行（已停止，不重试）
+
+协调者通过 ask 明确转达用户批准，仅允许执行一次指定命令，并明确“第一次前置检查被阻断则直接报告，不清理、不重复”。随后执行：
+
+    .venv/bin/myrss browser-run --live --target-url https://www.zhihu.com/people/deepseek-75/activities
+
+退出码 1，耗时约 0.45 秒。原始安全摘要（无全文、Cookie、令牌或标签元数据）：
+
+    {"task_id":"browser_92302441d7d4430ab76c87a4dcc7dba0","status":"failed","stop_reason":"tool_error","item_count":0,"issues":["browser_unavailable"],"execution_error":"browser_unavailable","validation":null,"observations":0,"tab_closed":true,"network_enforcement":"top_level_pre_post_only"}
+
+说明：失败发生在 backend.prepare() 的 OpenCLI 组/空白页归属前置检查，尚未启动 Pi，**DeepSeek 调用次数 0**；未进行 tab new、目标导航、正文观察、登录/CAPTCHA 检查或候选校验。返回不会披露是哪个标签/URL/标题触发条件；当前摘要不足以细分具体前置子条件，不推断为登录失效或验证码。未再查询 Chrome 作诊断，未清理任何已有页面，未重试或扩大目标。
+
+本次 tab_closed=true 表示未领取/创建 Agent 标签页，因此没有待清理的 Agent 页；不能称为“真实打开并关闭已验收”。成功/失败/超时后的真正关闭由离线假可执行用例验证，真实 Chrome 清理链仍未覆盖。校验报告为 null、观察数 0，亦不构成模型提取真实性或最终 CandidateReview 在真实页面上的验收。
+
+剩余工作：用户在虚拟桌面人工准备合格唯一 OpenCLI 空白占位页后，如需再次试运行，必须另行明确批准；本次授权已经用完。仍需第 3 阶段清单中的原生 fresh-only / 请求拦截、持久化恢复、调度和内容对账等工作。本阶段不部署、不改变运行库/订阅，第 1 阶段部署不会启用此原型。
