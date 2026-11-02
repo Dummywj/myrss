@@ -232,7 +232,14 @@ public struct JobRef: Codable, Sendable, Equatable {
     public let id: String
     public let type: JobType
     public let status: JobStatus
-    public let pollAfterSeconds: Int
+    public let pollAfterSeconds: Int?
+
+    public init(id: String, type: JobType, status: JobStatus = .queued, pollAfterSeconds: Int? = nil) {
+        self.id = id
+        self.type = type
+        self.status = status
+        self.pollAfterSeconds = pollAfterSeconds
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, type, status

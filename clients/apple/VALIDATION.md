@@ -110,3 +110,94 @@ Debug 仅增加 `NSAllowsLocalNetworking = YES`，Release 没有 ATS 放宽项�
 - macOS App 已启动。用户在连接设置中填写 `https://api.yuweijie101.top` 和自己生成的令牌后，界面显示“已连接”，这是对真实服务端的 /health/live、/health/ready、/api/v1/me 检查。令牌由用户直接输入，没有经过协调者或日志。
 - 存储位置：令牌在登录钥匙串中（service `app.myrss.api-token`，account `default`），沙盒 UserDefaults 只有 `myrss.serverURL`，没有令牌。
 - 仍未验证：iOS Simulator 构建与运行（运行时下载中）、iPhone 真机。
+
+# 阶段 2 验收记录
+
+验证日期：2026-11-02。基线分支 `feat/apple-client`，基线 HEAD `ad8e7e1`；本阶段只修改 `clients/apple/`，未提交、推送或切换分支。环境为 macOS arm64、Xcode 27.2（27B52）、Apple Swift 6.4.2、macOS 27.2 SDK，部署目标继续为 macOS 14 / iOS 17。
+
+## 已实现
+
+- MyRSSKit 增加分组 CRUD、订阅 CRUD 与全量分页、OPML multipart 导入、刷新任务、任务查询和子项全量分页端点。Problem Details 解析顶层 `subscription_id`，常见业务 code 映射为中文。
+- multipart 使用随机 boundary、CRLF、`file` 字段、`application/xml`；文件名转义引号、换行和反斜杠。内存上传与文件读取都在本地拒绝超过 5 MiB 的内容，读取系统选择文件后释放 security-scoped 访问。
+- `LibraryModel` 保存分组树与订阅状态；写入成功采用服务端返回值，失败保留原状态。分页失败保留已读页并可重新加载，PATCH 只发送变化字段，移出分组发送 null。
+- `JobPoller` 每个任务 ID 只有一个轮询 Task，首次采用 JobRef 间隔，随后采用 Job 间隔；缺省 / 非正数为 2 秒。未知状态继续，网络错误按 2 / 4 / 8 / 16 / 30 秒退避，恢复后重置，429 遵循 Retry-After，404 / 401 结束并显示相应状态。取消后不再请求，始终保留最近快照。
+- `JobsModel` 为新导入 / 刷新创建新幂等键，网络和手动重试复用原请求与键，提交操作的 429 重试也等待 Retry-After。导入结束后自动跟踪 `refresh_job_id`，任务结束自动重载订阅并读取逐项结果。
+- MyRSSUI 用订阅界面替换阶段 1 占位：Mac NavigationSplitView 侧栏树，iPhone NavigationStack，中文工具栏、编辑 / 移动 / 暂停 / 恢复 / 刷新 / 删除菜单及滑动操作、删除确认、系统 OPML 文件选择和任务面板。可选择后台继续，关闭面板或界面会停止相应查询；服务端任务不会取消。文章显示后续版本占位，正常运行无 Preview / 假数据回退。
+
+## 自动化测试
+
+实际使用 SwiftPM，无需回退到脚本或 xcodebuild test：
+
+```sh
+swift test --package-path clients/apple
+```
+
+退出码 0，汇总：
+
+```text
+✔ Test run with 62 tests in 9 suites passed after 0.025 seconds.
+```
+
+结果为 **62 通过，0 失败**，测试编译无 warning。完整输出：`/tmp/myrss-phase2-test.log`。沿用阶段 1 的 36 项测试，新增 26 项测试，覆盖：
+
+- multipart 完整字节结构、boundary 随机性、文件名转义、CRLF、Content-Type / Content-Disposition、恰好 5 MiB 可读取与更大文件本地拒绝。
+- 导入自动重试复用 multipart 与幂等键；刷新全量 `{}` / 指定 `subscription_ids`；新导入 / 刷新键不同，手动网络重试复用键，提交 429 等待 Retry-After。
+- queued → running → succeeded、partial_failed / failed 终止、未知状态继续、null / 非正间隔默认值、恢复时采用快照间隔、网络退避上限与恢复重置、429、404、401 回调、重复启动去重及取消后零请求。
+- 订阅游标与筛选参数、全量分页、分页中途失败保留内容与重试；删除非空分组 / 分组环错误保留原状态；PATCH 最小字段与 `group_id:null`；服务端返回值更新、新建 / 删除和重复订阅 ID。
+- 导入终态自动跟踪首次刷新、两次终态触发重新加载订阅、子项分页、无效项错误信息及子项分页失败保留内容。
+
+全部 HTTP 使用隔离 URLProtocol、假地址与假令牌，连接测试使用内存令牌存储与隔离 UserDefaults。轮询测试注入 sleep / 时钟，没有真实等待轮询或退避秒数；取消测试只启动可立即取消的长 sleep。没有读取、打印、删除或修改真实 Keychain 项，没有调用真实服务端写接口，也没有启动会自动读取已保存配置的 App。
+
+## 构建
+
+```sh
+xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
+  -configuration Debug -destination 'platform=macOS' \
+  -derivedDataPath /tmp/myrss-dd build
+```
+
+退出码 0，`** BUILD SUCCEEDED **`。MyRSSKit、MyRSSUI 和 App 均完成编译；完整输出为 `/tmp/myrss-phase2-macos-build.log`。唯一 warning：
+
+```text
+appintentsmetadataprocessor: warning: Metadata extraction skipped, no AppIntents.framework dependency found
+```
+
+无 Swift 编译警告或错误。
+
+阶段开始运行：
+
+```sh
+xcrun simctl list runtimes
+```
+
+输出仅为 `== Runtimes ==`，没有 iOS 运行时。因此 **iOS Simulator 运行时未安装，未验证构建与运行**；未自行下载运行时。iOS 导航与滑动操作代码已实现，但 macOS 构建不覆盖 iOS 条件编译分支。
+
+## 未验证的交互
+
+本阶段没有启动 macOS App 或进行真实服务联调；未验证真实订阅列表、增删改操作、系统文件选择器和沙盒授权、实际任务后台 / 关闭交互、401 弹出设置、暗色模式 / 动态字体 / VoiceOver 的运行效果。上述界面与文件访问实现已通过 macOS 编译，自动化证据仅限列出的模型、网络桩与本地测试文件读取，不等同于端到端 UI 验收。文章列表 / 阅读属于阶段 3，调度属于后续阶段。
+
+## 本阶段文件
+
+修改（5 个）：
+
+- `clients/apple/Sources/MyRSSKit/APIError.swift`
+- `clients/apple/Sources/MyRSSKit/Models.swift`
+- `clients/apple/Sources/MyRSSUI/RootView.swift`
+- `clients/apple/README.md`
+- `clients/apple/VALIDATION.md`
+
+新增（13 个）：
+
+- `clients/apple/Sources/MyRSSKit/Endpoints+Subscriptions.swift`
+- `clients/apple/Sources/MyRSSKit/Endpoints+Jobs.swift`
+- `clients/apple/Sources/MyRSSKit/Multipart.swift`
+- `clients/apple/Sources/MyRSSKit/LibraryModel.swift`
+- `clients/apple/Sources/MyRSSKit/JobPoller.swift`
+- `clients/apple/Sources/MyRSSKit/JobsModel.swift`
+- `clients/apple/Sources/MyRSSUI/LibraryView.swift`
+- `clients/apple/Sources/MyRSSUI/LibraryEditorView.swift`
+- `clients/apple/Sources/MyRSSUI/JobsView.swift`
+- `clients/apple/Tests/MyRSSKitTests/MultipartTests.swift`
+- `clients/apple/Tests/MyRSSKitTests/LibraryTests.swift`
+- `clients/apple/Tests/MyRSSKitTests/JobPollerTests.swift`
+- `clients/apple/Tests/MyRSSKitTests/JobsModelTests.swift`

@@ -10,8 +10,9 @@ public struct RootView: View {
 
     public var body: some View {
         SwiftUI.Group {
-            if connection.isConfigured {
-                MainView(showSettings: $showSettings)
+            if let client = connection.client {
+                MainView(client: client, connection: connection, showSettings: $showSettings)
+                    .id(ObjectIdentifier(client))
             } else {
                 NavigationStack { ConnectionSettingsView() }
             }
@@ -31,31 +32,6 @@ public struct RootView: View {
         }
         .onChange(of: connection.state) { _, state in
             if state == .unauthorized { showSettings = true }
-        }
-    }
-}
-
-/// Stage-one shell: connection status. Feature screens replace this in later stages.
-struct MainView: View {
-    @Environment(ConnectionModel.self) private var connection
-    @Binding var showSettings: Bool
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 16) {
-                ConnectionStatusLabel(state: connection.state)
-                if let endpoint = connection.endpoint {
-                    Text(endpoint.displayString).font(.callout).foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                }
-                HStack {
-                    Button("重新检查") { connection.recheck() }
-                    Button("连接设置") { showSettings = true }
-                }
-            }
-            .padding()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationTitle("myrss")
         }
     }
 }

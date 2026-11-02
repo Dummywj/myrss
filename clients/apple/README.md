@@ -1,6 +1,6 @@
 # myrss Apple 客户端
 
-阶段 1 包含 macOS 14+ / iOS 17+ 工程骨架、HTTP 模型与网络层、连接设置和 Keychain 令牌存储。主界面目前显示连接状态；订阅、文章、OPML、刷新任务与调度界面将在后续阶段实现。
+阶段 2 包含 macOS 14+ / iOS 17+ 工程骨架、HTTP 网络层、连接设置与 Keychain、订阅与分组管理、OPML 导入和刷新任务进度。文章列表、阅读与调度界面将在后续阶段实现。
 
 ## Xcode
 
@@ -8,7 +8,7 @@
 
 macOS 使用 Sign to Run Locally，工程不指定开发团队。iPhone 真机需要在本机 Xcode 中配置自己的开发团队与签名。
 
-有完整 Xcode 时可执行以下构建命令；当前仅有 Command Line Tools 的环境尚未运行这些命令：
+完整 Xcode 可执行以下构建命令；本机 Xcode 27.2 已验证 macOS 构建，iOS Simulator 运行时尚未安装：
 
 ```sh
 xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
@@ -47,4 +47,16 @@ clients/apple/scripts/build.sh test
 
 脚本使用 `swiftc` 和 CLT 中的 swift-testing，每次先重建核心库，所有编译都将警告视为错误；产物默认放在 `/tmp/myrss-build/core/`。测试使用按会话隔离的 URLProtocol、独立 UserDefaults suite 和内存令牌存储，仅使用明显的假令牌，不访问真实服务或 Keychain。
 
-该脚本不验证 MyRSSUI、App、Xcode 工程加载、签名、沙盒运行或 iOS Simulator。当前机器缺少 Xcode，CLT 中 SwiftUI `@State` 宏的插件也不可用，完整 App 验证待有 Xcode 的 Mac 完成。本次证据见 [VALIDATION.md](VALIDATION.md)。
+该脚本仅验证核心库，不验证 MyRSSUI、App、签名、沙盒运行或 iOS Simulator。完整 Xcode 环境优先使用 `swift test` 与上面的 `xcodebuild`；本次证据见 [VALIDATION.md](VALIDATION.md)。
+
+## 订阅与分组（阶段 2）
+
+Mac 侧栏显示全部订阅、分组树与各源未读数；iPhone 使用列表导航。工具栏可刷新全部订阅，添加菜单可新增订阅、分组、导入 OPML 和重新加载列表。右键 / 长按菜单可改名、移动、暂停或恢复、刷新此源与退订；iPhone 同时提供滑动操作。退订与删除分组需要确认，非空分组不能删除。订阅分页读取全部完成后显示完整列表，后续页失败会保留已收到的内容并提供重试。
+
+OPML 使用系统文件选择器，接受 XML / OPML，客户端限制为 5 MiB。导入使用合并模式，不删除已有订阅；任务面板显示新增、已有、重复、无效统计及逐项错误。首次刷新是独立任务，客户端会继续跟踪。
+
+“刷新全部”只刷新未暂停订阅；“刷新此源”也可刷新暂停订阅。每次新的导入 / 刷新使用新的幂等键，网络重试与错误提示中的“重试”复用原请求及键；429 的重试遵循 Retry-After。
+
+任务面板保留最近进度，按服务端间隔轮询；未知状态显示“处理中 / 未知状态”，继续查询。网络故障指数退避，401 转到连接设置，404 提示任务已过期。“后台继续”仅隐藏面板并继续跟踪；“关闭”或“停止跟踪”停止本机查询，服务端任务仍继续，可通过“继续跟踪”恢复。关闭整个订阅界面时停止轮询；当前任务跟踪记录只保存在本次 App 会话内。
+
+选中订阅后显示文章功能的明确占位，不提供虚构文章。界面使用系统颜色与字体，支持深色模式与动态字体；此次未进行真实服务写操作或界面交互验收。

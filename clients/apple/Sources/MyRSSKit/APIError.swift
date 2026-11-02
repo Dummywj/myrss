@@ -10,6 +10,7 @@ public struct ProblemDetails: Decodable, Sendable, Equatable {
     public let code: String?
     public let requestId: String?
     public let errors: [FieldError]?
+    public let subscriptionId: String?
 
     public struct FieldError: Decodable, Sendable, Equatable {
         public let field: String?
@@ -20,12 +21,14 @@ public struct ProblemDetails: Decodable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case type, title, status, detail, instance, code, errors
         case requestId = "request_id"
+        case subscriptionId = "subscription_id"
     }
 
     public init(
         type: String? = nil, title: String? = nil, status: Int? = nil, detail: String? = nil,
         instance: String? = nil,
-        code: String? = nil, requestId: String? = nil, errors: [FieldError]? = nil
+        code: String? = nil, requestId: String? = nil, errors: [FieldError]? = nil,
+        subscriptionId: String? = nil
     ) {
         self.type = type
         self.title = title
@@ -35,6 +38,7 @@ public struct ProblemDetails: Decodable, Sendable, Equatable {
         self.code = code
         self.requestId = requestId
         self.errors = errors
+        self.subscriptionId = subscriptionId
     }
 }
 
@@ -96,6 +100,19 @@ extension APIError: LocalizedError {
             if let retryAfter { return "请求过于频繁，请在 \(Int(retryAfter.rounded(.up))) 秒后重试。" }
             return "请求过于频繁，请稍后重试。"
         case .server(let status, let problem):
+            switch problem?.code {
+            case "group_not_empty": return "分组不为空，请先移出订阅和子分组。"
+            case "group_cycle": return "不能将分组移到自身或其子分组中。"
+            case "groups_too_deep": return "分组层级过深，请选择更上层的分组。"
+            case "resource_conflict": return "同一父分组下已有同名分组。"
+            case "subscription_exists": return "该订阅已存在，可在订阅列表中查看。"
+            case "file_too_large": return "OPML 文件不能超过 5 MiB，请拆分后导入。"
+            case "invalid_opml": return "无法识别 OPML 文件，请检查文件格式。"
+            case "empty_opml": return "OPML 文件中没有可导入的订阅。"
+            case "too_many_feeds": return "OPML 中的订阅过多，请拆分后导入。"
+            case "no_subscriptions": return "没有可刷新的订阅，请先添加订阅或恢复已暂停的订阅。"
+            default: break
+            }
             if let detail = problem?.detail, !detail.isEmpty { return detail }
             switch status {
             case 403: return "没有执行该操作的权限。"
