@@ -2,10 +2,11 @@
 
 自托管 RSS 信息聚合服务。客户端导入 OPML；服务端保存订阅，定时或按需更新 RSS / Atom，并向多个客户端提供文章与阅读状态。
 
-当前处于设计阶段，尚无可运行的服务端代码。
+正在按阶段实现服务端；已提供 API、认证、数据库迁移和独立 Worker 骨架。
 
 - [服务端功能与架构](docs/architecture.md)
 - [HTTP API 设计](docs/http-api.md)
+- [运行与验证](docs/running.md)
 
 第一版按个人使用、多端同步设计；保留用户数据边界，暂不提供公开注册。建议采用 Python + FastAPI + PostgreSQL，API 和采集进程分别运行，共用代码和数据库。
 

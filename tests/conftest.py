@@ -1,0 +1,68 @@
+import os
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from dotenv import dotenv_values
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
+
+base_url = make_url(os.getenv("MYRSS_DATABASE_URL") or dotenv_values(".env")["MYRSS_DATABASE_URL"])
+test_url = make_url(
+    os.getenv("MYRSS_TEST_DATABASE_URL")
+    or base_url.set(database="myrss_test").render_as_string(hide_password=False)
+)
+if not test_url.database.endswith("_test"):
+    raise RuntimeError("Tests require a database name ending in _test")
+os.environ["MYRSS_DATABASE_URL"] = test_url.render_as_string(hide_password=False)
+
+from myrss.api import app  # noqa: E402
+from myrss.auth import digest  # noqa: E402
+from myrss.db import engine  # noqa: E402
+from myrss.models import ApiToken, Base, User  # noqa: E402
+
+
+@pytest.fixture(scope="session", autouse=True)
+def database():
+    admin = create_engine(test_url.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    with admin.connect() as conn:
+        exists = conn.scalar(
+            text("SELECT 1 FROM pg_database WHERE datname=:name"), {"name": test_url.database}
+        )
+        if not exists:
+            conn.exec_driver_sql('CREATE DATABASE "' + test_url.database.replace('"', '""') + '"')
+    admin.dispose()
+    command.upgrade(Config("alembic.ini"), "head")
+    yield
+    engine().dispose()
+
+
+@pytest.fixture(autouse=True)
+def clean_database(database):
+    with engine().begin() as conn:
+        names = ",".join('"' + t.name + '"' for t in Base.metadata.sorted_tables)
+        conn.exec_driver_sql("TRUNCATE " + names + " CASCADE")
+
+
+@pytest.fixture
+def db():
+    with Session(engine(), expire_on_commit=False) as value:
+        yield value
+
+
+@pytest.fixture
+def client():
+    with TestClient(app) as value:
+        yield value
+
+
+@pytest.fixture
+def auth(db):
+    user = User(name="test")
+    db.add(user)
+    db.flush()
+    db.add(ApiToken(owner_id=user.id, digest=digest("test-token"), name="test"))
+    db.commit()
+    return {"Authorization": "Bearer test-token"}

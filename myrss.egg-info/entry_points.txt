@@ -1,0 +1,2 @@
+[console_scripts]
+myrss = myrss.cli:main

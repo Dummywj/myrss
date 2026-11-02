@@ -1,0 +1,72 @@
+import logging
+import time
+import uuid
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from starlette.exceptions import HTTPException
+
+from myrss.auth import DB, Owner
+from myrss.config import settings
+from myrss.errors import Problem, http_error, response, validation_error
+
+app = FastAPI(title="myrss", version="0.1.0")
+app.add_exception_handler(HTTPException, http_error)
+app.add_exception_handler(RequestValidationError, validation_error)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings().allowed_origins,
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
+)
+log = logging.getLogger("myrss.api")
+
+
+@app.middleware("http")
+async def request_context(request: Request, call_next):
+    request.state.request_id = uuid.uuid4().hex
+    started = time.monotonic()
+    try:
+        result = await call_next(request)
+    except Exception:
+        # Do not log exception values: database / fetch exceptions can contain credentials.
+        log.error("request_failed request_id=%s", request.state.request_id)
+        result = response(request, 500, "服务暂时无法处理请求", "internal_error")
+    result.headers["X-Request-ID"] = request.state.request_id
+    result.headers["Cache-Control"] = "no-store"
+    if result.status_code == 429:
+        result.headers["Retry-After"] = "60"
+    log.info(
+        "request request_id=%s method=%s status=%s elapsed_ms=%.1f",
+        request.state.request_id,
+        request.method,
+        result.status_code,
+        (time.monotonic() - started) * 1000,
+    )
+    return result
+
+
+@app.get("/health/live")
+def live():
+    return {"status": "ok"}
+
+
+@app.get("/health/ready")
+def ready(db: DB):
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    try:
+        revision = db.scalar(text("SELECT version_num FROM alembic_version"))
+        if revision != ScriptDirectory.from_config(Config("alembic.ini")).get_current_head():
+            raise ValueError("schema mismatch")
+    except Exception:
+        raise Problem(503, "not_ready", "数据库或迁移尚未就绪") from None
+    return {"status": "ok"}
+
+
+@app.get("/api/v1/me")
+def me(owner: Owner):
+    return {"id": owner}
