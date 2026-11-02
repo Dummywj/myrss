@@ -30,7 +30,7 @@ pi --version = 1.4.0，opencli --version = 2.0.2。参数已逐一与本机 pi -
       --no-context-files --no-prompt-templates --no-themes --no-approve \
       --system-prompt <仓库固定只读指令字符串> \
       -e /home/yuweijie/projects/myrss-rsshub/myrss/browser_runtime/pi-extension.ts \
-      --tools browser.open_target,browser.read_page,browser.wait,browser.scroll,browser.network,browser.validate_result
+      --tools browser_open_target,browser_read_page,browser_wait,browser_scroll,browser_network,browser_validate_result
 
 这里是 argv 展示，实际 Python subprocess(shell=False)，不存在 shell 解析或凭据参数。启动 cwd 是临时空目录。DeepSeek 凭据仍由 Pi 原配置读取，未读取/复制/输出凭据文件内容。--offline 禁用启动网络，不意味着模型请求离线；RPC set_auto_retry=false、set_auto_compaction=false，最终等 agent_settled，从 message_end assistant text 拼回 UTF-8 bytes，不 parse/reserialize 最终候选。
 
@@ -66,3 +66,6 @@ browser open 自动启动 header/body capture，不使用；浏览器操作只�
 ## 协调者批准的继续方案
 
 第一次提交推送后通过 orca orchestration ask 请求；协调者选择继续并明确授权“只复用 OpenCLI 组内空白页，否则 fail closed”，要求前置只读组内元数据、tab new 后再次空白/归属核验、禁止组外操作、禁止 browser open 自动 capture、OPENCLI_CLOSE_OWNED_TAB=1 清理和新增离线测试。此授权不等于真实 Chrome/DeepSeek 试运行授权；新增提交推送后仍需再次 ask 由协调者转用户确认。
+
+
+DeepSeek API 的 function name 只接受字母、数字、下划线和连字符（官方 create-chat-completion 文档）。因此 Pi 精确白名单为 browser_open_target、browser_read_page、browser_wait、browser_scroll、browser_network、browser_validate_result；可信扩展映射回 browser.open_target 等逻辑名，tool_instructions 同时说明映射，BrowserTask/BrowserResult v1.0 无字段变动。依据：https://api-docs.deepseek.com/api/create-chat-completion/ 的 tools.function.name。已安装 Pi 的 openai-completions.js 原样传 tool.name，无自动转换，不能直接使用带点名字。

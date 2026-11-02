@@ -10,8 +10,8 @@ from pathlib import Path
 
 mode = os.getenv("FAKE_PI_MODE", "success")
 argv = sys.argv[1:]
-expected = {"browser.open_target", "browser.read_page", "browser.wait", "browser.scroll",
-            "browser.network", "browser.validate_result"}
+expected = {"browser_open_target", "browser_read_page", "browser_wait", "browser_scroll",
+            "browser_network", "browser_validate_result"}
 assert argv[argv.index("--tools") + 1].split(",") == list(expected) or set(
     argv[argv.index("--tools") + 1].split(",")) == expected
 for flag in ["--no-builtin-tools", "--no-extensions", "--no-session", "--offline", "--no-mcp",

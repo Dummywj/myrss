@@ -10,7 +10,7 @@ import pytest
 
 from myrss.agent_contract import ContractViolation, Policy
 from myrss.agent_validation import CandidateReview
-from myrss.browser_gateway import TOOLS, OpenCLI
+from myrss.browser_gateway import TOOLS, WIRE_TOOLS, OpenCLI
 from myrss.browser_runner import global_browser_lock, make_task, pi_argv, run_browser
 from myrss.browser_security import (
     BrowserExecutionError,
@@ -279,7 +279,9 @@ def test_nonblank_tab_new_is_never_navigated_or_read(runtime):
 
 def test_pi_argv_fixed_extension_and_no_builtin_tools():
     argv = pi_argv("/trusted/pi")
-    assert set(argv[argv.index("--tools") + 1].split(",")) == set(TOOLS)
+    assert set(argv[argv.index("--tools") + 1].split(",")) == set(WIRE_TOOLS)
+    assert set(WIRE_TOOLS.values()) == set(TOOLS)
+    assert all("." not in wire for wire in WIRE_TOOLS)
     assert not {"bash", "read", "write", "edit"}.intersection(TOOLS)
     assert Path(argv[argv.index("-e") + 1]).is_absolute()
     assert "--no-builtin-tools" in argv and "--no-mcp" in argv

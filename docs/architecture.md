@@ -168,3 +168,6 @@ browser open 自动启用含 requestHeaders/响应预览的 capture，因此绝�
 - [HTTPX 官方文档](https://www.python-httpx.org/)
 - [SQLAlchemy 文档](https://docs.sqlalchemy.org/)
 - [OPML 规范入口](https://opml.org/spec2.opml)
+
+
+DeepSeek API 的 function name 只接受字母、数字、下划线和连字符（官方 create-chat-completion 文档）。因此 Pi 精确白名单为 browser_open_target、browser_read_page、browser_wait、browser_scroll、browser_network、browser_validate_result；可信扩展映射回 browser.open_target 等逻辑名，tool_instructions 同时说明映射，BrowserTask/BrowserResult v1.0 无字段变动。依据：https://api-docs.deepseek.com/api/create-chat-completion/ 的 tools.function.name。已安装 Pi 的 openai-completions.js 原样传 tool.name，无自动转换，不能直接使用带点名字。

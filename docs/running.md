@@ -149,3 +149,6 @@ status 返回 Worker 心跳、是否在最近 60 秒内在线、排队与运行�
 当前网络能力只有 top_level_pre_post_only：初始 URL/观察前后检查白名单、同源及公网 DNS，无法拦截子资源、DNS rebinding、中间重定向，这些请求在事后发现前可能已发生。扩展允许的 CDP 不含 Fetch 暂停/继续能力。详见 architecture.md 的已核实安装版本限制；不放宽限制、不改用户 Chrome/网络配置。
 
 离线测试使用 tests/fixtures/browser/fake_pi.py 和 fake_opencli.py，不调用 DeepSeek、不访问网站、不碰 Chrome；覆盖越权、注入、预算、进程组终止、导航、校验和证据追加、脱敏与清理。业务测试只用专用 _test 数据库。第 3 阶段需原生 fresh-only 浏览器接口、逐请求拦截、批准后真实试运行、证据/候选/回执持久化与崩溃恢复、调度/租约、正文对账/净化/去重和媒体策略；部署第 1 阶段不会自动启用原型。
+
+
+DeepSeek API 的 function name 只接受字母、数字、下划线和连字符（官方 create-chat-completion 文档）。因此 Pi 精确白名单为 browser_open_target、browser_read_page、browser_wait、browser_scroll、browser_network、browser_validate_result；可信扩展映射回 browser.open_target 等逻辑名，tool_instructions 同时说明映射，BrowserTask/BrowserResult v1.0 无字段变动。依据：https://api-docs.deepseek.com/api/create-chat-completion/ 的 tools.function.name。已安装 Pi 的 openai-completions.js 原样传 tool.name，无自动转换，不能直接使用带点名字。
