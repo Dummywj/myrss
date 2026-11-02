@@ -67,7 +67,10 @@ class CandidateReview:
     outside the agent process and enforce time / action budgets in the runner as well.
     """
 
-    def __init__(self, task: BrowserTask, observed_ids: set[str], max_attempts: int = 3):
+    def __init__(
+        self, task: BrowserTask, observed_ids: set[str], max_attempts: int = 3,
+        *, observation_authority: object | None = None,
+    ):
         if not 1 <= max_attempts <= 3:
             raise ValueError("Allow between one and three validation attempts")
         self._task = task.model_copy(deep=True)
@@ -75,6 +78,16 @@ class CandidateReview:
         self._remaining = max_attempts
         self._approved_digest = None
         self._submitted = False
+        self._observation_authority = observation_authority or object()
+
+    def append_observations(self, observed_ids: set[str], *, authority: object):
+        """Runner capability only: revoke approval without replenishing review attempts."""
+        if authority is not self._observation_authority or self._submitted:
+            raise PermissionError("Only the active runner can append observations")
+        if any(not isinstance(value, str) or not 1 <= len(value) <= 200 for value in observed_ids):
+            raise ValueError("Invalid observation identifier")
+        self._observed_ids = self._observed_ids.union(observed_ids)
+        self._approved_digest = None
 
     def check(self, raw: bytes) -> dict:
         self._approved_digest = None

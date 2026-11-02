@@ -8,6 +8,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="MYRSS_", env_file=".env", extra="ignore")
     database_url: str = "postgresql+psycopg://myrss:myrss@127.0.0.1:55432/myrss"
     allowed_origins: list[str] = []
+    browser_target_hosts: list[str] = [
+        "www.zhihu.com", "zhihu.com", "space.bilibili.com", "www.bilibili.com"
+    ]
     worker_poll_seconds: float = Field(default=2, ge=0.1, le=60)
     lease_seconds: int = Field(default=120, ge=60)
     request_limit: int = 300

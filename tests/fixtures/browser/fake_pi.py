@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Offline RPC fixture: never imports Pi or calls a model."""
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+mode = os.getenv("FAKE_PI_MODE", "success")
+argv = sys.argv[1:]
+expected = {"browser.open_target", "browser.read_page", "browser.wait", "browser.scroll",
+            "browser.network", "browser.validate_result"}
+assert argv[argv.index("--tools") + 1].split(",") == list(expected) or set(
+    argv[argv.index("--tools") + 1].split(",")) == expected
+for flag in ["--no-builtin-tools", "--no-extensions", "--no-session", "--offline", "--no-mcp",
+             "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-approve"]:
+    assert flag in argv
+assert Path(argv[argv.index("-e") + 1]).name == "pi-extension.ts"
+assert argv[argv.index("--provider") + 1] == "deepseek"
+assert argv[argv.index("--model") + 1] == "deepseek-v4-pro"
+
+
+def send(event):
+    print(json.dumps(event, ensure_ascii=False), flush=True)
+
+
+def call(method, args=None):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.connect(os.environ["MYRSS_BROWSER_SOCKET"])
+        request = {"capability": os.environ["MYRSS_BROWSER_CAPABILITY"],
+                   "method": method, "args": args or {}}
+        connection.sendall(json.dumps(request).encode() + b"\n")
+        raw = bytearray()
+        while not raw.endswith(b"\n"):
+            chunk = connection.recv(65536)
+            if not chunk:
+                raise RuntimeError("closed")
+            raw.extend(chunk)
+        return json.loads(raw)
+
+
+if mode == "stdin_blocked":
+    time.sleep(60)
+call("runner.ready", {"tools": sorted(expected)})
+for line in sys.stdin.buffer:
+    command = json.loads(line)
+    if command["type"] != "prompt":
+        send({"type": "response", "success": True})
+        continue
+    task = json.loads(command["message"])["task"]
+    send({"type": "response", "command": "prompt", "success": True,
+          "data": {"disposition": "started"}})
+    if mode == "rpc_bash":
+        send({"type": "tool_execution_start", "toolName": "bash", "args": {"command": "id"}})
+    opened = call("browser.open_target")
+    if mode in {"bash", "read", "write", "edit", "eval", "cookies", "cdp"}:
+        call(mode, {"command": "id"})
+    if mode in {"shell", "js", "url", "path", "headers"}:
+        key = {"shell": "shell", "js": "js", "url": "url", "path": "path", "headers": "headers"}[mode]
+        call("browser.read_page", {key: "/etc/passwd" if mode == "path" else "https://evil.test"})
+    if mode == "timeout":
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        Path(os.environ["FAKE_CHILD_PID"]).write_text(str(child.pid))
+        for line in sys.stdin.buffer:
+            if json.loads(line).get("type") == "abort":
+                Path(os.environ["FAKE_ABORT_MARKER"]).write_text("abort")
+        time.sleep(60)
+    if mode == "action":
+        for _ in range(15):
+            call("browser.network")
+    if mode == "scroll":
+        call("browser.scroll")
+        call("browser.scroll")
+    if mode == "process_failure":
+        sys.exit(7)
+    observation = call("browser.read_page")
+    if not observation["ok"] or not opened["ok"]:
+        time.sleep(3)
+        continue
+    serialized = json.dumps(observation)
+    assert "secret-cookie" not in serialized and "secret-bearer" not in serialized
+    assert '"Cookie"' not in serialized and '"Authorization"' not in serialized
+    evidence = [opened["data"]["evidence_id"], observation["data"]["evidence_id"]]
+    candidate = {
+        "schema_version": "1.0", "task_id": task["task_id"], "target_url": task["target_url"],
+        "final_url": task["target_url"], "page_title": "A page", "page_type": "list",
+        "page_evidence_ids": evidence, "status": "succeeded", "stop_reason": "completed",
+        "items": [], "assets": [], "issues": [],
+    }
+    if mode in {"login", "challenge"}:
+        candidate.update(status="requires_login" if mode == "login" else "requires_attention",
+                         stop_reason="login_required" if mode == "login" else "challenge",
+                         issues=[{"code": "login_required" if mode == "login" else "challenge",
+                                  "message": "User action required", "item_id": None}])
+    if mode == "candidate_secret":
+        candidate["page_title"] = "Cookie: secret-cookie"
+    raw = json.dumps(candidate, ensure_ascii=False)
+    if mode == "oversize":
+        raw = "x" * (task["policy"]["max_output_bytes"] + 1)
+    if mode != "skip_validation":
+        result = call("browser.validate_result", {"candidate": raw})
+        if mode == "validations":
+            for _ in range(3):
+                call("browser.validate_result", {"candidate": raw})
+        if mode == "append":
+            call("browser.network")
+        if mode == "changed":
+            raw += "\n"
+    if mode == "stream_oversize":
+        send({"type": "message_update", "assistantMessageEvent": {
+            "type": "text_delta", "delta": "x" * (task["policy"]["max_output_bytes"] + 1)}})
+    send({"type": "message_end", "message": {"role": "assistant",
+          "content": [{"type": "text", "text": raw}], "stopReason": "stop"}})
+    send({"type": "agent_end"})
+    if mode == "no_settled":
+        sys.exit(0)
+    send({"type": "agent_settled", "aborted": False})

@@ -24,6 +24,13 @@ def set_feed_mode(db, identifier, mode, target_url=None):
         try:
             target_url = normalize_url(target_url)
             target = urlsplit(target_url)
+            from myrss.browser_security import BrowserExecutionError, NavigationPolicy
+            from myrss.config import settings
+
+            try:
+                NavigationPolicy(target_url, settings().browser_target_hosts)
+            except BrowserExecutionError:
+                raise ValueError("browser target must be public and inside the administrator host allowlist") from None
             public_addresses(
                 target.hostname, target.port or (443 if target.scheme == "https" else 80), 10
             )
@@ -77,7 +84,37 @@ def main():
     mode_command.add_argument("feed")
     mode_command.add_argument("--mode", choices=("rss", "browser"), required=True)
     mode_command.add_argument("--target-url")
+    browser = commands.add_parser("browser-run", help="Local browser prototype; never writes the database")
+    browser.add_argument("--target-url", required=True)
+    execution = browser.add_mutually_exclusive_group()
+    execution.add_argument("--live", action="store_true")
+    execution.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    if args.command == "browser-run":
+        import json
+
+        from myrss.browser_runner import make_task, run_browser
+        from myrss.browser_security import BrowserExecutionError, NavigationPolicy
+        from myrss.config import settings
+
+        try:
+            NavigationPolicy(args.target_url, settings().browser_target_hosts)
+            task = make_task(args.target_url)
+        except (BrowserExecutionError, ValueError):
+            parser.error("browser target must be a permitted public HTTP(S) URL")
+        if not args.live:
+            print(json.dumps({
+                "dry_run": True, "live_required": True,
+                "task": task.model_dump(mode="json"),
+                "network_enforcement": "top_level_pre_post_only",
+                "live_backend": "blocked_fresh_tab_guarantee_unavailable",
+            }, ensure_ascii=False))
+            return
+        report = run_browser(task, hosts=settings().browser_target_hosts)
+        print(json.dumps(report.summary(), ensure_ascii=False))
+        if report.execution_error:
+            raise SystemExit(1)
+        return
     if args.command in {"status", "cleanup"}:
         import json
 

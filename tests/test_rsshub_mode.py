@@ -284,7 +284,7 @@ def test_browser_feed_never_claimed_even_with_queued_task(client, auth, db):
     sub = subscribe(client, auth)
     feed = db.get(Feed, sub["feed_id"])
     feed.collection_mode = "browser"
-    feed.browser_target_url = "https://example.com/profile"
+    feed.browser_target_url = "https://www.zhihu.com/profile"
     db.commit()
     assert claim_task() is None
 
@@ -312,7 +312,7 @@ def test_browser_mode_fences_http_and_preserves_article_state(client, auth, db, 
             )
         ],
     )
-    feed, changed = set_feed_mode(db, sub["feed_id"], "browser", "https://example.com/profile")
+    feed, changed = set_feed_mode(db, sub["feed_id"], "browser", "https://www.zhihu.com/profile")
     assert changed
     db.commit()
     assert feed.etag is None and feed.last_modified is None
@@ -364,7 +364,7 @@ def test_cli_feed_mode_and_http_failure_no_fallback(client, auth, db, monkeypatc
             "--mode",
             "browser",
             "--target-url",
-            "https://example.com/page",
+            "https://www.zhihu.com/page",
         ],
     )
     main()
