@@ -10,8 +10,14 @@ import pytest
 
 from myrss.agent_contract import ContractViolation, Policy
 from myrss.agent_validation import CandidateReview
-from myrss.browser_gateway import TOOLS, WIRE_TOOLS, OpenCLI
-from myrss.browser_runner import global_browser_lock, make_task, pi_argv, run_browser
+from myrss.browser_gateway import TOOLS, WIRE_TOOLS, BrowserGateway, OpenCLI
+from myrss.browser_runner import (
+    failure_result,
+    global_browser_lock,
+    make_task,
+    pi_argv,
+    run_browser,
+)
 from myrss.browser_security import (
     BrowserExecutionError,
     Budget,
@@ -96,12 +102,56 @@ def test_forbidden_tools_and_parameters_abort(runtime, mode):
         assert commands(path)[-1] == ["close"]
 
 
-@pytest.mark.parametrize("mode", ["skip_validation", "changed", "append", "candidate_secret"])
+@pytest.mark.parametrize("mode", [
+    "skip_validation", "changed", "append", "candidate_secret", "forged_ref", "stale_ref",
+    "failed_recheck", "duplicate_submit", "tool_after_submit", "no_submit",
+])
 def test_submission_gate(runtime, mode):
     run, path = runtime
     report = run(mode)
     assert report.execution_error == "validation_failed"
     assert report.tab_closed and commands(path)[-1] == ["close"]
+
+
+@pytest.mark.parametrize("mode", ["snapshot", "submitted_rewrite"])
+def test_submit_reference_accepts_original_snapshot_not_final_text(runtime, monkeypatch, mode):
+    checked, accepted = [], []
+    original_check, original_accept = CandidateReview.check, CandidateReview.accept
+
+    def check(self, raw):
+        checked.append(raw)
+        return original_check(self, raw)
+
+    def accept(self, raw):
+        accepted.append(raw)
+        return original_accept(self, raw)
+
+    monkeypatch.setattr(CandidateReview, "check", check)
+    monkeypatch.setattr(CandidateReview, "accept", accept)
+    report = runtime[0](mode)
+    assert report.execution_error is None and report.tab_closed
+    assert len(checked) == len(accepted) == 1 and accepted[0] == checked[0]
+    assert b'\n  "schema_version"' in accepted[0] and accepted[0].endswith(b"\n")
+    assert "离线测试条目".encode() in accepted[0]
+    assert report.validation["candidate_sha256"] == hashlib.sha256(accepted[0]).hexdigest()
+    assert report.validation["next_action"] == "submit_candidate_ref"
+    assert report.validation["content_verification"] == "not_performed"
+    assert report.result.page_title == "A page"
+    assert [(item.title, item.url) for item in report.result.items] == [("离线测试条目", URL)]
+    assert report.result.items[0].evidence_ids == [report.observations[-1]["id"]]
+
+
+@pytest.mark.parametrize("mode,remaining", [("latest_ref", 1), ("third_validation", 0)])
+def test_latest_approved_reference_and_third_attempt_submit(runtime, mode, remaining):
+    report = runtime[0](mode)
+    assert report.execution_error is None and report.tab_closed
+    assert report.result.page_title == "Latest candidate"
+    assert report.validation["attempts_remaining"] == remaining
+
+
+def test_submit_arguments_cannot_supply_task_or_bytes(runtime):
+    report = runtime[0]("submit_context")
+    assert report.execution_error == "tool_denied" and report.tab_closed
 
 
 def test_validated_candidate_then_final_rewrite_is_rejected_offline(runtime, monkeypatch):
@@ -135,6 +185,7 @@ def test_validated_candidate_then_final_rewrite_is_rejected_offline(runtime, mon
 
 @pytest.mark.parametrize("mode,policy", [
     ("action", {"max_actions": 2}), ("scroll", {"max_scrolls": 1}),
+    ("success", {"max_actions": 3}),  # Submission itself must consume an action.
     ("validations", {}), ("oversize", {"max_output_bytes": 1024}),
     ("stream_oversize", {"max_output_bytes": 1024}),
 ])
@@ -371,6 +422,45 @@ def test_validate_result_arguments_cannot_supply_context(runtime, monkeypatch):
     with pytest.raises(BrowserExecutionError) as exc:
         gateway.call("browser.validate_result", {"candidate": "{}", "observed_ids": ["fake"]})
     assert exc.value.code == "tool_denied"
+
+
+@pytest.fixture
+def submission_gateway():
+    task = make_task(URL)
+    authority = object()
+    budget = Budget(task.policy)
+    gate = CandidateReview(task, set(), observation_authority=authority)
+    gateway = BrowserGateway(task, NavigationPolicy(URL), budget, gate, authority, None)
+    report = gateway.call("browser.validate_result", {
+        "candidate": failure_result(task, "browser_unavailable").model_dump_json(),
+    })
+    assert report["valid"]
+    return gateway, report["candidate_ref"]
+
+
+def test_expired_reference_cannot_submit(submission_gateway):
+    gateway, reference = submission_gateway
+    gateway.budget.clock = lambda: gateway.budget.deadline + 1
+    with pytest.raises(BrowserExecutionError) as exc:
+        gateway.call("browser.submit_result", {"candidate_ref": reference})
+    assert exc.value.code == "budget_exceeded"
+    assert gateway.submitted_result is None
+
+
+@pytest.mark.parametrize("reference", [None, 123, [], {}, "short", "非" * 64])
+def test_malformed_reference_cannot_submit(submission_gateway, reference):
+    gateway, _ = submission_gateway
+    with pytest.raises(BrowserExecutionError) as exc:
+        gateway.call("browser.submit_result", {"candidate_ref": reference})
+    assert exc.value.code == "validation_failed" and gateway.submitted_result is None
+
+
+def test_submit_receipt_is_protocol_acceptance_not_extraction_success(submission_gateway):
+    gateway, reference = submission_gateway
+    receipt = gateway.call("browser.submit_result", {"candidate_ref": reference})
+    assert receipt["submitted"] and receipt["next_action"] == "stop"
+    assert receipt["content_verification"] == "not_performed"
+    assert gateway.submitted_result.status == "failed"
 
 
 def test_stalled_pi_control_pipe_cannot_bypass_deadline(runtime, monkeypatch):

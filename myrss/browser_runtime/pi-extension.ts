@@ -9,7 +9,8 @@ const definitions = [
   ["browser_wait", "Wait 1..3 seconds on this page.", Type.Object({seconds: Type.Integer({minimum: 1, maximum: 3})})],
   ["browser_scroll", "Scroll down 600 pixels, consuming an action and a scroll.", Type.Object({})],
   ["browser_network", "Filtered URL metadata only; no headers or response bodies.", Type.Object({})],
-  ["browser_validate_result", "Validate candidate JSON string; finally submit identical bytes.", Type.Object({candidate: Type.String()})],
+  ["browser_validate_result", "Validate and retain candidate JSON; return candidate_ref on approval.", Type.Object({candidate: Type.String()})],
+  ["browser_submit_result", "Submit the approved candidate_ref once, then stop using tools.", Type.Object({candidate_ref: Type.String({minLength: 64, maxLength: 64, pattern: "^[0-9a-f]{64}$"})})],
 ] as const;
 
 function invoke(method: string, args: object, signal?: AbortSignal): Promise<any> {

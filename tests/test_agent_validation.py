@@ -1,6 +1,8 @@
+import hashlib
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -47,6 +49,95 @@ def test_changed_bytes_need_another_check(sample):
         gate.accept(raw + b"\n")
     assert gate.check(raw + b"\n")["valid"]
     gate.accept(raw + b"\n")
+
+
+def test_reference_submits_retained_bytes_through_accept(sample, monkeypatch):
+    task, raw = sample
+    gate = CandidateReview(task, {"obs_001"})
+    accepted = []
+    original = gate.accept
+
+    def accept(value):
+        accepted.append(value)
+        return original(value)
+
+    monkeypatch.setattr(gate, "accept", accept)
+    report = gate.check(raw)
+    assert report["next_action"] == "submit_candidate_ref"
+    assert gate.submit(report["candidate_ref"]).items[0].title
+    assert accepted == [raw]
+    with pytest.raises(ContractViolation):
+        gate.submit(report["candidate_ref"])
+
+
+@pytest.mark.parametrize("invalidated_by", ["new_check", "bad_check", "observation", "exhausted"])
+def test_old_reference_is_revoked(sample, invalidated_by):
+    task, raw = sample
+    authority = object()
+    gate = CandidateReview(task, {"obs_001"}, observation_authority=authority)
+    reference = gate.check(raw)["candidate_ref"]
+    if invalidated_by == "observation":
+        gate.append_observations({"obs_002"}, authority=authority)
+    elif invalidated_by == "exhausted":
+        for _ in range(3):
+            gate.check(raw)
+    else:
+        gate.check(raw if invalidated_by == "new_check" else b"bad")
+    with pytest.raises(ContractViolation):
+        gate.submit(reference)
+
+
+def test_reference_is_bound_to_review_task_and_not_digest(sample):
+    task, raw = sample
+    gate = CandidateReview(task, {"obs_001"})
+    report = gate.check(raw)
+    other = CandidateReview(task, {"obs_001"})
+    other_report = other.check(raw)
+    assert other_report["candidate_ref"] != report["candidate_ref"]
+    for reference in [report["candidate_sha256"], other_report["candidate_ref"], "f" * 64, None]:
+        with pytest.raises(ContractViolation):
+            gate.submit(reference)
+    foreign_task = task.model_copy(update={"task_id": "other_task"}, deep=True)
+    value = json.loads(raw)
+    value["task_id"] = foreign_task.task_id
+    foreign = CandidateReview(foreign_task, {"obs_001"})
+    foreign_reference = foreign.check(json.dumps(value).encode())["candidate_ref"]
+    with pytest.raises(ContractViolation):
+        gate.submit(foreign_reference)
+    with pytest.raises(ContractViolation):
+        CandidateReview(task, {"obs_001"}).submit(report["candidate_ref"])
+    assert gate.submit(report["candidate_ref"]).task_id == task.task_id
+
+
+def test_third_check_can_submit_but_fourth_revokes(sample):
+    task, raw = sample
+    gate = CandidateReview(task, {"obs_001"})
+    gate.check(b"bad")
+    gate.check(b"bad")
+    report = gate.check(raw)
+    assert report["attempts_remaining"] == 0
+    assert gate.submit(report["candidate_ref"]).status == "succeeded"
+    assert gate.check(raw)["next_action"] == "stop_and_report"
+
+
+@pytest.mark.parametrize("corruption", ["bytes", "evidence", "structure", "task"])
+def test_submit_rechecks_snapshot_digest_and_contract(sample, corruption):
+    task, raw = sample
+    gate = CandidateReview(task, {"obs_001"})
+    reference = gate.check(raw)["candidate_ref"]
+    if corruption == "evidence":
+        gate._observed_ids = frozenset()  # Fault injection: independently recheck references.
+    elif corruption == "task":
+        gate._task.task_id = "changed_trusted_task"
+    else:
+        changed = raw + b"\n" if corruption == "bytes" else b"{}"
+        gate._approved_candidate = replace(
+            gate._approved_candidate, raw=changed,
+            digest=(hashlib.sha256(changed).hexdigest() if corruption == "structure"
+                    else gate._approved_candidate.digest),
+        )
+    with pytest.raises(ValueError):
+        gate.submit(reference)
 
 
 def test_failed_recheck_revokes_prior_approval(sample):

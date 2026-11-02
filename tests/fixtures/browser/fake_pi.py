@@ -11,7 +11,7 @@ from pathlib import Path
 mode = os.getenv("FAKE_PI_MODE", "success")
 argv = sys.argv[1:]
 expected = {"browser_open_target", "browser_read_page", "browser_wait", "browser_scroll",
-            "browser_network", "browser_validate_result"}
+            "browser_network", "browser_validate_result", "browser_submit_result"}
 assert argv[argv.index("--tools") + 1].split(",") == list(expected) or set(
     argv[argv.index("--tools") + 1].split(",")) == expected
 for flag in ["--no-builtin-tools", "--no-extensions", "--no-session", "--offline", "--no-mcp",
@@ -96,9 +96,18 @@ for line in sys.stdin.buffer:
                                   "message": "User action required", "item_id": None}])
     if mode == "candidate_secret":
         candidate["page_title"] = "Cookie: secret-cookie"
-    raw = json.dumps(candidate, ensure_ascii=False)
+    if mode in {"snapshot", "submitted_rewrite"}:
+        link = observation["data"]["data"]["links"][0]
+        candidate["items"] = [{
+            "id": "item_1", "url": link["url"], "title": link["text"],
+            "author": None, "published_at": None, "content_extent": "none",
+            "blocks": [], "evidence_ids": [evidence[-1]],
+        }]
+    # Non-ASCII, indentation and trailing LF exercise preservation of original bytes.
+    raw = json.dumps(candidate, ensure_ascii=False, indent=2) + "\n"
     if mode == "oversize":
         raw = "x" * (task["policy"]["max_output_bytes"] + 1)
+    result = None
     if mode != "skip_validation":
         result = call("browser.validate_result", {"candidate": raw})
         if mode == "validations":
@@ -110,6 +119,38 @@ for line in sys.stdin.buffer:
             raw += "\n"
         if mode == "legacy_rewrite":
             candidate["page_title"] = "Rewritten after validation"
+            raw = json.dumps(candidate, ensure_ascii=False)
+        if mode in {"stale_ref", "latest_ref", "failed_recheck", "third_validation"}:
+            old_result = result
+            candidate["page_title"] = "Latest candidate"
+            raw = json.dumps(candidate, ensure_ascii=False)
+            result = call("browser.validate_result", {
+                "candidate": "bad" if mode == "failed_recheck" else raw,
+            })
+            if mode in {"stale_ref", "failed_recheck"}:
+                result = old_result
+            if mode == "third_validation":
+                result = call("browser.validate_result", {"candidate": raw})
+    if mode not in {"legacy_rewrite", "changed", "no_submit"}:
+        reference = (result or {}).get("data", {}).get("candidate_ref", "0" * 64)
+        if mode == "forged_ref":
+            reference = "f" * 64
+        submit_args = {"candidate_ref": reference}
+        if mode == "submit_context":
+            submit_args["task_id"] = task["task_id"]
+        submitted = call("browser.submit_result", submit_args)
+        if submitted["ok"]:
+            assert submitted["data"]["submitted"] is True
+            assert submitted["data"]["content_verification"] == "not_performed"
+        if mode == "duplicate_submit":
+            call("browser.submit_result", submit_args)
+        if mode == "tool_after_submit":
+            call("browser.network")
+        if mode == "snapshot":
+            raw = "Submitted."
+        if mode == "submitted_rewrite":
+            candidate["page_title"] = "Rewritten after explicit submission"
+            candidate["items"] = []
             raw = json.dumps(candidate, ensure_ascii=False)
     if mode == "stream_oversize":
         send({"type": "message_update", "assistantMessageEvent": {
