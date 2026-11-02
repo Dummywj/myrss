@@ -39,3 +39,11 @@ def test_openapi_exposes_response_contracts(client):
     invalid = spec["paths"]["/api/v1/refresh-jobs"]["post"]["responses"]["422"]
     assert "code" in invalid["content"]["application/problem+json"]["schema"]["properties"]
     assert spec["components"]["schemas"]["SubscriptionPatch"]["additionalProperties"] is False
+
+
+def test_committed_openapi_matches_runtime(client):
+    import json
+    from pathlib import Path
+
+    schema = Path(__file__).resolve().parents[1] / "contracts/http-api.openapi.json"
+    assert json.loads(schema.read_text()) == client.get("/openapi.json").json()

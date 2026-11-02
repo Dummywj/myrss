@@ -2,6 +2,8 @@
 
 这是第一版接口基线。标准 RSS / Atom 路径已实现；运行后由 FastAPI 在 /docs 和 /openapi.json 提供请求与响应模型，使用方式见 running.md。
 
+本地客户端开发可直接读取 [OpenAPI 快照](../contracts/http-api.openapi.json)，无需连接服务器。服务端接口变更后运行 `.venv/bin/python scripts/export_openapi.py` 同步快照；联调时以部署实例的 /openapi.json 为准。
+
 ## 1. 通信约定
 
 - 基础路径 `/api/v1`，公网使用 HTTPS。不要求客户端依赖特定 HTTP 版本。
