@@ -133,9 +133,13 @@ API 与 Worker 可以在同一台服务器分别启动。优先使用 Docker Com
 
 静态读取 OpenCLI 2.0.2 和扩展 1.0.26 源码，无需连接 Chrome：扩展 CDP_ALLOWLIST 没有 Fetch.enable、Fetch.continueRequest、Fetch.failRequest，也没有 Fetch.requestPaused 转发。因此无法实现所有导航/iframe/XHR/fetch/图片/重定向的事前公网过滤。原型只在显式导航前和观察前后检查顶层 URL/DNS；跨站/private 跳转发现后丢弃观察并返回 navigation_blocked，但浏览器可能已发出请求；看不到瞬时跨站后返回原站的中间链路，也不能固定 Chrome DNS，仍有 DNS rebinding、子资源 SSRF 与重定向竞态风险。不得称为完整请求拦截。
 
-首次 browser tab new / browser open 建立会话会调用 createOwnedTabLeaseUnlocked，可能复用既有 OpenCLI group 的可调试页面；--tab 内部验证会枚举该窗口标签页。它们不能证明“只碰自己新建的标签页”，因此真实 OpenCLI backend 的 prepare() 在打开页面和启动 Pi 前固定失败，返回 browser_unavailable，**没有配置或命令行绕过开关**。假进程测试完整链路，不能作为真实 Chrome 隔离已成立的证明。
+首次 browser tab new / browser open 会复用既有 OpenCLI group 页面，无法原生保证 fresh-only。协调者明确批准收窄例外：只允许复用 OpenCLI 组中的空白占位页，并逐次检查后放行。网关只查询 title=OpenCLI Browser、color=orange 的组（不查询其他组的标签），必须恰好一个组、组内恰好一个 about:blank/chrome://newtab 空白页；组内存在非空白页立即 browser_unavailable，issue 仅为“OpenCLI 窗口中存在非空白页，需要人工清理”。归属不明、多个组/页均 fail closed。
 
-browser close 默认仅释放并保留复用空白占位页；OPENCLI_CLOSE_OWNED_TAB=1 才执行 close-owned-tab，真正移除 owned 标签页。browser open 自动启用含 requestHeaders/响应预览的 capture，原型改用固定 browser tab new 加管理员目标，不调用 browser network，只读 Performance 元数据。live 仍因所有权限制禁用。后续需经用户另行同意升级/扩展 fresh-only、精确单标签所有权与 Fetch 暂停事件接口，再明确批准试运行；本阶段不改 Chrome 参数、profile、扩展或 daemon。
+随后只执行不带 URL 的 browser tab new，交叉核对该 session 唯一 page 与同一组唯一空白 native tab，确认后才导航。内部元数据（标题/URL/native ID）不进入模型、工具返回、普通日志或结果。每次读取/滚动/网络观察前重新确认同一组/同一 tab/session。该边界仍有人工并发修改 Chrome 的竞态，不是浏览器内部事务；用户不应在任务运行时操作 OpenCLI 组。
+
+browser open 自动启用含 requestHeaders/响应预览的 capture，因此绝不调用；导航使用受信固定表达式 location.replace 的定时调用，URL 只由 runner 的管理员目标 JSON 编码填入，模型不能提供 JS/URL。native tabs.update 因 managed_resource_conflict 不适用。只读 DOM 和 Performance 元数据，不调用 browser network。browser close 默认保留空白占位页，必须 OPENCLI_CLOSE_OWNED_TAB=1 才真正移除 owned 标签页。分配超时后只在验证仍为同一空白 lease 时清理；若创建返回非空白或归属变化，不导航/不读取/不关闭无法证明归属的页，报告 cleanup_failed 需人工处理。
+
+当前宿主 Chrome Default profile 在 OpenCLI 配置中明确别名为 chrome（context gn4dp79k），固定 --profile chrome，不能把字符串 default 当 Chrome Default profile。未修改该配置。开始前需要现有 OpenCLI 组中只有一个空白占位页；没有合格组不自动创建/整理用户窗口。真实试运行仍需协调者转交用户明确批准。未来应补充原生 fresh-only、精确所有权与 Fetch 接口，避免上述保守元数据推断。
 
 ## 7. 必要的安全与运维约束
 

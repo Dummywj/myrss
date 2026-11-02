@@ -83,7 +83,7 @@ CLI 校验浏览器目标为白名单内的公网 HTTP(S) 地址，切换时使�
 .venv/bin/python -m myrss.agent_validation --task examples/browser-agent-task.json --observations examples/browser-agent-observations.json --result examples/browser-agent-result.json
 ```
 
-`valid=false` 时根据报告修正候选再运行；本地 Pi 原型见下文（当前安装版本阻止 live）。示例 observations 是开发样本，生产应由执行网关写入可信观察记录，不能让 Agent 自己编写。详见 [Agent 契约](agent-contract.md)。
+`valid=false` 时根据报告修正候选再运行；本地 Pi 原型见下文（live 先检查受信空白页归属）。示例 observations 是开发样本，生产应由执行网关写入可信观察记录，不能让 Agent 自己编写。详见 [Agent 契约](agent-contract.md)。
 
 ## 手动验收闭环
 
@@ -138,7 +138,9 @@ status 返回 Worker 心跳、是否在最近 60 秒内在线、排队与运行�
     .venv/bin/myrss browser-run --target-url https://www.zhihu.com/people/deepseek-75/activities
     .venv/bin/myrss browser-run --dry-run --target-url https://www.zhihu.com/people/deepseek-75/activities
 
-只有显式 --live 会尝试运行；**当前 OpenCLI 2.0.2 / 扩展 1.0.26 缺少 fresh-only 标签页保证，在 Pi/Chrome 前返回 failed、browser_unavailable、0 条目（退出码 1）**。不要删除 prepare() 限制。修复底层能力并审核后，真实运行还需用户明确同意，因为会打开标签页并调用 DeepSeek。试运行前必须离线测试全绿、提交推送，再请求批准。
+只有显式 --live 会尝试运行，且必须先得到用户对真实 Chrome + DeepSeek 试运行的明确同意。前置要求：Default profile 的 OpenCLI 别名 chrome 已连接，现有唯一 title=OpenCLI Browser、color=orange 组中仅有一个空白占位页。网关内部只按该组过滤查询，不查看组外标签；组内有非空白页、无组/多个组、多个页或归属不明即 browser_unavailable（退出码 1），需要用户人工清理 OpenCLI 组。不会自动整理或关闭其他页。
+
+经协调者批准，只可复用上述空白页：先执行不带 URL 的 tab new，再确认返回 lease 和组内空白页一致，才由固定受信导航表达式打开管理员目标。所有 native 标签元数据留在网关内部，不进模型/日志/结果。browser open 会自动捕获请求头/正文，故不调用；模型仍无 eval/URL 权限。结束使用 OPENCLI_CLOSE_OWNED_TAB=1 真正关闭 verified owned tab。若 tab new 返回非空白/归属不明，则不导航/读取/关闭该页，报告 cleanup_failed 需人工处理；该 fail-closed 异常不是“确认已清理”。
 
 管理员可用 MYRSS_BROWSER_TARGET_HOSTS 设置主机白名单 JSON 数组，默认值为 ["www.zhihu.com","zhihu.com","space.bilibili.com","www.bilibili.com"]；feed-mode 与 runner 都使用它。只接受管理员目标，模型无任意 URL、JS、shell、子命令、路径或请求头参数。登录/验证码由用户在虚拟桌面自行处理。
 
@@ -146,4 +148,4 @@ status 返回 Worker 心跳、是否在最近 60 秒内在线、排队与运行�
 
 当前网络能力只有 top_level_pre_post_only：初始 URL/观察前后检查白名单、同源及公网 DNS，无法拦截子资源、DNS rebinding、中间重定向，这些请求在事后发现前可能已发生。扩展允许的 CDP 不含 Fetch 暂停/继续能力。详见 architecture.md 的已核实安装版本限制；不放宽限制、不改用户 Chrome/网络配置。
 
-离线测试使用 tests/fixtures/browser/fake_pi.py 和 fake_opencli.py，不调用 DeepSeek、不访问网站、不碰 Chrome；覆盖越权、注入、预算、进程组终止、导航、校验和证据追加、脱敏与清理。业务测试只用专用 _test 数据库。第 3 阶段需 fresh-only 浏览器接口、逐请求拦截、批准后真实试运行、证据/候选/回执持久化与崩溃恢复、调度/租约、正文对账/净化/去重和媒体策略；部署第 1 阶段不会自动启用原型。
+离线测试使用 tests/fixtures/browser/fake_pi.py 和 fake_opencli.py，不调用 DeepSeek、不访问网站、不碰 Chrome；覆盖越权、注入、预算、进程组终止、导航、校验和证据追加、脱敏与清理。业务测试只用专用 _test 数据库。第 3 阶段需原生 fresh-only 浏览器接口、逐请求拦截、批准后真实试运行、证据/候选/回执持久化与崩溃恢复、调度/租约、正文对账/净化/去重和媒体策略；部署第 1 阶段不会自动启用原型。

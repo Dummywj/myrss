@@ -27,8 +27,7 @@ URL = "https://www.zhihu.com/people/test/activities"
 
 
 class FakeBackend(OpenCLI):
-    def prepare(self):
-        pass  # Fake-only capability: this executable never touches the browser.
+    pass  # The real ownership checks run against the fake executable too.
 
 
 @pytest.fixture
@@ -73,9 +72,12 @@ def test_rpc_success_argv_prompt_injection_and_cleanup(runtime, caplog):
     assert report.validation["candidate_sha256"]
     assert len(report.observations) == 2
     assert commands(path)[-1] == ["close"]
-    assert all(command[0] not in {"bind", "cookies", "network", "chrome"}
+    assert all(command[0] not in {"bind", "cookies", "network"}
                for command in commands(path))
-    assert [command for command in commands(path) if command[0] == "tab"] == [["tab", "new", URL]]
+    assert [command for command in commands(path) if command[:2] == ["tab", "new"]] == [["tab", "new"]]
+    for command in commands(path):
+        if command[:3] == ["chrome", "call", "tabs.query"]:
+            assert json.loads(command[3]) == [{"groupId": 7}]
     assert all(set(entry["value"]) == {"sha256", "bytes"} for entry in report.observations)
     text = json.dumps(report.summary()) + json.dumps(report.observations) + caplog.text
     for secret in ["secret-cookie", "secret-bearer", "Authorization", "Cookie", "access_token"]:
@@ -90,7 +92,7 @@ def test_forbidden_tools_and_parameters_abort(runtime, mode):
     assert report.execution_error == "tool_denied"
     assert report.result.status == "failed"
     assert report.tab_closed
-    if (path / "commands.jsonl").exists():
+    if any(command[:2] == ["tab", "new"] for command in commands(path)):
         assert commands(path)[-1] == ["close"]
 
 
@@ -121,7 +123,8 @@ def test_navigation_denied_before_page_content(runtime, mode):
     report = run(cli_mode=mode)
     assert report.execution_error == "navigation_blocked"
     assert report.result.status == "requires_attention"
-    assert not any(command[0] == "eval" for command in commands(path))
+    assert not any(command[0] == "eval" and not command[1].startswith("setTimeout(() => location.replace(")
+                   for command in commands(path))
     assert report.tab_closed
 
 
@@ -252,12 +255,26 @@ def test_cli_defaults_dry_without_database_or_process(monkeypatch, capsys):
     assert "browser.validate_result" in value["task"]["tool_instructions"]
 
 
-def test_installed_live_backend_fails_closed_before_pi_or_chrome(runtime, monkeypatch, tmp_path):
+@pytest.mark.parametrize("mode", ["group_nonblank", "outside_group", "no_group", "duplicate_groups", "multiple_blanks"])
+def test_preflight_ownership_fails_before_pi_or_navigation(runtime, monkeypatch, mode):
     monkeypatch.setattr("myrss.browser_runner.spawn", lambda *a, **k: pytest.fail("no Pi"))
-    monkeypatch.setattr("myrss.browser_gateway.run_json_command", lambda *a, **k: pytest.fail("no Chrome"))
-    report = run_browser(make_task(URL), resolver=lambda *a: [])
-    assert report.execution_error == "browser_unavailable"
-    assert report.tab_closed
+    report = runtime[0](cli_mode=mode)
+    assert report.execution_error == "browser_unavailable" and report.tab_closed
+    log = commands(runtime[1])
+    assert not any(command[0] in {"eval", "get", "close", "tab"} for command in log)
+    assert "SECRET" not in json.dumps(report.summary())
+    assert "PRIVATE TITLE" not in json.dumps(report.summary())
+    if mode == "group_nonblank":
+        assert report.result.issues[0].message == "OpenCLI 窗口中存在非空白页，需要人工清理"
+
+
+def test_nonblank_tab_new_is_never_navigated_or_read(runtime):
+    report = runtime[0](cli_mode="new_nonblank")
+    assert report.execution_error == "cleanup_failed" and not report.tab_closed
+    log = commands(runtime[1])
+    assert ["tab", "new"] in log
+    assert not any(command[0] in {"eval", "get", "close"} for command in log)
+    assert "SECRET" not in json.dumps(report.summary())
 
 
 def test_pi_argv_fixed_extension_and_no_builtin_tools():

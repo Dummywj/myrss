@@ -53,12 +53,11 @@ NETWORK_JS = """(() => ({available: true, requests:
 
 
 class OpenCLI:
-    """Fixed argv adapter for the installed OpenCLI 2.0.2 protocol.
+    """Fixed argv adapter with conservative managed-group/blank-tab ownership checks.
 
-    That installation cannot guarantee fresh-only tab allocation. prepare() fails
-    before contacting the daemon. A future audited backend must implement that
-    guarantee before this adapter can be enabled; there is deliberately no CLI/env override.
-    Tests use an explicitly injected fake executable and override prepare().
+    No general tab enumeration: only the one explicitly named OpenCLI group and
+    this random session's own lease. Metadata never leaves this trusted adapter.
+    An absent/ambiguous group, multiple tabs or unknown ownership fails closed.
     """
 
     def __init__(self, executable, budget, directory):
@@ -66,63 +65,138 @@ class OpenCLI:
         self.budget = budget
         self.directory = directory
         self.session = "myrss_" + secrets.token_hex(16)
-        self.page = None
+        self.page = self.group_id = self.window_id = self.tab_id = None
         self.started = False
+        self.claim_attempted = False
         self.closed = False
         self.env = {
             key: value for key, value in os.environ.items()
             if key in {"PATH", "HOME", "LANG", "LC_ALL", "DISPLAY", "XAUTHORITY"}
         }
         self.env.update(
-            CI="1", OPENCLI_PROFILE="default", OPENCLI_WINDOW="background",
+            CI="1", OPENCLI_PROFILE="chrome", OPENCLI_WINDOW="background",
             OPENCLI_CLOSE_OWNED_TAB="1", OPENCLI_CACHE_DIR=str(directory),
         )
 
-    def prepare(self):
-        raise BrowserExecutionError(
-            "browser_unavailable",
-            "OpenCLI 2.0.2 / extension 1.0.26 cannot guarantee a fresh owned tab; live execution disabled",
-        )
+    @staticmethod
+    def _blocked(message="Cannot establish exclusive OpenCLI blank-tab ownership"):
+        raise BrowserExecutionError("browser_unavailable", message)
 
     def command(self, *args, budget=None):
         return run_json_command(
-            [self.executable, "--profile", "default", "browser", "--session", self.session,
+            [self.executable, "--profile", "chrome", "browser", "--session", self.session,
              "--window", "background", *args],
             budget or self.budget, cwd=self.directory, env=self.env,
         )
 
+    def _native(self, method, args, budget=None):
+        # Call sites below are fixed. Neither method nor native args come from the model.
+        return self.command("chrome", "call", method, json.dumps(args), budget=budget)
+
+    def _group_tabs(self, budget=None):
+        group = self._native("tabGroups.get", [self.group_id], budget)
+        if not isinstance(group, dict) or (
+            group.get("id"), group.get("windowId"), group.get("title"), group.get("color")
+        ) != (self.group_id, self.window_id, "OpenCLI Browser", "orange"):
+            self._blocked()
+        tabs = self._native("tabs.query", [{"groupId": self.group_id}], budget)
+        if not isinstance(tabs, list) or any(
+            not isinstance(tab, dict) or type(tab.get("id")) is not int
+            or tab.get("groupId") != self.group_id or tab.get("windowId") != self.window_id
+            for tab in tabs
+        ):
+            self._blocked()
+        return tabs
+
+    @staticmethod
+    def _blank(tab):
+        return (tab.get("url") in {"about:blank", "chrome://newtab", "chrome://newtab/"}
+                and tab.get("pendingUrl") in {None, "about:blank", "chrome://newtab", "chrome://newtab/"})
+
+    def prepare(self):
+        # The approved exception allows internal inspection only within OpenCLI's
+        # named managed group. Never tabs.query({}) or windows.getAll / bind.
+        groups = self._native("tabGroups.query", [{"title": "OpenCLI Browser", "color": "orange"}])
+        if not isinstance(groups, list) or len(groups) != 1:
+            self._blocked()
+        group = groups[0]
+        if not isinstance(group, dict) or any(type(group.get(k)) is not int for k in ("id", "windowId")):
+            self._blocked()
+        self.group_id, self.window_id = group["id"], group["windowId"]
+        tabs = self._group_tabs()
+        if any(not self._blank(tab) for tab in tabs):
+            self._blocked("OpenCLI 窗口中存在非空白页，需要人工清理")
+        # Stronger than the exception: a single known placeholder removes ambiguous
+        # targetId/native-tab mapping and duplicate-group convergence risks.
+        if len(tabs) != 1:
+            self._blocked()
+        self.tab_id = tabs[0]["id"]
+
+    def _owned(self, *, blank=False, budget=None):
+        tabs = self._group_tabs(budget)
+        if len(tabs) != 1 or tabs[0]["id"] != self.tab_id:
+            self._blocked()
+        lease = self.command("tab", "list", budget=budget)
+        if not isinstance(lease, list) or len(lease) != 1 or lease[0].get("page") != self.page:
+            self._blocked()
+        if blank and (not self._blank(tabs[0]) or lease[0].get("url") not in {
+            "about:blank", "chrome://newtab", "chrome://newtab/"
+        }):
+            self._blocked()
+        return tabs[0]
+
     def open(self, target):
-        self.started = True  # Unknown/timeout outcomes also need session cleanup.
-        # browser open starts automatic header/body capture. tab new does not.
-        # The backend stays disabled until fresh-only creation is guaranteed.
-        result = self.command("tab", "new", target)
+        # Recheck immediately before tab new. No navigation in creation command.
+        tabs = self._group_tabs()
+        if len(tabs) != 1 or tabs[0]["id"] != self.tab_id or not self._blank(tabs[0]):
+            self._blocked()
+        self.claim_attempted = True
+        result = self.command("tab", "new")
         if not isinstance(result, dict) or not isinstance(result.get("page"), str):
-            raise BrowserExecutionError("tool_error", "OpenCLI did not return an owned page identity")
+            self._blocked()
         self.page = result["page"]
-        return self.current_url()
+        self._owned(blank=True)
+        self.started = True  # Cleanup is authorized only after the blank lease was verified.
+        # browser open automatically captures headers/bodies, and native tabs.update
+        # rejects managed tabs. Only this fixed trusted navigation expression is used.
+        # target is the runner's already checked URL, never a model-supplied argument.
+        self.command("eval", "setTimeout(() => location.replace(" + json.dumps(target) + "), 0); true")
+        while True:
+            current = self.current_url()
+            if current not in {"about:blank", "chrome://newtab", "chrome://newtab/"}:
+                return current
+            time.sleep(min(0.05, self.budget.remaining()))
 
     def current_url(self):
-        # Unique session targets only our lease. --tab would list other window tabs internally.
+        self._owned()
         return self.command("get", "url")
 
     def read_page(self):
-        # This constant is trusted reader code; no model parameters are interpolated.
+        self._owned()
         return self.command("eval", READ_PAGE_JS)
 
     def scroll(self):
+        self._owned()
         self.command("scroll", "down", "--amount", "600")
         return {"scrolled_pixels": 600}
 
     def network(self):
-        # browser network persists request/body previews; use only fixed Performance metadata.
+        self._owned()
         return self.command("eval", NETWORK_JS)
 
     def close(self):
-        if not self.started:
+        if not self.started and not self.claim_attempted:
             self.closed = True
             return
-        # Cleanup has its own short deadline: an exhausted task must not skip closing.
         cleanup = Budget(Policy(max_duration_seconds=10))
+        if self.page is None:
+            # Unknown creation outcome: only this session's own lease can establish identity.
+            lease = self.command("tab", "list", budget=cleanup)
+            if not isinstance(lease, list) or len(lease) != 1:
+                self._blocked()
+            self.page = lease[0].get("page")
+        # An unverified claim is safe to close only if still the original blank tab.
+        self._owned(blank=not self.started, budget=cleanup)
         self.command("close", budget=cleanup)
         self.closed = True
 

@@ -107,7 +107,7 @@ def main():
                 "dry_run": True, "live_required": True,
                 "task": task.model_dump(mode="json"),
                 "network_enforcement": "top_level_pre_post_only",
-                "live_backend": "blocked_fresh_tab_guarantee_unavailable",
+                "live_backend": "requires_verified_single_opencli_blank_tab",
             }, ensure_ascii=False))
             return
         report = run_browser(task, hosts=settings().browser_target_hosts)

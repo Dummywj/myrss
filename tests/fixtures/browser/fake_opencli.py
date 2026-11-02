@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 args = sys.argv[1:]
-assert args[:3] == ["--profile", "default", "browser"]
+assert args[:3] == ["--profile", "chrome", "browser"]
 assert args[3] == "--session" and args[4].startswith("myrss_")
 assert args[5:7] == ["--window", "background"]
 assert os.environ["OPENCLI_CLOSE_OWNED_TAB"] == "1"
@@ -17,17 +17,47 @@ with log.open("a") as stream:
     stream.write(json.dumps(args) + "\n")
 mode = os.getenv("FAKE_OPENCLI_MODE", "success")
 url = "https://www.zhihu.com/people/test/activities"
-if args == ["close"]:
+state_path = Path(os.environ["FAKE_OPENCLI_LOG"]).with_suffix(".state")
+state = json.loads(state_path.read_text()) if state_path.exists() else {"url": "about:blank", "lease": False}
+if args[:2] == ["chrome", "call"]:
+    method, positional = args[2], json.loads(args[3])
+    group = {"id": 7, "windowId": 8, "title": "OpenCLI Browser", "color": "orange"}
+    if method == "tabGroups.query":
+        assert positional == [{"title": "OpenCLI Browser", "color": "orange"}]
+        value = [] if mode == "no_group" else [group, group] if mode == "duplicate_groups" else [group]
+    elif method == "tabGroups.get":
+        assert positional == [7]
+        value = group
+    elif method == "tabs.query":
+        assert positional == [{"groupId": 7}]  # Outside tabs must never be enumerated.
+        tab_url = "https://private-user-page.test/SECRET" if mode == "group_nonblank" else state["url"]
+        value = [{"id": 9, "groupId": 700 if mode == "outside_group" else 7,
+                  "windowId": 8, "url": tab_url, "title": "PRIVATE TITLE"}]
+        if mode == "multiple_blanks":
+            value.append({"id": 10, "groupId": 7, "windowId": 8, "url": "about:blank"})
+    else:
+        sys.exit(2)
+elif args == ["close"]:
     if mode == "close_failed":
         sys.exit(1)
     value = "Browser session tab lease released"
-elif args[:2] == ["tab", "new"]:
+elif args == ["tab", "new"]:
+    state["lease"] = True
+    state["url"] = "https://untrusted.test/SECRET" if mode == "new_nonblank" else "about:blank"
+    state_path.write_text(json.dumps(state))
     if mode == "open_timeout":
         time.sleep(60)
-    value = {"page": "owned_page_001", "url": url}
+    value = {"page": "owned_page_001", "url": None}
+elif args == ["tab", "list"]:
+    value = [{"page": "owned_page_001", "url": state["url"]}] if state["lease"] else []
 elif args == ["get", "url"]:
     value = {"cross_origin": "https://www.bilibili.com/", "private": "http://127.0.0.1/",
-             "linklocal": "http://169.254.169.254/"}.get(mode, url)
+             "linklocal": "http://169.254.169.254/"}.get(mode, state["url"])
+elif args[:1] == ["eval"] and args[1].startswith("setTimeout(() => location.replace("):
+    assert args[1] == 'setTimeout(() => location.replace(' + json.dumps(url) + '), 0); true'
+    state["url"] = url
+    state_path.write_text(json.dumps(state))
+    value = True
 elif args[:1] == ["eval"]:
     script = args[1]
     assert "document.cookie" not in script and "localStorage" not in script

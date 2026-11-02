@@ -166,14 +166,14 @@ class RunReport:
         }
 
 
-def failure_result(task, code):
+def failure_result(task, code, message="Browser execution stopped"):
     issue = code if code in {"budget_exceeded", "navigation_blocked", "browser_unavailable"} else "tool_error"
     return BrowserResult(
         schema_version="1.0", task_id=task.task_id, target_url=task.target_url,
         final_url=None, page_title=None, page_type="unknown", page_evidence_ids=[],
         status="requires_attention" if issue == "navigation_blocked" else "failed",
         stop_reason=issue if issue in {"budget_exceeded", "navigation_blocked"} else "tool_error",
-        items=[], assets=[], issues=[{"code": issue, "message": "Browser execution stopped", "item_id": None}],
+        items=[], assets=[], issues=[{"code": issue, "message": message, "item_id": None}],
     )
 
 
@@ -238,6 +238,7 @@ def run_browser(task, *, pi_executable=None, opencli_executable=None, hosts=DEFA
     review = CandidateReview(task, set(), observation_authority=authority)
     error, result, gateway, backend, server, process = None, None, None, None, None, None
     closed = True
+    failure_message = "Browser execution stopped"
     try:
         policy = NavigationPolicy(task.target_url, hosts, **({"resolver": resolver} if resolver else {}))
         policy.check(task.target_url, timeout=min(10, budget.remaining()))
@@ -279,9 +280,11 @@ def run_browser(task, *, pi_executable=None, opencli_executable=None, hosts=DEFA
                             ) from None
     except BrowserExecutionError as exc:
         error = exc.code
+        if str(exc) == "OpenCLI 窗口中存在非空白页，需要人工清理":
+            failure_message = str(exc)
     except (OSError, ValueError, TypeError, KeyError):
         error = "execution_error"
     if error or result is None:
-        result = failure_result(task, error or "execution_error")
+        result = failure_result(task, error or "execution_error", failure_message)
     return RunReport(result, gateway.last_validation if gateway else None, error,
                      gateway.observations if gateway else [], closed)
