@@ -7,6 +7,7 @@
 - [服务端功能与架构](docs/architecture.md)
 - [HTTP API 设计](docs/http-api.md)
 - [运行与验证](docs/running.md)
+- [开发、分支与部署约定](docs/development.md)
 - [浏览器采集 Agent 契约](docs/agent-contract.md)
 - [Apple 客户端任务书](docs/apple-client-task.md)
 - [客户端 HTTP OpenAPI 快照](contracts/http-api.openapi.json)
