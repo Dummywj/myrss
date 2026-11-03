@@ -112,21 +112,27 @@ private struct ArticleRow: View {
                     .font(.headline).fontWeight(article.isRead ? .regular : .semibold).lineLimit(3)
                 if article.isStarred { Image(systemName: "star.fill").foregroundStyle(.orange).accessibilityLabel("已收藏") }
             }
-            Text(source).font(.subheadline).foregroundStyle(.secondary)
-            ArticleDate(article: article).font(.caption).foregroundStyle(.secondary)
+            Text(author)
+                .font(.subheadline).foregroundStyle(.secondary)
             if !article.summary.isEmpty { Text(article.summary).font(.body).foregroundStyle(.secondary).lineLimit(3) }
+            ArticleDate(article: article).font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.vertical, 5)
         .accessibilityElement(children: .combine)
+    }
+
+    private var author: String {
+        guard let value = article.author?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return source }
+        return value
     }
 }
 
 struct ArticleDate: View {
     let article: Article
     var body: some View {
-        HStack(spacing: 4) {
-            if article.publishedAt == nil { Text("首次收录") }
-            Text(article.publishedAt ?? article.firstSeenAt, format: .dateTime.year().month().day().hour().minute())
+        if let publishedAt = article.publishedAt {
+            Text(publishedAt, format: .dateTime.year().month().day().hour().minute())
         }
     }
 }

@@ -13,7 +13,27 @@ struct ArticleReaderView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let detail = model.detail, let html = detail.contentHtml,
+            if let introduction = ArticleContent.introduction(for: model.article?.url) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        headerContent
+                        if model.message != nil || model.stateMessage != nil { errors }
+                        Divider()
+                        Text(introduction.title).font(.headline)
+                        if let detail = model.detail {
+                            let text = ArticleContent.introductionText(detail)
+                            if !text.isEmpty {
+                                Text(text).font(.body).lineSpacing(6).textSelection(.enabled)
+                            }
+                        } else if model.isLoading {
+                            ProgressView("正在加载简介…")
+                        }
+                    }
+                    .frame(maxWidth: 736, alignment: .leading)
+                    .padding(20)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                }
+            } else if let detail = model.detail, let html = detail.contentHtml,
                !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 // WebKit owns the HTML scroll area, preserving feed links, lists, tables and images.
                 header
@@ -59,6 +79,13 @@ struct ArticleReaderView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if model.article?.publishedAt != nil {
+                publicationDate
+                    .padding(.horizontal, 20).padding(.vertical, 12)
+                    .background(.bar)
+            }
+        }
         .navigationTitle("阅读")
         .task { await model.load() }
         .onDisappear { model.cancelLoading() }
@@ -80,9 +107,6 @@ struct ArticleReaderView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 6) {
                     if let author = article.author, !author.isEmpty { Text(author) }
-                    Text(library.subscriptions.first { $0.id == article.subscriptionId }?.displayTitle
-                        ?? ArticleHTML.browserURL(article.url)?.host ?? "已退订的来源")
-                    ArticleDate(article: article).font(.caption)
                 }
                 .font(.subheadline).foregroundStyle(.secondary)
                 ViewThatFits(in: .horizontal) {
@@ -91,6 +115,14 @@ struct ArticleReaderView: View {
                 }
                 .buttonStyle(.borderless)
             }
+        }
+    }
+
+    @ViewBuilder private var publicationDate: some View {
+        if let article = model.article, article.publishedAt != nil {
+            ArticleDate(article: article)
+                .font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 

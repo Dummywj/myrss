@@ -211,7 +211,7 @@ struct ArticleCacheTests {
         #expect(fixture.requests.count == 3)
     }
 
-    @Test func detailCacheAvoidsGetButStillMarksUnreadArticleRead() async {
+    @Test func detailCacheReopeningPreservesUnreadAndOnlyExplicitActionsWrite() async {
         let fixture = HTTPFixture { request in
             if request.httpMethod == "PATCH" {
                 let patch = try! JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Bool]
@@ -223,13 +223,14 @@ struct ArticleCacheTests {
         let articles = ArticlesModel(client: fixture.client)
         let first = ArticleDetailModel(id: "a1", articles: articles)
         await first.load()
-        #expect(await articles.setRead(id: "a1", isRead: false))
         let reopened = ArticleDetailModel(id: "a1", articles: articles)
         #expect(reopened.detail != nil && reopened.article?.isRead == false && !reopened.isLoading)
         await reopened.load()
-        #expect(reopened.article?.isRead == true && reopened.detail?.article.isRead == true)
+        #expect(reopened.article?.isRead == false && reopened.detail?.article.isRead == false)
         #expect(fixture.requests.filter { $0.httpMethod == "GET" }.count == 1)
-        #expect(String(data: fixture.requests.last!.httpBody!, encoding: .utf8) == #"{"is_read":true}"#)
+        #expect(fixture.requests.count == 1)
+        #expect(await articles.setRead(id: "a1", isRead: true))
+        #expect(reopened.article?.isRead == true && first.detail?.article.isRead == true)
         #expect(await articles.setStarred(id: "a1", isStarred: true))
         #expect(first.detail?.article.isStarred == true && reopened.article?.isStarred == true)
     }
@@ -278,7 +279,7 @@ struct ArticleCacheTests {
         let restored = ArticlesModel(client: replacement)
         await restored.setFilter(ArticleFilter())
         await ArticleDetailModel(id: "a1", articles: restored).load()
-        #expect(fixture.requests.suffix(3).map { $0.url!.path } == ["/api/v1/articles", "/api/v1/articles/a1", "/api/v1/articles/a1/state"])
+        #expect(fixture.requests.suffix(2).map { $0.url!.path } == ["/api/v1/articles", "/api/v1/articles/a1"])
     }
 
     @Test(arguments: ["address", "token", "clear", "unauthorized"])
@@ -354,7 +355,7 @@ struct ArticleCacheTests {
     }
 }
 
-private func articleQuery(_ request: URLRequest) -> [String: String] {
+func articleQuery(_ request: URLRequest) -> [String: String] {
     Dictionary(uniqueKeysWithValues: (URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems ?? [])
         .compactMap { item in item.value.map { (item.name, $0) } })
 }

@@ -2,10 +2,10 @@ import Foundation
 import Testing
 @testable import MyRSSKit
 
-func articleJSON(id: String = "a1", read: Bool = false, starred: Bool = false, subscription: String? = "sub-1") -> String {
+func articleJSON(id: String = "a1", read: Bool = false, starred: Bool = false, subscription: String? = "sub-1", published: String? = nil) -> String {
     let value: [String: Any] = [
         "id": id, "feed_id": "feed-1", "subscription_id": subscription as Any? ?? NSNull(),
-        "title": "测试文章", "url": "https://article.test/post", "author": NSNull(), "published_at": NSNull(),
+        "title": "测试文章", "url": "https://article.test/post", "author": NSNull(), "published_at": published as Any? ?? NSNull(),
         "first_seen_at": "2026-11-02T08:00:00Z", "summary": "摘要", "is_read": read, "is_starred": starred,
     ]
     return String(data: try! JSONSerialization.data(withJSONObject: value), encoding: .utf8)!

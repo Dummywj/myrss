@@ -48,6 +48,7 @@ public final class ArticlesModel {
     @ObservationIgnored private var writes: [String: Task<Bool, Never>] = [:]
     @ObservationIgnored private var failedPatches: [String: ArticleStatePatch] = [:]
     @ObservationIgnored private var stateRetryAt: [String: Date] = [:]
+    @ObservationIgnored private var invalidatedPagination: Set<ArticleFilter> = []
 
     private struct Mutation {
         let id = UUID()
@@ -70,8 +71,8 @@ public final class ArticlesModel {
         connection?.registerArticles(self)
     }
 
-    public var articles: [Article] { ids.compactMap { knownArticles[$0] } }
-    public var hasMore: Bool { nextCursor != nil }
+    public var articles: [Article] { ids.compactMap { knownArticles[$0] }.sorted(by: Article.readingOrder) }
+    public var hasMore: Bool { nextCursor != nil || invalidatedPagination.contains(filter) }
     public var emptyMessage: String {
         filter.unreadOnly ? "暂无未读文章" : (filter.scope == .starred ? "暂无收藏文章" : "暂无文章")
     }
@@ -117,6 +118,7 @@ public final class ArticlesModel {
         ids = []; knownArticles = [:]; confirmed = [:]
         pending = [:]; writes = [:]; stateRevisions = [:]
         failedPatches = [:]; stateMessages = [:]; stateRetryAt = [:]
+        invalidatedPagination = []
         nextCursor = nil; hasLoaded = false; message = nil; retryAt = nil
         failedFirstPage = false
     }
@@ -156,6 +158,7 @@ public final class ArticlesModel {
             message: message, retryAt: retryAt, failedFirstPage: failedFirstPage)
         if filters.count > filterCacheLimit, let oldest = filters.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key {
             filters[oldest] = nil
+            invalidatedPagination.remove(oldest)
         }
         pruneArticles()
     }
@@ -181,7 +184,9 @@ public final class ArticlesModel {
     }
 
     public func loadMore() async {
-        guard !isLoading, let nextCursor else { return }
+        guard !isLoading else { return }
+        if invalidatedPagination.contains(filter) { await reload(); return }
+        guard let nextCursor else { return }
         await startPage(cursor: nextCursor)
     }
 
@@ -213,6 +218,7 @@ public final class ArticlesModel {
                 var seen = Set(existing)
                 self.ids = Array((existing + page.items.map(\.id).filter { seen.insert($0).inserted }).prefix(self.articleLimit))
                 self.nextCursor = self.ids.count < self.articleLimit ? page.nextCursor : nil
+                if cursor == nil { self.invalidatedPagination.remove(currentFilter) }
                 self.hasLoaded = true
                 self.retryAt = nil
                 self.failedFirstPage = false
@@ -295,6 +301,7 @@ public final class ArticlesModel {
                 }
                 let state = try await client.updateArticleState(id: id, patch: patch)
                 guard self.cacheRevision == cacheRevision, !Task.isCancelled else { return false }
+                if confirmed[id]?.isRead != state.isRead { invalidateReadOrderPagination() }
                 confirmed[id]?.isRead = state.isRead
                 confirmed[id]?.isStarred = state.isStarred
                 failedPatches[id] = nil
@@ -315,6 +322,7 @@ public final class ArticlesModel {
                     do {
                         let detail = try await client.article(id: id)
                         guard self.cacheRevision == cacheRevision, !Task.isCancelled else { return false }
+                        if confirmed[id]?.isRead != detail.article.isRead { invalidateReadOrderPagination() }
                         confirmed[id] = detail.article
                     } catch {
                         guard self.cacheRevision == cacheRevision, !Task.isCancelled else { return false }
@@ -347,6 +355,21 @@ public final class ArticlesModel {
         }
         knownArticles[id] = value
         details[id]?.article = value
+    }
+
+    /// A read-state write changes the server's sort key. Restart pagination rather
+    /// than continuing an old boundary that could skip newly moved rows.
+    private func invalidateReadOrderPagination() {
+        for key in Array(filters.keys) where filters[key]?.cursor != nil {
+            invalidatedPagination.insert(key)
+            filters[key]?.cursor = nil
+            filters[key]?.loadedAt = .distantPast
+        }
+        if nextCursor != nil || invalidatedPagination.contains(filter) {
+            invalidatedPagination.insert(filter)
+            cancelLoading()
+            nextCursor = nil
+        }
     }
 
     func describe(_ error: Error) -> String {

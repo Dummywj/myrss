@@ -747,3 +747,22 @@ Orca 辅助功能和截图权限均为 granted；新包启动后 `get-app-state`
 服务器交叉核对使用只读数据库事务：两个角色心跳均在线，宿主 browser-worker 为 active / running、`NRestarts=0`，队列无 queued / running 任务。脱敏汇总在服务器分支 `docs/browser-production-acceptance.json`；本机原始元数据保留于 `/tmp/myrss-evidence/production-*.json`，不包含 Token、请求头或浏览器登录资料。
 
 以上补齐了生产采集、入库、公网查询、客户端分页 / 详情 / 任务模型与状态保持的验证。Mac 此时仍为 `CGSSessionScreenIsLocked=Yes`，**最终小窗口正文 / 摘要可见性、长标题可达性、设置和 sheet 拖动滚动、真实 UI 分页与任务面板展示仍未完成复验**；这些界面项目继续保留 Draft，不能由本节的无界面结果替代。
+
+## 2026-11-03：显式已读、发表排序与站点简介
+
+用户本轮要求采集改为 Codex + **gpt-6.1-sol**，并调整真实作者、发布时间、简介和按栏目增量采集。服务端由独立的新 Worker 实现，本节先记录客户端已完成的部分，不将尚未部署的服务端行为当作现有结果。
+
+- 打开文章详情与再次打开缓存详情均只读，不发送已读 PATCH；标记已读 / 未读仍由列表、滑动或详情中的显式按钮执行。
+- 已加载文章按未读优先、`published_at` 倒序（未知时间在后）、ID 升序排列；乐观写入和失败恢复都会反映在排序中。成功改变已读值后，有分页的缓存丢弃旧游标并标为过期，继续加载时重新请求首屏，避免读取变动后的排序边界漏项。全库跨页顺序仍需服务端同步实现。
+- 列表作者优先显示 `author`，只显示真实发布时间，右对齐置于行底部；缺少发布时间时隐藏，不再显示“首次收录”或以 `first_seen_at` 代替。
+- 阅读头去掉重复的订阅名称和日期行；发表时间在阅读区域右下方独立显示。知乎和 B站分别显示“文章简介”“视频简介”，使用可选中的纯文本，空内容留空；兼容去除旧的“页面摘要（非完整正文）”前缀。真实博主名、日期和简介仍由服务端提取 / 回填，不在客户端猜测。
+
+验证：`swift test --package-path clients/apple` **130 tests / 16 suites 通过**，日志 `/tmp/myrss-editorial-swift-test.log`。新增 / 修改回归验证首次打开及缓存重开不写状态、显式操作错误恢复、未读 / 发表排序、已读变动后旧游标不再使用、精确站点识别与空简介不被列表文字替代。
+
+测试中复现已有私有凭据并发替换检查的竞态：`fstatat` 获取旧 inode 时可能已被另一原子替换 unlink，link count 为0而被误报权限不安全。目标检查现与已打开文件读取采用相同的0/1链接规则，仍拒绝额外硬链接、非当前用户、公开权限与特殊文件；原并发替换回归及全部文件存储测试通过，未访问真实 Keychain。
+
+macOS 和 iOS Simulator `xcodebuild` 均 **BUILD SUCCEEDED**，日志 `/tmp/myrss-editorial-macos-build.log`、`/tmp/myrss-editorial-ios-build.log`；最终 macOS codesign 验证通过，产物仍为 `/tmp/myrss-dd/Build/Products/Debug/MyRSS.app`。构建仅有无 AppIntents 依赖的元数据提示。
+
+协调端另将临时 Swift 程序链接实际新建 MyRSSKit，使用现有私有凭据只读访问生产 API：7个订阅，4页读取173篇，无重复ID且已加载内容符合新排序；选取一篇未读文章，首次加载详情和缓存重开后再次查询服务端，均仍为未读、收藏值保持，状态写入0次。脱敏结果 `/tmp/myrss-evidence/editorial-client-readonly.json`。本次全量读取后的客户端排序不证明尚未升级的服务端游标已支持新顺序。
+
+本轮 Computer Use 请求 `cua.getApp("app.myrss.client")` 返回 **Computer Use was not approved to use myrss**，未使用其他工具绕过，也未操作真实窗口。因此尚未核对新增右下角日期、简介区域和长标题在实际窗口中的位置；没有将构建和模型测试记为 UI 验收。服务端作者 / 日期 / 简介回填及 gpt-6.1-sol 真实采集、增量去重仍由后续独立证据补齐。

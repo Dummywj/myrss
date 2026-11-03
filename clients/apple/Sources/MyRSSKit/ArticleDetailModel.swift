@@ -25,10 +25,7 @@ public final class ArticleDetailModel {
         guard !isLoading, retryAt.map({ $0 > Date() }) != true else { return }
         cancelLoading()
         message = nil
-        if articles.cachedDetail(for: id) != nil {
-            await articles.setRead(id: id, isRead: true)
-            return
-        }
+        if articles.cachedDetail(for: id) != nil { return }
         let currentRevision = revision
         let cacheRevision = articles.cacheRevision
         let stateRevision = articles.stateRevision(for: id)
@@ -42,8 +39,6 @@ public final class ArticleDetailModel {
                 guard self.revision == currentRevision, self.articles.cacheRevision == cacheRevision, !Task.isCancelled else { return }
                 self.articles.cacheDetail(loaded, stateRevision: stateRevision)
                 self.retryAt = nil
-                // Always send an absolute value; even a stale list may already say "read".
-                await self.articles.setRead(id: self.id, isRead: true)
             } catch {
                 guard self.revision == currentRevision, self.articles.cacheRevision == cacheRevision, !Task.isCancelled else { return }
                 self.retryAt = ArticlesModel.retryDate(error)

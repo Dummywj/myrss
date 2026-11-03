@@ -5,6 +5,43 @@ import Testing
 @Suite("Articles: filters, pagination and optimistic state")
 @MainActor
 struct ArticlesTests {
+    @Test func unreadThenPublicationSortUpdatesImmediatelyAfterExplicitRead() async {
+        let fixture = HTTPFixture { request in
+            if request.httpMethod == "PATCH" { return json(200, articleStateJSON(read: true)) }
+            return json(200, articlePage([
+                articleJSON(id: "read-newest", read: true, published: "2026-11-03T08:00:00Z"),
+                articleJSON(id: "unknown"),
+                articleJSON(id: "unread-older", published: "2026-10-01T08:00:00Z"),
+                articleJSON(published: "2026-11-02T08:00:00Z"),
+            ]))
+        }
+        defer { fixture.close() }
+        let model = ArticlesModel(client: fixture.client)
+        await model.reload()
+        #expect(model.articles.map(\.id) == ["a1", "unread-older", "unknown", "read-newest"])
+        #expect(await model.setRead(id: "a1", isRead: true))
+        #expect(model.articles.map(\.id) == ["unread-older", "unknown", "read-newest", "a1"])
+    }
+
+    @Test func explicitReadDiscardsOldCursorBeforeLoadingMore() async {
+        let firstPages = RequestCounter()
+        let fixture = HTTPFixture { request in
+            if request.httpMethod == "PATCH" { return json(200, articleStateJSON(read: true)) }
+            if articleQuery(request)["cursor"] != nil { return json(500, problem(500, code: "stale_cursor_used", detail: "unexpected")) }
+            let refreshed = firstPages.next() > 1
+            return json(200, articlePage([articleJSON(read: refreshed)], cursor: refreshed ? "new-boundary" : "old-boundary"))
+        }
+        defer { fixture.close() }
+        let model = ArticlesModel(client: fixture.client)
+        await model.reload()
+        #expect(model.nextCursor == "old-boundary")
+        #expect(await model.setRead(id: "a1", isRead: true))
+        #expect(model.nextCursor == nil && model.hasMore)
+        await model.loadMore()
+        #expect(model.nextCursor == "new-boundary" && model.message == nil)
+        #expect(articleQuery(fixture.requests.last!)["cursor"] == nil)
+    }
+
     @Test(arguments: [ArticleScope.all, .subscription("sub +/="), .group("group-1"), .starred])
     func filterMapping(scope: ArticleScope) async throws {
         let fixture = HTTPFixture { _ in json(200, articlePage([])) }

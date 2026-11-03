@@ -5,7 +5,7 @@ import Testing
 @Suite("Article detail and safe HTML")
 @MainActor
 struct ArticleDetailTests {
-    @Test func nullableDetailFieldsDecodeAndOpeningMarksRead() async throws {
+    @Test func nullableDetailFieldsDecodeAndOpeningPreservesUnread() async throws {
         let fixture = HTTPFixture { request in
             if request.httpMethod == "PATCH" { return json(200, articleStateJSON(read: true)) }
             return json(200, articleDetailJSON(subscription: nil))
@@ -18,9 +18,8 @@ struct ArticleDetailTests {
         #expect(detail.contentHtml == nil && detail.contentText == nil)
         #expect(detail.article.subscriptionId == nil && detail.article.publishedAt == nil)
         #expect(detail.article.author == nil && detail.contentSource == "none")
-        #expect(model.article?.isRead == true)
-        #expect(fixture.requests.map { $0.httpMethod! } == ["GET", "PATCH"])
-        #expect(String(data: fixture.requests.last!.httpBody!, encoding: .utf8) == #"{"is_read":true}"#)
+        #expect(model.article?.isRead == false)
+        #expect(fixture.requests.map { $0.httpMethod! } == ["GET"])
     }
 
     @Test func notFoundIsExplicitAndDoesNotPatch() async {
@@ -33,7 +32,7 @@ struct ArticleDetailTests {
         #expect(fixture.requests.count == 1)
     }
 
-    @Test func autoReadFailureVisibleAndRetryable() async {
+    @Test func explicitReadFailureVisibleAndRetryable() async {
         let writes = RequestCounter()
         let fixture = HTTPFixture { request in
             if request.httpMethod == "PATCH" {
@@ -46,6 +45,8 @@ struct ArticleDetailTests {
         let model = ArticleDetailModel(id: "a1", articles: ArticlesModel(client: fixture.client))
         await model.load()
         #expect(model.detail != nil && model.article?.isRead == false)
+        #expect(model.stateMessage == nil && fixture.requests.count == 1)
+        #expect(await model.articles.setRead(id: "a1", isRead: true) == false)
         #expect(model.stateMessage?.contains("无法标记已读") == true)
         #expect(await model.articles.retryState(id: "a1"))
         #expect(model.stateMessage == nil && model.article?.isRead == true)
