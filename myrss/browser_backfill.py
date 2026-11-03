@@ -31,7 +31,11 @@ def backfill_batch(
     report = runner(
         task, create_blank_group=True, verify_content=True, **({"hosts": hosts} if hosts else {})
     )
-    if report.execution_error or not (report.content_audit or {}).get("matched"):
+    if (
+        report.execution_error
+        or report.result.status not in {"succeeded", "partial"}
+        or not (report.content_audit or {}).get("matched")
+    ):
         return {"applied": False, "report": report.summary()}
     parsed = article_entries(report.result)
     allowed = {content_identity(url) for url in urls}

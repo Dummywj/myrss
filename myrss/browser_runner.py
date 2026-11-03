@@ -31,11 +31,13 @@ do not establish that the listing is exhausted. No updates is a valid succeeded 
 Use title/link/author exactly observed. published_at must have full year/month/day evidence from detail,
 epoch or time datetime; distinguish original 发布于 from 编辑于/更新于, which are not publication dates. Never infer a year from a list month/day. Copy exact published_evidence string.
 Wait for detail rendering before extraction; if description_present is false, wait/read again.
-Chinese site full local dates use Asia/Shanghai (+08:00). Unknown dates stay null. Never use observation
+Chinese site full local dates use Asia/Shanghai (+08:00). Unknown dates stay null. With an established
+watermark, a new URL without a verified date cannot be admitted; report extraction_incomplete rather
+than claiming it is newer. First collection and assigned metadata backfills may retain null. Never use observation
 or first-seen time as publication time. Include original listing URL as final_url and page evidence.
 Use content_extent=summary for bounded supporting excerpts. Do not copy entire long bodies into output.
 read_page automatically returns the NEXT fixed body chunk while body_truncated=true; call it until
-body_truncated=false, cite ALL chunks, and only then synthesize the introduction. If the budget cannot
+body_truncated=false, do not re-read the completed final chunk or wait unnecessarily; cite ALL chunks, and only then synthesize the introduction. If the budget cannot
 cover the complete body, report partial with introduction=null, do not call a prefix the full article.
 blocks contain EXACT observed detail body excerpts (80-500 characters for generated Zhihu introductions),
 not generated prose. Zhihu: understand the actual article/answer body, synthesize a Chinese introduction

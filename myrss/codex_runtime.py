@@ -205,7 +205,7 @@ def consume(process, gateway, budget, system):
                     "threadId": thread,
                     "model": MODEL,
                     "input": [{"type": "text", "text": prompt}],
-                    "effort": "medium",
+                    "effort": "low",
                 },
             )
         elif event.get("id") == 3 and "result" in event:

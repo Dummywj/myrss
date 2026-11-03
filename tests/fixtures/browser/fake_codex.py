@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline RPC fixture: never starts Codex or calls a model."""
+
 import json
 import os
 import subprocess
@@ -16,9 +17,15 @@ sequence = 100
 def send(event):
     kind = event.get("type")
     if kind == "message_update":
-        event = {"method": "item/agentMessage/delta", "params": {"delta": event["assistantMessageEvent"]["delta"]}}
+        event = {
+            "method": "item/agentMessage/delta",
+            "params": {"delta": event["assistantMessageEvent"]["delta"]},
+        }
     elif kind == "agent_settled":
-        event = {"method": "turn/completed", "params": {"turn": {"id": "turn", "status": "completed"}}}
+        event = {
+            "method": "turn/completed",
+            "params": {"turn": {"id": "turn", "status": "completed"}},
+        }
     elif kind == "tool_execution_start":
         event = {"method": "item/started", "params": {"item": {"type": "commandExecution"}}}
     elif kind:
@@ -29,12 +36,25 @@ def send(event):
 def call(method, args=None):
     global sequence
     sequence += 1
-    send({"id": sequence, "method": "item/tool/call", "params": {
-        "threadId": "thread", "turnId": "turn", "callId": str(sequence),
-        "tool": method.removeprefix("browser."), "namespace": "myrss_browser", "arguments": args or {}}})
+    send(
+        {
+            "id": sequence,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "thread",
+                "turnId": "turn",
+                "callId": str(sequence),
+                "tool": method.removeprefix("browser."),
+                "namespace": "myrss_browser",
+                "arguments": args or {},
+            },
+        }
+    )
     response = json.loads(sys.stdin.buffer.readline())
-    return {"ok": response["result"]["success"],
-            "data": json.loads(response["result"]["contentItems"][0]["text"])}
+    return {
+        "ok": response["result"]["success"],
+        "data": json.loads(response["result"]["contentItems"][0]["text"]),
+    }
 
 
 if mode == "stdin_blocked":
@@ -42,11 +62,28 @@ if mode == "stdin_blocked":
 for line in sys.stdin.buffer:
     command = json.loads(line)
     if command.get("method") == "initialize":
-        send({"id": 1, "result": {"userAgent": "myrss_browser/0.166.0 (offline fixture)"}})
+        send(
+            {
+                "id": 1,
+                "result": {
+                    "userAgent": "myrss_browser/0.999.0 (offline fixture)"
+                    if mode == "runtime_mismatch"
+                    else "myrss_browser/0.166.0 (offline fixture)"
+                },
+            }
+        )
         continue
     if command.get("method") == "thread/start":
         assert command["params"]["model"] == "gpt-6.1-sol"
-        send({"id": 2, "result": {"model": "gpt-6.1-sol", "thread": {"id": "thread"}}})
+        send(
+            {
+                "id": 2,
+                "result": {
+                    "model": "gpt-6-astra" if mode == "model_mismatch" else "gpt-6.1-sol",
+                    "thread": {"id": "thread"},
+                },
+            }
+        )
         continue
     if command.get("method") != "turn/start":
         continue
@@ -58,7 +95,9 @@ for line in sys.stdin.buffer:
     if mode in {"bash", "read", "write", "edit", "eval", "cookies", "cdp"}:
         call(mode, {"command": "id"})
     if mode in {"shell", "js", "url", "path", "headers"}:
-        key = {"shell": "shell", "js": "js", "url": "url", "path": "path", "headers": "headers"}[mode]
+        key = {"shell": "shell", "js": "js", "url": "url", "path": "path", "headers": "headers"}[
+            mode
+        ]
         call("browser.read_page", {key: "/etc/passwd" if mode == "path" else "https://evil.test"})
     if mode == "timeout":
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
@@ -84,33 +123,67 @@ for line in sys.stdin.buffer:
     assert '"Cookie"' not in serialized and '"Authorization"' not in serialized
     evidence = [opened["data"]["evidence_id"], observation["data"]["evidence_id"]]
     candidate = {
-        "schema_version": "1.0", "task_id": task["task_id"], "target_url": task["target_url"],
-        "final_url": task["target_url"], "page_title": "A page", "page_type": "list",
-        "page_evidence_ids": evidence, "status": "succeeded", "stop_reason": "completed",
-        "items": [], "assets": [], "issues": [],
+        "schema_version": "1.0",
+        "task_id": task["task_id"],
+        "target_url": task["target_url"],
+        "final_url": task["target_url"],
+        "page_title": "A page",
+        "page_type": "list",
+        "page_evidence_ids": evidence,
+        "status": "succeeded",
+        "stop_reason": "completed",
+        "items": [],
+        "assets": [],
+        "issues": [],
     }
     if mode in {"login", "challenge"}:
-        candidate.update(status="requires_login" if mode == "login" else "requires_attention",
-                         stop_reason="login_required" if mode == "login" else "challenge",
-                         issues=[{"code": "login_required" if mode == "login" else "challenge",
-                                  "message": "User action required", "item_id": None}])
+        candidate.update(
+            status="requires_login" if mode == "login" else "requires_attention",
+            stop_reason="login_required" if mode == "login" else "challenge",
+            issues=[
+                {
+                    "code": "login_required" if mode == "login" else "challenge",
+                    "message": "User action required",
+                    "item_id": None,
+                }
+            ],
+        )
     if mode == "candidate_secret":
         candidate["page_title"] = "Cookie: secret-cookie"
     if mode.startswith("snapshot") or mode in {"submitted_rewrite", "repair_content"}:
         link = observation["data"]["data"]["links"][0]
-        candidate["items"] = [{
-            "id": "item_1", "url": link["url"], "title": link["text"],
-            "author": None, "published_at": None, "content_extent": "none",
-            "blocks": [], "evidence_ids": [evidence[-1]],
-        }]
+        candidate["items"] = [
+            {
+                "id": "item_1",
+                "url": link["url"],
+                "title": link["text"],
+                "author": None,
+                "published_at": None,
+                "content_extent": "none",
+                "blocks": [],
+                "evidence_ids": [evidence[-1]],
+            }
+        ]
         if mode == "snapshot_text":
-            candidate["items"][0].update(content_extent="summary", blocks=[{
-                "type": "text", "text": "离线正文 <script>bad</script>",
-            }])
+            candidate["items"][0].update(
+                content_extent="summary",
+                blocks=[
+                    {
+                        "type": "text",
+                        "text": "离线正文 <script>bad</script>",
+                    }
+                ],
+            )
         if mode == "repair_content":
-            candidate["items"][0].update(content_extent="summary", blocks=[{
-                "type": "text", "text": "A paraphrased summary absent from the page",
-            }])
+            candidate["items"][0].update(
+                content_extent="summary",
+                blocks=[
+                    {
+                        "type": "text",
+                        "text": "A paraphrased summary absent from the page",
+                    }
+                ],
+            )
         if mode == "snapshot_fabricated":
             candidate["items"][0]["title"] = "An invented title not present on the page"
         if mode == "snapshot_navigation":
@@ -118,9 +191,17 @@ for line in sys.stdin.buffer:
         if mode == "snapshot_empty_title":
             candidate["items"][0]["title"] = None
         if mode == "snapshot_partial":
-            candidate.update(status="partial", stop_reason="budget_exceeded", issues=[{
-                "code": "extraction_incomplete", "message": "Only a bounded sample", "item_id": None,
-            }])
+            candidate.update(
+                status="partial",
+                stop_reason="budget_exceeded",
+                issues=[
+                    {
+                        "code": "extraction_incomplete",
+                        "message": "Only a bounded sample",
+                        "item_id": None,
+                    }
+                ],
+            )
     # Non-ASCII, indentation and trailing LF exercise preservation of original bytes.
     raw = json.dumps(candidate, ensure_ascii=False, indent=2) + "\n"
     if mode == "oversize":
@@ -133,7 +214,9 @@ for line in sys.stdin.buffer:
             assert result["data"]["errors"][0]["code"] == "content_mismatch"
             assert result["data"]["errors"][0]["path"] == "$.items[0].blocks[0].text"
             assert "candidate_ref" not in result["data"]
-            candidate["items"][0]["blocks"][0]["text"] = observation["data"]["data"]["text"].splitlines()[0]
+            candidate["items"][0]["blocks"][0]["text"] = observation["data"]["data"][
+                "text"
+            ].splitlines()[0]
             raw = json.dumps(candidate, ensure_ascii=False)
             result = call("browser.validate_result", {"candidate": raw})
         if mode == "validations":
@@ -150,9 +233,12 @@ for line in sys.stdin.buffer:
             old_result = result
             candidate["page_title"] = "Latest candidate"
             raw = json.dumps(candidate, ensure_ascii=False)
-            result = call("browser.validate_result", {
-                "candidate": "bad" if mode == "failed_recheck" else raw,
-            })
+            result = call(
+                "browser.validate_result",
+                {
+                    "candidate": "bad" if mode == "failed_recheck" else raw,
+                },
+            )
             if mode in {"stale_ref", "failed_recheck"}:
                 result = old_result
             if mode == "third_validation":
@@ -179,10 +265,25 @@ for line in sys.stdin.buffer:
             candidate["items"] = []
             raw = json.dumps(candidate, ensure_ascii=False)
     if mode == "stream_oversize":
-        send({"type": "message_update", "assistantMessageEvent": {
-            "type": "text_delta", "delta": "x" * (task["policy"]["max_output_bytes"] + 1)}})
-    send({"type": "message_end", "message": {"role": "assistant",
-          "content": [{"type": "text", "text": raw}], "stopReason": "stop"}})
+        send(
+            {
+                "type": "message_update",
+                "assistantMessageEvent": {
+                    "type": "text_delta",
+                    "delta": "x" * (task["policy"]["max_output_bytes"] + 1),
+                },
+            }
+        )
+    send(
+        {
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": raw}],
+                "stopReason": "stop",
+            },
+        }
+    )
     send({"type": "agent_end"})
     if mode == "no_settled":
         sys.exit(0)

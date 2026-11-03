@@ -36,7 +36,8 @@ def test_watermark_same_second_unknown_old_future_and_backfill(client, auth, db)
         entry("https://x.test/unknown", None),
     ]
     values += [entry(f"https://x.test/new{i}", stamp + timedelta(seconds=i + 1)) for i in range(15)]
-    assert store_entries(db, feed, values, match_url=True) == 17
+    assert store_entries(db, feed, values, match_url=True) == 16
+    assert db.scalar(select(Article.id).where(Article.url == "https://x.test/unknown")) is None
     db.flush()
     assert store_entries(db, feed, values, match_url=True) == 0
     article = db.scalar(select(Article).where(Article.url == "https://x.test/first"))
@@ -48,6 +49,14 @@ def test_watermark_same_second_unknown_old_future_and_backfill(client, auth, db)
     article.published_at = now() + timedelta(days=300)
     db.flush()
     assert browser_watermark(db, feed) == stamp + timedelta(seconds=15)
+
+
+def test_first_collection_keeps_unknown_without_advancing_watermark(client, auth, db):
+    feed = subscribe(client, auth)["feed_id"]
+    assert store_entries(db, feed, [entry("https://x.test/unknown", None)], match_url=True) == 1
+    db.flush()
+    assert browser_watermark(db, feed) is None
+    assert db.scalar(select(Article.published_at)) is None
 
 
 def test_full_dates_and_timezone():

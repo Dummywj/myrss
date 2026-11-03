@@ -404,8 +404,9 @@ def store_entries(db, feed_id, entries, *, match_url=False):
                 continue
         if match_url:
             date = entry.get("published_at")
-            # Same-second overlap admits unseen URLs; unknown dates never advance the boundary.
-            if watermark and date is not None and date < watermark:
+            # Same-second overlap admits unseen URLs. A new unknown date cannot prove
+            # it is newer than an established boundary; first collection may retain null.
+            if watermark and (date is None or date < watermark):
                 continue
         stmt = insert(Article).values(id=uid(), feed_id=feed_id, **entry)
         inserted = db.scalar(

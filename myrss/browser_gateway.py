@@ -62,7 +62,7 @@ READ_PAGE_JS = """(() => {
   links: Array.from(document.querySelectorAll('a[href]')).slice(0,80).map(e =>
     ({url: e.href, text: (e.innerText || '').slice(0,200)})),
   description: document.querySelector('.basic-desc-info, .desc-info-text')?.innerText || '',
-  publication_text: document.querySelector('.pubdate-text, .video-pubdate')?.innerText || '',
+  publication_text: document.querySelector('.pubdate-text, .video-pubdate, .ContentItem-time')?.innerText || '',
   description_present: !!document.querySelector('.basic-desc-info, .desc-info-text'),
   body: body.slice(offset, offset+6000).join(''), body_offset: offset,
   body_total: body.length, body_truncated: offset+6000 < body.length,

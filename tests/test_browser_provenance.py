@@ -124,3 +124,52 @@ def test_edit_time_is_not_original_publication():
     assert not audit_content(BrowserResult.model_validate(value), {"detail": observation})[
         "matched"
     ]
+
+
+def test_backfill_success_requires_every_assigned_identity():
+    from myrss.browser_runner import make_task
+
+    value, observation = sample()
+    assigned = value["items"][0]["url"]
+    task = make_task(value["target_url"], backfill_urls=[assigned, "https://www.zhihu.com/pin/123"])
+    assert not audit_content(BrowserResult.model_validate(value), {"detail": observation}, task)[
+        "matched"
+    ]
+    value["status"] = "partial"
+    value["issues"] = [
+        {"code": "extraction_incomplete", "message": "Assigned URL remains unread", "item_id": None}
+    ]
+    assert audit_content(BrowserResult.model_validate(value), {"detail": observation}, task)[
+        "matched"
+    ]
+    task = make_task(value["target_url"], backfill_urls=["https://www.zhihu.com/pin/123"])
+    assert not audit_content(BrowserResult.model_validate(value), {"detail": observation}, task)[
+        "matched"
+    ]
+
+
+def test_listing_author_cannot_replace_different_detail_author():
+    value, observation = sample()
+    listing = {**observation, "source_url": value["target_url"]}
+    observation = {
+        **observation,
+        "text": value["items"][0]["title"] + " 2026-10-22 12:00:01",
+        "authors": ["正文作者"],
+    }
+    value["items"][0]["evidence_ids"].append("listing")
+    assert not audit_content(
+        BrowserResult.model_validate(value), {"detail": observation, "listing": listing}
+    )["matched"]
+
+
+def test_fixed_footer_publication_can_supply_long_article_date_but_not_edit_time():
+    value, observation = sample()
+    observation["text"] = "真实作者 " + value["items"][0]["title"]
+    observation["publication_text"] = "发布于 2026-10-22 12:00:01"
+    value["items"][0]["published_evidence"] = observation["publication_text"]
+    assert audit_content(BrowserResult.model_validate(value), {"detail": observation})["matched"]
+    observation["publication_text"] = "编辑于 2026-10-22 12:00:01"
+    value["items"][0]["published_evidence"] = "2026-10-22 12:00:01"
+    assert not audit_content(BrowserResult.model_validate(value), {"detail": observation})[
+        "matched"
+    ]

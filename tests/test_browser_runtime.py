@@ -681,3 +681,13 @@ def test_oversize_body_is_diagnosable_not_claimed_timeout(runtime, monkeypatch):
     report = runtime[0]()
     assert report.execution_error == "observation_too_large"
     assert report.tab_closed
+
+
+@pytest.mark.parametrize(
+    "mode,code",
+    [("model_mismatch", "model_mismatch"), ("runtime_mismatch", "runtime_version_mismatch")],
+)
+def test_codex_model_and_reviewed_version_never_fall_back(runtime, mode, code):
+    report = runtime[0](mode)
+    assert report.execution_error == code and report.result.status == "failed"
+    assert not report.observations and report.tab_closed

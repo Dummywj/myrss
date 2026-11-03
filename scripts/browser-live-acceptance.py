@@ -42,16 +42,22 @@ with Session(production) as db:
             f.browser_target_url,
             [
                 (a.id, a.url, a.title)
-                for a in db.execute(select(Article.id,Article.url,Article.title).where(Article.feed_id == f.id))
+                for a in db.execute(
+                    select(Article.id, Article.url, Article.title).where(Article.feed_id == f.id)
+                )
             ],
         )
         for f in db.scalars(select(Feed).where(Feed.collection_mode == "browser"))
     ]
 production.dispose()
 output = Path("/tmp/myrss-codex-live-acceptance.json")
+if os.getenv("MYRSS_LIVE_ALL") == "1":
+    output = Path("/tmp/myrss-codex-all-acceptance.json")
 report = []
 with Session(test_engine) as db:
     for feed_id, url, target, existing in sources:
+        if os.getenv("MYRSS_LIVE_TARGET") and os.environ["MYRSS_LIVE_TARGET"] != target:
+            continue
         feed = db.get(Feed, feed_id)
         if not feed:
             feed = Feed(
@@ -66,7 +72,9 @@ with Session(test_engine) as db:
             db.add(user)
             db.commit()
         ids = []
-        for ident, item_url, title in existing[:2]:
+        for ident, item_url, title in (
+            existing if os.getenv("MYRSS_LIVE_ALL") == "1" else existing[:2]
+        ):
             if not db.get(Article, ident):
                 db.add(
                     Article(
@@ -85,8 +93,41 @@ with Session(test_engine) as db:
                 )
             ids.append(ident)
         db.commit()
-        value = backfill_batch(db, feed_id, ids)
-        db.commit()
+        batches = []
+        for offset in range(0, len(ids), 4):
+            batch = backfill_batch(db, feed_id, ids[offset : offset + 4])
+            db.commit()
+            batches.append(batch)
+            # Persist every completed batch even if a later browser/provider run fails.
+            output.with_suffix(".progress.json").write_text(
+                json.dumps(
+                    {"completed_sources": report, "target": target, "batches": batches},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n"
+            )
+            print(
+                json.dumps(
+                    {
+                        "target": target,
+                        "offset": offset,
+                        "status": batch["report"]["status"],
+                        "updated": len(batch.get("updated_ids", [])),
+                    },
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
+        value = {
+            "applied": all(b["applied"] for b in batches),
+            "report": {
+                "status": "succeeded"
+                if all(b["report"]["status"] == "succeeded" for b in batches)
+                else "partial"
+            },
+            "batches": batches,
+        }
         db.expire_all()
         rows = list(db.scalars(select(Article).where(Article.feed_id == feed_id)))
         value.update(
@@ -96,8 +137,12 @@ with Session(test_engine) as db:
                     "id": a.id,
                     "author": a.author,
                     "published_at": a.published_at.isoformat() if a.published_at else None,
-                    "introduction_length": len(a.summary),
-                    "introduction": a.summary,
+                    "introduction_length": len(a.summary)
+                    if (a.browser_metadata or {}).get("introduction_verified")
+                    else 0,
+                    "introduction": a.summary
+                    if (a.browser_metadata or {}).get("introduction_verified")
+                    else None,
                     "original_state_preserved": bool(
                         db.scalar(
                             select(ArticleState.is_read).where(ArticleState.article_id == a.id)
@@ -113,9 +158,11 @@ with Session(test_engine) as db:
             ],
         )
         # Repeat exactly the assigned metadata batch: succeeds with zero inserts, original IDs stable.
-        repeated = backfill_batch(db, feed_id, ids)
-        db.commit()
-        value["repeated"] = repeated
+        repeated = None
+        if os.getenv("MYRSS_LIVE_ALL") != "1":
+            repeated = backfill_batch(db, feed_id, ids)
+            db.commit()
+            value["repeated"] = repeated
         report.append(value)
         output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
         print(
@@ -126,7 +173,9 @@ with Session(test_engine) as db:
                     "status": value["report"]["status"],
                     "dates": sum(a["published_at"] is not None for a in value["articles"]),
                     "summaries": sum(a["introduction_length"] > 0 for a in value["articles"]),
-                    "repeat_status": repeated["report"]["status"],
+                    "repeat_status": repeated["report"]["status"]
+                    if repeated
+                    else "normal-refresh-pending",
                 },
                 ensure_ascii=False,
             ),

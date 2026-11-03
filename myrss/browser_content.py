@@ -61,6 +61,11 @@ def audit_content(result, observations, task=None):
         and not task.backfill_urls
     ):
         mismatch("$.status")
+    if task and task.backfill_urls:
+        assigned = {content_identity(url) for url in task.backfill_urls}
+        returned = {content_identity(item.url) for item in result.items}
+        if not returned <= assigned or (result.status == "succeeded" and returned != assigned):
+            mismatch("$.items")
     if result.source_author and not any(
         normalized(result.source_author)
         in normalized(str(v.get("text", "")) + " " + " ".join(v.get("authors") or []))
@@ -96,7 +101,7 @@ def audit_content(result, observations, task=None):
         if item.author and not any(
             normalized(item.author)
             in normalized(str(v.get("text", "")) + " " + " ".join(v.get("authors") or []))
-            for v in cited
+            for v in details
         ):
             mismatch(f"$.items[{index}].author")
         if item.published_at is not None:
@@ -107,7 +112,9 @@ def audit_content(result, observations, task=None):
                 and any(
                     ("编辑于" in line or "更新于" in line) and evidence in line
                     for value in details
-                    for line in (value.get("text") or "").splitlines()
+                    for line in (
+                        (value.get("text") or "") + "\n" + (value.get("publication_text") or "")
+                    ).splitlines()
                 )
                 and not any(evidence in (value.get("dates") or []) for value in details)
             )
