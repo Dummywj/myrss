@@ -5,6 +5,7 @@ struct ArticleReaderView: View {
     @State private var model: ArticleDetailModel
     let library: LibraryModel
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
 
     init(id: String, articles: ArticlesModel, library: LibraryModel) {
         _model = State(initialValue: ArticleDetailModel(id: id, articles: articles))
@@ -31,19 +32,18 @@ struct ArticleReaderView: View {
                             ProgressView("正在加载简介…")
                         }
                     }
-                    .frame(maxWidth: 736, alignment: .leading)
-                    .padding(20)
+                    .frame(maxWidth: Theme.readerWidth, alignment: .leading)
+                    .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
             } else if let detail = model.detail, let html = ArticlePresentation.readerHTML(detail: detail),
                !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 // WebKit owns the HTML scroll area, preserving feed links, lists, tables and images.
                 header
-                Divider()
                 if model.message != nil || model.stateMessage != nil {
                     errors
-                        .frame(maxWidth: 736, alignment: .leading)
-                        .padding(20)
+                        .frame(maxWidth: Theme.readerWidth, alignment: .leading)
+                        .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
                         .frame(maxWidth: .infinity, alignment: .center)
                 }
                 // A representable's ideal/native size must never become the
@@ -78,8 +78,8 @@ struct ArticleReaderView: View {
                             ProgressView("正在加载正文…").frame(maxWidth: .infinity)
                         }
                     }
-                    .frame(maxWidth: 736, alignment: .leading)
-                    .padding(20)
+                    .frame(maxWidth: Theme.readerWidth, alignment: .leading)
+                    .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
             }
@@ -87,10 +87,12 @@ struct ArticleReaderView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if model.article?.publishedAt != nil {
                 publicationDate
-                    .padding(.horizontal, 20).padding(.vertical, 12)
-                    .background(.bar)
+                    .padding(.horizontal, Theme.readerInset).padding(.vertical, 8)
+                    .background(Theme.readerBackground(colorScheme))
+                    .overlay(alignment: .top) { Divider().opacity(0.5) }
             }
         }
+        .background(Theme.readerBackground(colorScheme))
         .navigationTitle("阅读")
         .task { await model.load() }
         .onDisappear { model.cancelLoading() }
@@ -98,32 +100,38 @@ struct ArticleReaderView: View {
 
     private var header: some View {
         headerContent
-            .frame(maxWidth: 736, alignment: .leading)
-            .padding(20)
+            .frame(maxWidth: Theme.readerWidth, alignment: .leading)
+            .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
             .frame(maxWidth: .infinity, alignment: .center)
             .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var headerContent: some View {
         if let article = model.article {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 12) {
                 Text(article.title.isEmpty ? "无标题" : article.title)
-                    .font(.title).fontWeight(.semibold).textSelection(.enabled)
+                    .font(.system(size: 26, weight: .bold)).lineSpacing(4).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-                VStack(alignment: .leading, spacing: 6) {
-                    if let author = article.author, !author.isEmpty { Text(author) }
-                    Text(library.subscriptions.first { $0.id == article.subscriptionId }?.displayTitle
-                         ?? ArticleHTML.browserURL(article.url)?.host ?? "")
-                    if let badge = ArticlePresentation.typeBadge(for: article) { Text(badge).foregroundStyle(.tint) }
+                HStack(spacing: 8) {
+                    Text(metaLine(article)).lineLimit(2)
+                    if let badge = ArticlePresentation.typeBadge(for: article) { TypeBadge(text: badge) }
                 }
                 .font(.subheadline).foregroundStyle(.secondary)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) { actions(article) }
                     VStack(alignment: .leading, spacing: 12) { actions(article) }
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.borderless).controlSize(.small)
             }
         }
+    }
+
+    private func metaLine(_ article: Article) -> String {
+        let source = library.subscriptions.first { $0.id == article.subscriptionId }?.displayTitle
+            ?? ArticleHTML.browserURL(article.url)?.host ?? ""
+        let author = article.author?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return [author, source].filter { !$0.isEmpty }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+            .joined(separator: " · ")
     }
 
     @ViewBuilder private var publicationDate: some View {
@@ -154,10 +162,10 @@ struct ArticleReaderView: View {
 
     private var summaryNotice: some View {
         summaryNoticeContent
-            .frame(maxWidth: 736, alignment: .leading)
-            .padding(20)
+            .frame(maxWidth: Theme.readerWidth, alignment: .leading)
+            .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
             .frame(maxWidth: .infinity, alignment: .center)
-            .background(.regularMaterial)
+            .background(.quaternary.opacity(0.5))
     }
 
     private var summaryNoticeContent: some View {

@@ -107,49 +107,58 @@ private struct ArticleRow: View {
         Group {
             if ArticlePresentation.isVideo(article), ArticlePresentation.coverURL(for: article) != nil {
                 GeometryReader { viewport in
-                    HStack(spacing: 14) {
-                        cover.frame(width: max(80, (viewport.size.width - 14) / 2), height: 112)
-                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                    HStack(spacing: 12) {
+                        cover.frame(width: max(80, (viewport.size.width - 12) / 2), height: 104)
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.coverRadius, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: Theme.coverRadius, style: .continuous)
+                                .strokeBorder(.primary.opacity(0.08)))
                         rowText.frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .frame(height: 112)
+                .frame(height: 104)
             } else {
-                HStack(spacing: 14) {
+                HStack(alignment: .top, spacing: 12) {
                     if ArticlePresentation.coverURL(for: article) != nil {
-                        cover.frame(width: 104, height: 92)
-                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                        cover.frame(width: 96, height: 72)
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.coverRadius, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: Theme.coverRadius, style: .continuous)
+                                .strokeBorder(.primary.opacity(0.08)))
                     }
                     rowText
                 }
             }
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .accessibilityElement(children: .combine)
         #else
-        rowText.padding(.vertical, 10).accessibilityElement(children: .combine)
+        rowText.padding(.vertical, 8).accessibilityElement(children: .combine)
         #endif
     }
 
     private var rowText: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Image(systemName: article.isRead ? "checkmark.circle" : "circle.fill")
-                    .font(.caption).foregroundStyle(article.isRead ? Color.secondary : .accentColor)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Circle().fill(article.isRead ? Color.clear : Color.accentColor).frame(width: 7, height: 7)
+                    .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
                     .accessibilityLabel(article.isRead ? "已读" : "未读")
                 Text(article.title.isEmpty ? "无标题" : article.title)
-                    .font(.headline).fontWeight(article.isRead ? .regular : .semibold).lineLimit(3)
-                if let badge = ArticlePresentation.typeBadge(for: article) {
-                    Text(badge).font(.caption2).padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-                }
-                if article.isStarred { Image(systemName: "star.fill").foregroundStyle(.orange).accessibilityLabel("已收藏") }
+                    .font(.system(size: 14, weight: article.isRead ? .regular : .semibold))
+                    .foregroundStyle(article.isRead ? .secondary : .primary)
+                    .lineLimit(2)
             }
-            Text(author)
-                .font(.subheadline).foregroundStyle(.secondary)
-            if !ArticlePresentation.isVideo(article), !article.summary.isEmpty { Text(article.summary).font(.body).foregroundStyle(.secondary).lineLimit(3) }
-            ArticleDate(article: article).font(.caption).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            if !ArticlePresentation.isVideo(article), !article.summary.isEmpty {
+                Text(article.summary).font(.callout).foregroundStyle(article.isRead ? .tertiary : .secondary)
+                    .lineLimit(2).padding(.leading, 13)
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 6) {
+                Text(author).lineLimit(1)
+                if let badge = ArticlePresentation.typeBadge(for: article) { TypeBadge(text: badge) }
+                if article.isStarred { Image(systemName: "star.fill").foregroundStyle(.orange).accessibilityLabel("已收藏") }
+                Spacer(minLength: 8)
+                ArticleDate(article: article, style: .compact).foregroundStyle(.tertiary)
+            }
+            .font(.caption).foregroundStyle(.secondary).padding(.leading, 13)
         }
     }
 
@@ -158,10 +167,10 @@ private struct ArticleRow: View {
             Group {
                 #if os(macOS)
                 if let coverData, let image = NSImage(data: coverData) { Image(nsImage: image).resizable().scaledToFill() }
-                else { Color.secondary.opacity(0.07) }
+                else { Color.secondary.opacity(0.1) }
                 #else
                 if let coverData, let image = UIImage(data: coverData) { Image(uiImage: image).resizable().scaledToFill() }
-                else { Color.secondary.opacity(0.07) }
+                else { Color.secondary.opacity(0.1) }
                 #endif
             }
             .task(id: url) { coverData = try? await connection.client?.imageData(for: raw).0 }
@@ -176,10 +185,15 @@ private struct ArticleRow: View {
 }
 
 struct ArticleDate: View {
+    enum Style { case compact, full }
     let article: Article
+    var style: Style = .full
     var body: some View {
         if let publishedAt = article.publishedAt {
-            Text(publishedAt, format: .dateTime.year().month().day().hour().minute())
+            switch style {
+            case .compact: Text(publishedAt, format: .dateTime.year().month().day())
+            case .full: Text(publishedAt, format: .dateTime.year().month().day().hour().minute())
+            }
         }
     }
 }

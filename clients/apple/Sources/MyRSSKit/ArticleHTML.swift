@@ -61,25 +61,44 @@ public enum ArticleHTML {
         return url
     }
 
+    /// Reader surface colors, shared with the native reader chrome so the web view blends in.
+    public static func readerBackground(dark: Bool) -> String { dark ? "#1c1d21" : "#fbfaf8" }
+
     public static func document(body: String, fontSize: Double, dark: Bool) -> String {
         let size = fontSize.isFinite ? min(72, max(12, fontSize)) : 17
+        let ink = dark ? "#dcdee3" : "#26282d"
+        let muted = dark ? "#9a9ea8" : "#6a6f78"
+        let accent = dark ? "#82b2ff" : "#2563c9"
+        let hairline = dark ? "#ffffff1f" : "#0000001a"
+        let tint = dark ? "#ffffff0d" : "#0000000a"
         return """
         <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src myrss-image: data:; style-src 'unsafe-inline'">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <style>
         :root { color-scheme: \(dark ? "dark" : "light"); }
-        body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif; font-size: \(size)px; line-height: 1.85;
-          color: \(dark ? "#e6e8ed" : "#252b35"); background: \(dark ? "#1e2025" : "#fff");
-          max-width: 736px; margin: 0 auto; padding: 20px; overflow-wrap: anywhere; }
+        html { background: \(readerBackground(dark: dark)); -webkit-text-size-adjust: 100%; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif; font-size: \(size)px; line-height: 1.8;
+          color: \(ink); background: \(readerBackground(dark: dark));
+          /* about 42em keeps roughly 70 mixed Chinese/Latin characters per line */
+          max-width: 42em; margin: 0 auto; padding: 8px 28px 48px; overflow-wrap: anywhere; line-break: strict; -webkit-font-smoothing: antialiased; }
         body > :first-child { margin-top: 0; } body > :last-child { margin-bottom: 0; }
-        p, ul, ol, pre, blockquote { margin-top: 0; margin-bottom: 1em; }
-        ul, ol { padding-left: 1.5em; } li + li { margin-top: .4em; }
-        img, video, svg { max-width: 100%; height: auto; } table { display: block; max-width: 100%; overflow-x: auto; }
-        h1, h2, h3 { line-height: 1.4; margin: 1.6em 0 .7em; font-weight: 650; }
-        code { font-family: ui-monospace, Menlo, monospace; font-size: .88em; background: #80808018; border-radius: 4px; padding: .15em .3em; }
-        pre { padding: 16px; border-radius: 10px; background: #80808012; overflow-x: auto; white-space: pre-wrap; } a { color: \(dark ? "#80bfff" : "#065fbd"); }
-        blockquote { margin-left: 0; padding-left: 1em; border-left: 3px solid #6b8ba9; color: #808890; }
+        p, ul, ol, pre, blockquote, figure, table { margin-top: 0; margin-bottom: 1.15em; }
+        ul, ol { padding-left: 1.6em; } li + li { margin-top: .4em; }
+        img, video, svg { max-width: 100%; height: auto; }
+        img { display: block; margin: 1.4em auto; border-radius: 8px; }
+        figure { margin-left: 0; margin-right: 0; } figcaption { color: \(muted); font-size: .85em; text-align: center; margin-top: -.8em; }
+        table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: .94em; }
+        th, td { border: 1px solid \(hairline); padding: .4em .7em; text-align: left; } th { background: \(tint); font-weight: 600; }
+        h1, h2, h3, h4 { line-height: 1.35; margin: 1.8em 0 .6em; font-weight: 650; letter-spacing: .01em; }
+        h1 { font-size: 1.55em; } h2 { font-size: 1.3em; } h3 { font-size: 1.13em; } h4 { font-size: 1em; color: \(muted); }
+        a { color: \(accent); text-decoration: none; border-bottom: 1px solid \(accent)55; } a:hover { border-bottom-color: \(accent); }
+        hr { border: 0; border-top: 1px solid \(hairline); margin: 2em 0; }
+        code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .86em; background: \(tint); border-radius: 4px; padding: .12em .35em; }
+        pre { padding: 14px 16px; border-radius: 10px; background: \(tint); border: 1px solid \(hairline); overflow-x: auto; white-space: pre-wrap; line-height: 1.55; }
+        pre code { background: none; padding: 0; font-size: .85em; }
+        blockquote { margin-left: 0; padding: .5em 1em; border-left: 3px solid \(accent)88; background: \(tint); border-radius: 0 8px 8px 0; color: \(muted); }
+        blockquote > :last-child { margin-bottom: 0; }
         </style></head><body>\(body)</body></html>
         """
     }
