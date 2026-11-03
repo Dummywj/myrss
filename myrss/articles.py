@@ -6,6 +6,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from myrss.auth import DB, Owner
+from myrss.display import CONTENT_LABELS
 from myrss.errors import Problem
 from myrss.models import Article, ArticleState, Group, Subscription, now, uid
 from myrss.routes import Limit, Write
@@ -55,9 +56,15 @@ def article_json(row, detail=False):
             "published_at",
             "first_seen_at",
             "summary",
+            "cover_image_url",
+            "media_kind",
+            "platform",
+            "content_type",
+            "content_extent",
         )
     }
     value.update(
+        content_type_label=CONTENT_LABELS.get(article.content_type, article.content_type),
         subscription_id=subscription.id if subscription else None,
         is_read=state.is_read if state else False,
         is_starred=state.is_starred if state else False,

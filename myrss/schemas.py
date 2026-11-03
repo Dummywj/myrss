@@ -86,6 +86,12 @@ class SettingsOut(BaseModel):
 
 
 class ArticleOut(BaseModel):
+    cover_image_url: str | None = None
+    media_kind: Literal["video", "text"] | None = None
+    platform: str | None = None
+    content_type: str | None = None
+    content_type_label: str | None = None
+    content_extent: Literal["full", "summary", "none", "unknown"] | None = None
     id: str
     feed_id: str
     subscription_id: str | None

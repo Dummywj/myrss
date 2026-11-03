@@ -99,8 +99,9 @@ def test_browser_refresh_to_http_articles_dedup_and_read_state(
     assert db.scalar(select(func.count()).select_from(Article)) == 1
     article = client.get("/api/v1/articles/" + ident, headers=auth).json()
     assert article["is_read"] and article["is_starred"]
-    assert article["content_source"] == "none"
-    assert article["content_text"] == ""
+    assert article["content_source"] == "web"
+    assert article["content_html"] and article["content_text"]
+    assert article["summary"] == ""
     db.expire_all()
     assert db.get(Feed, sub["feed_id"]).last_success_at is not None
 
@@ -363,9 +364,12 @@ def test_text_conversion_escapes_html_and_marks_summary():
     value["items"][0]["introduction_kind"] = "generated"
     parsed = article_entries(BrowserResult.model_validate(value))
     entry = parsed["entries"][0]
-    assert "<script>" not in entry["content_html"] and "<img" not in entry["content_html"]
+    assert "<script>" not in entry["content_html"] and "<img src=x" not in entry["content_html"]
     assert "&lt;script&gt;" in entry["content_html"]
-    assert entry["content_text"].startswith("文章简介")
+    assert entry["content_text"] == "\n\n".join(
+        block["text"] for block in value["items"][0]["blocks"] if block["type"] == "text"
+    )
+    assert entry["content_extent"] == "summary"
     assert entry["content_source"] == "web"
 
 

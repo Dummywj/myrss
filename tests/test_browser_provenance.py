@@ -66,7 +66,7 @@ def test_generated_introduction_separate_from_verbatim_body():
     assert result.items[0].introduction not in observation["body"]
     entry = article_entries(result)["entries"][0]
     assert entry["summary"] == result.items[0].introduction
-    assert entry["content_text"] == "文章简介\n\n" + entry["summary"]
+    assert entry["content_text"] == result.items[0].plain_text()
     observation["body"] = "列表文字不足以支撑摘要"
     assert not audit_content(result, evidence(value, detail=observation))["matched"]
 
@@ -85,7 +85,8 @@ def test_bili_description_exact_empty_and_missing_node():
     result = BrowserResult.model_validate(value)
     assert audit_content(result, evidence(value, detail=observation))["matched"]
     entry = article_entries(result)["entries"][0]
-    assert entry["summary"] == entry["content_text"] == ""
+    assert entry["summary"] == ""
+    assert entry["content_text"] == result.items[0].plain_text()
     observation["description_present"] = False
     assert not audit_content(result, evidence(value, detail=observation))["matched"]
 
@@ -110,6 +111,7 @@ def test_publication_and_author_require_detail_provenance():
 
 def test_generated_introduction_requires_complete_fixed_body_chunks():
     value, first = sample()
+    value["items"][0]["content_extent"] = "summary"
     first.update(body_total=240, body_offset=0, body_truncated=True, body="真实原始正文内容。" * 20)
     # A prefix cannot support a claim of having understood the complete body.
     first["body_total"] = len(first["body"]) + 100
@@ -240,6 +242,7 @@ def test_sanitized_body_coverage_uses_trusted_original_ranges_and_rejects_gaps()
     from myrss.browser_security import sanitize
 
     value, first = sample()
+    value["items"][0]["content_extent"] = "summary"
     first["body"] += " https://example.com/read#section\nCookie: x"
     first.update(
         body_offset=0,
@@ -459,3 +462,13 @@ def test_untitled_pin_uses_real_body_phrase_and_original_china_time():
     assert audit_content(BrowserResult.model_validate(value), evidence(value, detail=detail))[
         "matched"
     ]
+
+
+def test_full_content_must_include_all_observed_body_chunks():
+    value, detail = sample()
+    detail.update(body_offset=0, body_end=len(detail['body']), body_total=len(detail['body']), body_truncated=False)
+    assert audit_content(BrowserResult.model_validate(value), evidence(value, detail=detail))['matched']
+    value['items'][0]['blocks'][0]['text'] = detail['body'][:100]
+    audit = audit_content(BrowserResult.model_validate(value), evidence(value, detail=detail))
+    assert not audit['matched']
+    assert any(error['path'].endswith('content_extent') for error in audit['errors'])

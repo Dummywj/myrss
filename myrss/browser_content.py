@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from myrss.browser_dates import publication_date, valid_publication
 from myrss.browser_security import safe_url
+from myrss.display import display_metadata, first_image, image_url
 from myrss.models import now
 
 
@@ -262,6 +263,14 @@ def audit_content(result, observations, task=None):
             and body_end >= body_chunks[0]["body_total"]
             and any(v.get("body_truncated") is False for v in body_chunks)
         )
+        if item.content_extent == "full" and body_chunks:
+            original = "".join(v.get("body") or "" for v in body_chunks)
+            returned = "".join(b.text for b in item.blocks if b.type == "text")
+            if not body_complete or normalized(original) != normalized(returned):
+                mismatch(
+                    f"$.items[{index}].content_extent",
+                    "Full content must preserve every observed body chunk in order.",
+                )
         if item.introduction_kind == "generated" and not body_complete:
             mismatch(
                 f"$.items[{index}].introduction",
@@ -308,6 +317,12 @@ def audit_content(result, observations, task=None):
                 mismatch(f"$.items[{index}].introduction")
         elif item.introduction is not None:
             mismatch(f"$.items[{index}].introduction")
+        if item.cover_image_url and not any(
+            safe_url(item.cover_image_url) == safe_url(image["url"])
+            for value in details
+            for image in value.get("images", [])
+        ):
+            mismatch(f"$.items[{index}].cover_image_url")
         for block_index, block in enumerate(item.blocks):
             if block.type == "text":
                 texts += 1
@@ -354,14 +369,34 @@ def article_entries(result):
                 + "\n\n"
                 + body
             )
-        # Text blocks are plain text. Escape HTML instead of interpreting page/model markup.
-        html = (
-            "".join(
-                "<p>" + escape(part).replace("\n", "<br>") + "</p>" for part in body.split("\n\n")
-            )
-            if body
-            else None
+        # Keep original blocks in their observed order, including inline images.
+        assets = {asset.id: asset for asset in result.assets}
+        fragments = []
+        omitted_image = False
+        for block in item.blocks:
+            if block.type == "text":
+                fragments.append("<p>" + escape(block.text).replace("\n", "<br>") + "</p>")
+            else:
+                asset = assets[block.asset_id]
+                src = image_url(safe_url(asset.url))
+                if asset.kind == "image" and (asset.access != "public" or not src):
+                    omitted_image = True
+                if asset.kind == "image" and asset.access == "public" and src:
+                    fragments.append(
+                        '<img src="'
+                        + escape(src, quote=True)
+                        + '" alt="'
+                        + escape(block.alt or "", quote=True)
+                        + '">'
+                    )
+        html = "".join(fragments) or (
+            "<p>" + escape(body).replace("\n", "<br>") + "</p>" if body else None
         )
+        body = item.plain_text() or body
+        metadata = display_metadata(item.url, result.target_url, content_type=item.content_type)
+        cover = first_image(html)
+        if metadata["media_kind"] == "video":
+            cover = image_url(safe_url(item.cover_image_url)) or cover
         entries.append(
             {
                 "dedupe_key": hashlib.sha256(
@@ -389,7 +424,12 @@ def article_entries(result):
                 "summary": introduction,
                 "content_html": html,
                 "content_text": body,
-                "content_source": "web" if body else "none",
+                "content_source": "web" if html else "none",
+                "cover_image_url": cover,
+                "content_extent": ("summary" if omitted_image else item.content_extent)
+                if item.blocks
+                else ("summary" if html else "none"),
+                **metadata,
             }
         )
     return {

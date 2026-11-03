@@ -367,7 +367,15 @@ def store_entries(db, feed_id, entries, *, match_url=False):
                 # Preserve the original GUID identity, article ID and all user state.
                 old_metadata = existing.browser_metadata or {}
                 old_date = existing.published_at
+                preserve_full_body = (
+                    existing.content_extent == "full" and entry.get("content_extent") != "full"
+                )
                 for name, value in entry.items():
+                    if preserve_full_body and name in {
+                        "content_html", "content_text", "content_source", "content_extent",
+                        "cover_image_url",
+                    }:
+                        continue
                     if name in {"dedupe_key", "browser_metadata"}:
                         continue
                     metadata = entry.get("browser_metadata") or {}
@@ -389,6 +397,7 @@ def store_entries(db, feed_id, entries, *, match_url=False):
                         }
                         and not metadata.get("introduction_verified")
                         and old_metadata.get("introduction_verified")
+                        and (name == "summary" or entry.get("content_extent") != "full")
                     ):
                         continue
                     setattr(existing, name, value)

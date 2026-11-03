@@ -98,11 +98,18 @@ class ContentItem(Contract):
     introduction: Annotated[str, Field(max_length=4000)] | None = None
     introduction_kind: Literal["generated", "video_description"] | None = None
     published_evidence: Annotated[str, Field(max_length=200)] | None = None
+    cover_image_url: Annotated[str, Field(max_length=8192)] | None = None
+    content_type: Annotated[str, Field(max_length=64)] | None = None
     content_extent: Literal["full", "summary", "none"]
     blocks: Annotated[list[Block], Field(max_length=1000)]
     evidence_ids: Annotated[list[str], Field(min_length=1, max_length=20)]
 
     _url = field_validator("url")(http_url)
+
+    @field_validator("cover_image_url")
+    @classmethod
+    def cover_url(cls, value):
+        return http_url(value) if value is not None else None
 
     @field_validator("published_at", mode="before")
     @classmethod
@@ -241,7 +248,7 @@ class FeedTask(Contract):
     since: datetime | None
     known_urls: Annotated[list[str], Field(max_length=10000)] = []
     known_item_ids: Annotated[list[str], Field(max_length=10000)] = []
-    content_types: Annotated[list[Literal["article", "video", "post", "audio", "other"]], Field(min_length=1)]
+    content_types: Annotated[list[Literal["article", "video", "post", "audio", "other", "activity", "pin", "answer", "column"]], Field(min_length=1)]
     limits: FeedLimits
 
     @field_validator("since")
@@ -259,9 +266,17 @@ class FeedItem(Contract):
     summary: Annotated[str, Field(max_length=10000)]
     url: Annotated[str, Field(max_length=4096)]
     platform_item_id: Annotated[str, Field(min_length=1, max_length=300)]
-    content_type: Literal["article", "video", "post", "audio", "other"]
+    content_type: Literal["article", "video", "post", "audio", "other", "activity", "pin", "answer", "column"]
+    cover_image_url: Annotated[str, Field(max_length=8192)] | None = None
+    content_html: Annotated[str, Field(max_length=100_000)] | None = None
+    content_extent: Literal["full", "summary", "none", "unknown"] | None = None
 
     _url = field_validator("url")(http_url)
+
+    @field_validator("cover_image_url")
+    @classmethod
+    def cover_url(cls, value):
+        return http_url(value) if value is not None else None
 
     @field_validator("published_at")
     @classmethod

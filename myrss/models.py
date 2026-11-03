@@ -201,6 +201,11 @@ class Article(Base):
     content_html: Mapped[str | None] = mapped_column(Text)
     content_text: Mapped[str | None] = mapped_column(Text)
     content_source: Mapped[str] = mapped_column(default="none")
+    cover_image_url: Mapped[str | None] = mapped_column(Text)
+    media_kind: Mapped[str | None] = mapped_column(String(16))
+    platform: Mapped[str | None] = mapped_column(String(64))
+    content_type: Mapped[str | None] = mapped_column(String(64))
+    content_extent: Mapped[str | None] = mapped_column(String(16))
 
 
 class ArticleState(Base):

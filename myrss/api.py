@@ -116,3 +116,7 @@ app.include_router(router)
 from myrss.articles import router as article_router  # noqa: E402
 
 app.include_router(article_router)
+
+from myrss.images import router as image_router  # noqa: E402
+
+app.include_router(image_router)

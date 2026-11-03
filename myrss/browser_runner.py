@@ -43,11 +43,16 @@ Chinese site full local dates use Asia/Shanghai (+08:00). Unknown dates stay nul
 watermark, a new URL without a verified date cannot be admitted; report extraction_incomplete rather
 than claiming it is newer. First collection and assigned metadata backfills may retain null. Never use observation
 or first-seen time as publication time. Include original listing URL as final_url and page evidence.
-Use content_extent=summary for bounded supporting excerpts. Do not copy entire long bodies into output.
+For text sources, return the FULL original body in ordered text blocks and inline public image media
+blocks, with content_extent=full only when every body chunk has been read and copied. Preserve all
+paragraphs, not just supporting excerpts. If the budget prevents complete extraction use summary,
+report partial/extraction_incomplete and never call excerpts full. For video sources retain the exact
+video description and use cover_image_url copied from an observed cover image. Set content_type for
+Zhihu to activity/pin/answer/article/video/column according to the actual item, never its source feed.
 read_page automatically returns the NEXT fixed body chunk while body_truncated=true; call it until
 body_truncated=false, do not re-read the completed final chunk or wait unnecessarily; cite ALL chunks, and only then synthesize the introduction. If the budget cannot
 cover the complete body, report partial with introduction=null, do not call a prefix the full article.
-blocks contain EXACT observed detail body excerpts (80-500 characters for generated Zhihu introductions),
+blocks contain EXACT observed detail body text in its original order (one block per observed chunk),
 or the ENTIRE completely read body if it is only 20-79 characters. Never use a short prefix of a longer
 body as this exception. Bodies shorter than 20 characters cannot support the requested introduction;
 leave it null and explain the real short-body limitation without padding invented details.

@@ -79,8 +79,10 @@ READ_PAGE_JS = """(() => {
   authors: detailAuthors,
   source_authors: biliProfile ? names('.upinfo-detail__top .nickname') : (zhihuProfile ? names('.ProfileHeader-name') : []),
   dates: Array.from(document.querySelectorAll('time[datetime],meta[itemprop="datePublished"],meta[property="article:published_time"]')).slice(0,20).map(e => e.getAttribute('datetime') || e.content || ''),
-  images: Array.from(document.images).slice(0,80).map(e =>
+  images: Array.from(document.images).slice(0,75).map(e =>
     ({url: e.currentSrc || e.src, alt: e.alt, width: e.naturalWidth, height: e.naturalHeight}))
+    .concat(Array.from(document.querySelectorAll('video[poster]')).slice(0,5).map(e =>
+      ({url: e.poster, alt: '视频封面', width: e.videoWidth || null, height: e.videoHeight || null})))
 });})()"""
 DOCUMENT_STATE_JS = "(() => ({document_href: document.URL, document_time_origin: performance.timeOrigin, document_ready_state: document.readyState}))()"
 NETWORK_JS = """(() => ({available: true, requests:

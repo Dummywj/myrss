@@ -1,5 +1,4 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "FeedLimits": {
       "additionalProperties": false,
@@ -116,7 +115,11 @@
           "video",
           "post",
           "audio",
-          "other"
+          "other",
+          "activity",
+          "pin",
+          "answer",
+          "column"
         ],
         "type": "string"
       },
@@ -137,5 +140,6 @@
     "limits"
   ],
   "title": "FeedTask",
-  "type": "object"
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
 }

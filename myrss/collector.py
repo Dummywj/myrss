@@ -16,11 +16,11 @@ from html import unescape
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
-import bleach
 import feedparser
 from defusedxml.ElementTree import fromstring
 
 from myrss.config import settings
+from myrss.display import display_metadata, first_image, image_referer, sanitize_html
 from myrss.errors import Problem
 from myrss.service import normalize_url
 
@@ -140,9 +140,9 @@ def retry_delay(value):
             return 0
 
 
-def fetch(url, etag=None, last_modified=None):
+def fetch(url, etag=None, last_modified=None, *, image=False):
     deadline = time.monotonic() + 30
-    instance = trusted_rsshub()
+    instance = None if image else trusted_rsshub()
     redirected_from_trusted = False
     trusted_addresses = None
     for _ in range(6):
@@ -152,6 +152,7 @@ def fetch(url, etag=None, last_modified=None):
         try:
             url = normalize_url(url)
             target = urlsplit(url)
+            referer = image_referer(url) if image else None
             trusted = trusted_alias(target, instance)
             if (
                 redirected_from_trusted
@@ -205,6 +206,9 @@ def fetch(url, etag=None, last_modified=None):
                 "Accept-Encoding": "gzip",
                 "Accept": "application/atom+xml, application/rss+xml, application/xml, text/xml",
             }
+            if image:
+                headers["Accept"] = "image/avif,image/webp,image/png,image/jpeg,image/gif"
+                headers["Referer"] = referer
             if trusted:
                 headers["Host"] = target.netloc
             if etag:
@@ -250,6 +254,11 @@ def fetch(url, etag=None, last_modified=None):
                     response.status == 429 or response.status in {500, 502, 503, 504},
                     retry_delay(response.getheader("Retry-After")),
                 )
+            content_type = response.getheader("Content-Type", "").split(";")[0].lower()
+            if image and content_type not in {
+                "image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"
+            }:
+                raise FetchError("invalid_image", "图片响应类型不受支持")
             encoding = response.getheader("Content-Encoding", "identity").lower()
             if encoding not in {"identity", "gzip"}:
                 raise FetchError("unsupported_encoding", "订阅源返回不支持的压缩编码")
@@ -276,6 +285,7 @@ def fetch(url, etag=None, last_modified=None):
             return {
                 "unchanged": False,
                 "content": bytes(content),
+                "content_type": content_type,
                 "url": url,
                 "etag": response.getheader("ETag"),
                 "last_modified": response.getheader("Last-Modified"),
@@ -324,7 +334,7 @@ def parse_feed(content, base):
             raise ValueError()
     except Exception:
         raise FetchError("invalid_feed", "响应不是有效的 RSS / Atom XML") from None
-    parsed = feedparser.parse(content)
+    parsed = feedparser.parse(content, sanitize_html=False, resolve_relative_uris=False)
     if not parsed.version:
         raise FetchError("invalid_feed", "无法识别订阅格式")
     entries = []
@@ -333,44 +343,24 @@ def parse_feed(content, base):
             (x.get("value") for x in entry.get("content", []) if x.get("value")), None
         )
         content_value = content_value or entry.get("summary")
-        html = (
-            bleach.clean(
-                content_value,
-                tags={
-                    "p",
-                    "br",
-                    "div",
-                    "span",
-                    "a",
-                    "strong",
-                    "em",
-                    "b",
-                    "i",
-                    "ul",
-                    "ol",
-                    "li",
-                    "blockquote",
-                    "pre",
-                    "code",
-                    "h1",
-                    "h2",
-                    "h3",
-                    "h4",
-                    "table",
-                    "thead",
-                    "tbody",
-                    "tr",
-                    "th",
-                    "td",
-                },
-                attributes={"a": ["href", "title"]},
-                protocols={"http", "https", "mailto"},
-                strip=True,
-            )
-            if content_value
-            else None
-        )
         url = safe_url(entry.get("link"), base)
+        html = sanitize_html(content_value, url or base)
+        thumbnails = entry.get("media_thumbnail", []) + entry.get("media_content", [])
+        enclosures = [x for x in entry.get("links", []) if x.get("rel") == "enclosure"]
+        candidates = [x.get("url") for x in entry.get("media_thumbnail", [])] + [
+            x.get("url") for x in entry.get("media_content", [])
+            if x.get("medium") == "image" or x.get("type", "").startswith("image/")
+        ] + [
+            x.get("href") for x in enclosures if x.get("type", "").startswith("image/")
+        ]
+        video = any(
+            x.get("type", "").startswith("video/") or x.get("medium") == "video"
+            for x in enclosures + thumbnails
+        )
+        metadata = display_metadata(url or base, base, video=video)
+        cover = first_image(html)
+        if metadata["media_kind"] == "video":
+            cover = next((safe_url(x, url or base) for x in candidates if x), None) or cover
         identity = (
             entry.get("id")
             or url
@@ -394,6 +384,9 @@ def parse_feed(content, base):
                 "content_html": html,
                 "content_text": plain(html) if html else None,
                 "content_source": "feed" if html else "none",
+                "cover_image_url": cover,
+                "content_extent": ("full" if entry.get("content") else "summary") if html else "none",
+                **metadata,
             }
         )
     return {"title": plain(parsed.feed.get("title", "")), "entries": entries}

@@ -1,5 +1,4 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "FeedItem": {
       "additionalProperties": false,
@@ -43,10 +42,58 @@
             "video",
             "post",
             "audio",
-            "other"
+            "other",
+            "activity",
+            "pin",
+            "answer",
+            "column"
           ],
           "title": "Content Type",
           "type": "string"
+        },
+        "cover_image_url": {
+          "anyOf": [
+            {
+              "maxLength": 8192,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cover Image Url"
+        },
+        "content_html": {
+          "anyOf": [
+            {
+              "maxLength": 100000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content Html"
+        },
+        "content_extent": {
+          "anyOf": [
+            {
+              "enum": [
+                "full",
+                "summary",
+                "none",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content Extent"
         }
       },
       "required": [
@@ -125,5 +172,6 @@
     "items"
   ],
   "title": "FeedResult",
-  "type": "object"
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
 }

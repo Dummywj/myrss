@@ -1,0 +1,181 @@
+"""Display metadata and image-preserving HTML sanitization."""
+
+from html import escape
+from html.parser import HTMLParser
+from urllib.parse import urljoin, urlsplit
+
+import bleach
+
+CONTENT_LABELS = {
+    "activity": "动态",
+    "pin": "想法",
+    "answer": "回答",
+    "article": "文章",
+    "video": "视频",
+    "column": "专栏",
+    "post": "动态",
+    "audio": "音频",
+    "other": "其他",
+}
+
+
+def image_url(value, base=""):
+    if not value:
+        return None
+    value = urljoin(base, value)
+    try:
+        parts = urlsplit(value)
+        if (
+            parts.scheme in {"http", "https"}
+            and parts.hostname
+            and not (parts.username or parts.password or any(ord(c) < 33 for c in value))
+        ):
+            return value
+    except ValueError:
+        pass
+    return None
+
+
+class HTMLImages(HTMLParser):
+    def __init__(self, base=""):
+        super().__init__(convert_charrefs=True)
+        self.base, self.parts, self.images = base, [], []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "img":
+            src = next(
+                (
+                    image_url(attrs.get(k), self.base)
+                    for k in ("data-original", "data-actualsrc", "data-src", "src")
+                    if image_url(attrs.get(k), self.base)
+                ),
+                None,
+            )
+            if not src:
+                return
+            attrs = {"src": src, "alt": attrs.get("alt", "")}
+            self.images.append(src)
+        elif tag == "a" and attrs.get("href"):
+            attrs["href"] = urljoin(self.base, attrs["href"])
+        self.parts.append(
+            "<"
+            + tag
+            + "".join(" " + k + '="' + escape(v or "", quote=True) + '"' for k, v in attrs.items())
+            + ">"
+        )
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        self.parts.append("</" + tag + ">")
+
+    def handle_data(self, data):
+        self.parts.append(escape(data))
+
+
+def sanitize_html(value, base):
+    if not value:
+        return None
+    parser = HTMLImages(base)
+    parser.feed(value)
+    return bleach.clean(
+        "".join(parser.parts),
+        tags={
+            "p",
+            "br",
+            "div",
+            "span",
+            "a",
+            "strong",
+            "em",
+            "b",
+            "i",
+            "ul",
+            "ol",
+            "li",
+            "blockquote",
+            "pre",
+            "code",
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+            "table",
+            "thead",
+            "tbody",
+            "tr",
+            "th",
+            "td",
+            "img",
+            "figure",
+            "figcaption",
+        },
+        attributes={"a": ["href", "title"], "img": ["src", "alt", "title"]},
+        protocols={"http", "https", "mailto"},
+        strip=True,
+    )
+
+
+def first_image(html):
+    parser = HTMLImages()
+    parser.feed(html or "")
+    return next(iter(parser.images), None)
+
+
+def display_metadata(url, source="", *, video=False, content_type=None):
+    parts = urlsplit(url)
+    hosts = {parts.hostname or "", urlsplit(source).hostname or ""}
+    platform = "rss"
+    if any(h == "bilibili.com" or h.endswith(".bilibili.com") for h in hosts) or (
+        "/bilibili/" in urlsplit(source).path
+    ):
+        platform, video = "bilibili", True
+    elif any(h == "zhihu.com" or h.endswith(".zhihu.com") for h in hosts) or (
+        "/zhihu/" in urlsplit(source).path
+    ):
+        platform = "zhihu"
+    if content_type is None and platform == "zhihu":
+        path = parts.path
+        if "/answer/" in path:
+            content_type = "answer"
+        elif "/pin/" in path:
+            content_type = "pin"
+        elif parts.hostname == "zhuanlan.zhihu.com":
+            content_type = "article" if path.startswith("/p/") else "column"
+        elif "/zvideo/" in path:
+            content_type = "video"
+        else:
+            content_type = "activity"
+    video = video or content_type == "video"
+    return {
+        "platform": platform,
+        "media_kind": "video" if video else "text",
+        "content_type": content_type or ("video" if video else "article"),
+    }
+
+
+def image_referer(url):
+    # Exact suffix matching, HTTPS and standard port only; rechecked on every redirect.
+    from myrss.errors import Problem
+
+    try:
+        parts = urlsplit(url)
+        if (
+            parts.scheme == "https"
+            and parts.port in {None, 443}
+            and not (parts.username or parts.password)
+        ):
+            host = parts.hostname or ""
+            for domain, referer in (
+                ("hdslb.com", "https://www.bilibili.com/"),
+                ("zhimg.com", "https://www.zhihu.com/"),
+            ):
+                if host == domain or host.endswith("." + domain):
+                    return referer
+    except ValueError:
+        pass
+    raise Problem(400, "image_host_not_allowed", "图片代理仅支持 B 站和知乎的 HTTPS 图片域名")
