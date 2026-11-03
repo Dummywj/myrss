@@ -816,3 +816,9 @@ MyRSS 的 Computer Use 访问仍受前述应用授权拒绝限制，本轮没有
 验证：133 tests / 16 suites 全部通过；macOS Release（arm64 + x86_64）和 iOS Simulator Debug 均构建成功。日志：`/tmp/myrss-polish-tests.log`、`/tmp/myrss-polish-release.log`、`/tmp/myrss-polish-ios.log`。Release 安装至 `/Applications/MyRSS.app`，未读取旧 Keychain、未改现有凭据、未进行生产部署或数据写入。
 
 真实 UI 验收尚未通过：已使用 `open /Applications/MyRSS.app`、osascript activate 与 Cmd-N，Orca CLI 可列出可见窗口（如 33127），但 CUA 连续返回 `cgWindowNotFound`，CLI AX 连续返回 `permission_denied`；Orca 的 accessibility / screenshots 权限均显示 granted。只读 ioreg 进一步确认 `CGSSessionScreenIsLocked=Yes`，已向协调端升级请求解锁桌面。没有生成或伪造 light/dark 截图，故目前没有截图路径；解锁后仍需验证真实内容 / 图片、长标题、小窗口、暗色、列宽拖动与重启恢复，截图应保存至 `clients/apple/screenshots/`。当前生产是否已部署该服务端展示提交亦未由本轮验证，旧数据缺失字段仍按兼容逻辑显示。
+
+## 2026-11-04：Mac 视觉整理（代码完成，视觉验收待做）
+
+`8f40468` 完成列表行（未读圆点、已读弱化、封面圆角 8、底部作者/类型标签/日期）、侧栏（零未读不显示）、阅读器（暖色纸面 / 深色调色板、约 42em 行宽即中英混排约 70 字、标题层级、引用、代码、表格、图片圆角）的代码整理；右栏最小宽度 360。133 项测试、macOS Release 和 iOS Simulator 构建通过，已重装 `/Applications/MyRSS.app`。
+
+桌面会话仍为 `CGSSessionScreenIsLocked=true`（`screencapture` 得到全黑图，Orca 辅助功能与截图权限均 granted、`list-windows` 可见窗口），已等待约 2 小时未解锁。因此没有任何 light/dark 截图，也未验证列宽拖动及重启恢复；这些仍待解锁后用 Computer Use 完成。
