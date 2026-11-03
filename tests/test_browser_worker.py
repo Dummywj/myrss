@@ -16,7 +16,7 @@ from myrss.browser_worker import execute_browser_task
 from myrss.cli import set_feed_mode
 from myrss.collector import public_addresses
 from myrss.config import settings
-from myrss.models import Article, Feed, FeedTask, Subscription, now
+from myrss.models import Article, ArticleState, Feed, FeedTask, Subscription, now
 from myrss.worker import claim_task, execute_task, schedule, summarize
 
 
@@ -219,6 +219,63 @@ def test_browser_url_matches_existing_rss_guid_preserving_identity_and_state(
     detail = client.get("/api/v1/articles/" + ident, headers=auth).json()
     assert detail["title"] == "离线测试条目" and detail["is_read"] and detail["is_starred"]
     assert client.get("/api/v1/jobs/" + job, headers=auth).json()["result"]["new_articles"] == 0
+
+
+def test_diagnostics_failure_cannot_skip_partial_completion_or_downgrade_data(
+    client, auth, db, enabled, browser_run, monkeypatch, caplog
+):
+    from myrss.worker import browser_watermark
+
+    sub = browser_sub(client, auth, db)
+    stamp = now() - timedelta(days=1)
+    article = Article(
+        feed_id=sub["feed_id"],
+        dedupe_key="original-guid",
+        title="Old title",
+        url=ITEM_URL,
+        author="离线作者",
+        published_at=stamp,
+        summary="Verified introduction",
+        content_text="文章简介\n\nVerified introduction",
+        content_source="web",
+        browser_metadata={
+            "author_verified": True,
+            "publication_verified": True,
+            "introduction_verified": True,
+            "introduction_kind": "generated",
+            "watermark_eligible": True,
+        },
+    )
+    db.add(article)
+    db.commit()
+    client.patch(
+        "/api/v1/articles/" + article.id + "/state",
+        headers=auth,
+        json={"is_read": True, "is_starred": True},
+    )
+    state = db.scalar(select(ArticleState).where(ArticleState.article_id == article.id))
+    previous_state = state.is_read, state.is_starred, state.updated_at
+
+    def broken_diagnostics(*args):
+        raise RuntimeError("DO_NOT_LOG_DIAGNOSTIC_SECRET")
+
+    monkeypatch.setattr("myrss.browser_worker.failure_details", broken_diagnostics)
+    monkeypatch.setenv("FAKE_CODEX_MODE", "snapshot_partial")
+    refresh(client, auth)
+    claimed = claim_task("browser")
+    execute_browser_task(claimed, browser_run)
+    db.expire_all()
+    task = db.get(FeedTask, claimed[0])
+    assert task.status == "failed" and task.lease_until is None and task.attempts == 1
+    assert task.error == {"code": "extraction_incomplete", "message": "已保存部分内容，采集尚不完整"}
+    assert claim_task("browser") is None
+    # Usable partial metadata was processed, while already verified fields/state survived.
+    assert article.title == "离线测试条目" and article.dedupe_key == "original-guid"
+    assert article.published_at == stamp and article.summary == "Verified introduction"
+    assert browser_watermark(db, sub["feed_id"]) == stamp
+    assert (state.is_read, state.is_starred, state.updated_at) == previous_state
+    assert "browser_diagnostics_unavailable" in caplog.text
+    assert "DO_NOT_LOG_DIAGNOSTIC_SECRET" not in caplog.text
 
 
 def test_partial_browser_and_rss_job_reports_saved_counts_and_error(

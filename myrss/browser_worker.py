@@ -76,7 +76,11 @@ def execute_browser_task(claimed, runner=None):
     except Exception:
         error = FetchError("browser_execution_error", "浏览器采集执行异常")
     if error and report is not None:
-        error = BrowserFetchError(error, failure_details(report, generation))
+        try:
+            error = BrowserFetchError(error, failure_details(report, generation))
+        except Exception:
+            # Diagnostics must not prevent the original fenced completion transaction.
+            log.warning("browser_diagnostics_unavailable")
     # Browser errors never automatically retry or silently reset the validation budget.
     complete_task(claimed, error, {"etag": None, "last_modified": None}, parsed, mode="browser")
 
