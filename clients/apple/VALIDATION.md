@@ -1,4 +1,4 @@
-> 当前状态以文末「2026-11-03：macOS 私有文件凭据与布局复验」为准。历史章节保留当时结果，不能把旧测试或构建通过理解为最新真实 UI 验收完成；macOS 当前默认不再使用钥匙串，iOS 保留 Keychain。
+> 当前状态以文末「2026-11-04：Mac 平台展示与视觉整理（窗口验收受锁屏阻塞）」为准。历史章节保留当时结果，不能把旧测试或构建通过理解为最新真实 UI 验收完成；macOS 当前默认不再使用钥匙串，iOS 保留 Keychain。
 
 # 阶段 1 验收记录
 
@@ -766,3 +766,53 @@ macOS 和 iOS Simulator `xcodebuild` 均 **BUILD SUCCEEDED**，日志 `/tmp/myrs
 协调端另将临时 Swift 程序链接实际新建 MyRSSKit，使用现有私有凭据只读访问生产 API：7个订阅，4页读取173篇，无重复ID且已加载内容符合新排序；选取一篇未读文章，首次加载详情和缓存重开后再次查询服务端，均仍为未读、收藏值保持，状态写入0次。脱敏结果 `/tmp/myrss-evidence/editorial-client-readonly.json`。本次全量读取后的客户端排序不证明尚未升级的服务端游标已支持新顺序。
 
 本轮 Computer Use 请求 `cua.getApp("app.myrss.client")` 返回 **Computer Use was not approved to use myrss**，未使用其他工具绕过，也未操作真实窗口。因此尚未核对新增右下角日期、简介区域和长标题在实际窗口中的位置；没有将构建和模型测试记为 UI 验收。服务端作者 / 日期 / 简介回填及 gpt-6.1-sol 真实采集、增量去重仍由后续独立证据补齐。
+
+## 2026-11-03：Codex 生产回填与公网刷新验收
+
+Apple 实现版本为 `fa7ae702abd7867322c1e14d462a61d480724eae`。服务端已从旧 Pi 版本切换到固定 `0526ced0a23ebdd8b7355f0ea6e34edfb6063799`，真实采集使用 Codex `gpt-6.1-sol` 与 Chrome/OpenCLI。以下结果来自生产库、真实公网 HTTPS 和链接实际 MyRSSKit 的临时 Swift 程序，未用测试库结果代替生产验收，也不代表真实 App 窗口验收。
+
+### 历史数据修正及客户端读取
+
+五个浏览器源共49篇既有文章已完成定向回填。主计划14批中一批4篇被导航规则拦截、没有写入；随后两批各2篇有界补读均成功，原失败记录保留。五个订阅显示 Git源宝、玄离199、DeepSeek、奇迹的闪光迪迦和 yahah；文章作者按详情证据提取，不把转载作者一律改成订阅博主。
+
+| 信息源 | 文章数 | 非空简介 | 可靠原发表时间 |
+| --- | ---: | ---: | ---: |
+| Git源宝 | 10 | 10 | 10 |
+| 玄离199 | 10 | 10 | 10 |
+| DeepSeek | 4 | 4 | 4 |
+| 奇迹的闪光迪迦 | 12 | 12 | 12 |
+| yahah | 13 | 12 | 9 |
+
+合计49个作者、48篇非空简介、45个可靠发表时间。一篇知乎想法完整正文仅7字，不编造简介；4篇缺少可信原发表时间，不能用编辑时间或首次收录时间填充。B站保留真实视频简介，知乎简介基于完整正文生成。
+
+协调端逐一读取49个生产详情，检查作者非空、正文简介与列表摘要一致、站点标题为“视频简介”或“文章简介”、空简介不回退成其他内容。原始公网分页以每页7条检查未读优先、发表倒序、未知时间在后及同时间ID升序，并核对无重复ID；MyRSSKit 的 ArticlesModel 分4页读全库，与公网返回集合一致。选取未读条目首次打开与缓存重开，再读服务端确认仍未读且收藏值不变，未发送状态写入。
+
+### 公网刷新结果与数据保护
+
+- 首轮五源任务 `9695853ab777411aa408ddd49095c36c`：公网确认5/5成功，各源新增0篇。
+- 第二轮全7订阅任务 `f4e0fb53625b475a814caf9bfbdbef59`：最终 `partial_failed`，5成功、2失败。Hacker News 正常新增9篇，Python新增0篇；yahah、奇迹的闪光迪迦、玄离199均成功且新增0篇。DeepSeek和Git源宝返回 `extraction_incomplete`，各新增0篇，不推进部分结果的水位。
+- 两个失败源随后各进行一次同版本真实只读诊断，均成功且0条候选，未写生产库。原任务只保存通用错误，因此两次原失败的详细原因仍为unknown；不能从复测成功推断当时的原因或把第二轮记为全通过。
+- 第二轮后再次逐一核对49个详情，作者/简介/日期覆盖不减少，排序及首次/缓存打开不自动已读继续通过。全库182篇，原173个ID全部保留，原阅读/收藏状态变化0；服务端独立核对37条原状态记录保持。9篇合法RSS新增未删除。
+- 手动回填后原URL逐字保持；首轮正常刷新仅一篇B站链接移除跟踪参数与末尾斜线，仍是同一BV，原ID、去重标识、首次收录与阅读/收藏状态保持。该等价规范化已审查保留。
+
+私有证据位于 `/tmp/myrss-evidence/editorial-production/`：`baseline.json` 保留初始快照，`after-backfill-verification.json` 保留回填后的验收，`verification.json` 是第二轮后的公开接口核对，任务结果按job ID分别保存。凭据只在进程内读取，没有写入报告或Git。
+
+### Chrome 分组与剩余验收
+
+协调端通过 Chrome 正式 Appearance 界面关闭“Automatically pin new tab groups created on any device to the bookmarks bar”，刷新设置页仍为off；服务器只读核对 `account_values.auto_pin_new_tab_groups=false`。这是可同步偏好，也影响Mac后续新分组的自动固定行为。既有OpenCLI Browser分组通过正式Unpin菜单取消固定；随后服务器自然创建生产分组，Mac真实AX和截图确认未出现新的固定入口。原用户标签、书签和“显示标签组”设置保留。没有删除分组、直接改Chrome配置数据库或关闭同步。证据 `/tmp/myrss-evidence/chrome-unpin/verification.json`。
+
+诊断留存修正 `645873f024706ec7743160d229a66a7f42bf0b44` 已通过270项服务端测试与代码审查，正在按固定版本部署。它只保存有界枚举/计数等内部失败事实，诊断自身失败不会阻断原任务完成；不改变模型、采集验证、水位、重试或公开API契约。尚待该版本部署完成及两个失败源的显式公网单源重试，不能提前记为通过。
+
+MyRSS 的 Computer Use 访问仍受前述应用授权拒绝限制，本轮没有新的MyRSS GUI验证。右下角日期、简介区域、长标题和小窗口布局、设置窗口及sheet拖动滚动仍待实际窗口验收；Chrome获准访问不代表MyRSS也获准。macOS/iOS构建和130项客户端测试结果仍有效，但不能替代这些界面证据。
+
+## 2026-11-04：Mac 平台展示与视觉整理（窗口验收受锁屏阻塞）
+
+本轮保留前一轮未提交实现与上述生产验收记录，在 `feat/apple-client` 完成可选展示字段解码、知乎类型标签（含未知类型和旧 URL 回退）、文字首图与视频封面规则、详情 HTML 优先显示。视频封面占列表内容左半，文字无图不占位；右栏使用来源 / 作者 / 发表时间 / 原文链接与中文友好排版。服务端显式 `content_extent=full/summary` 优先于旧摘要启发规则。
+
+已 fetch 并逐项核对服务端 `c8f9ee7` 的 `docs/platforms/README.md`、各平台文档、`docs/platforms/server-display-report.md` 与 OpenAPI 快照。服务端报告实际位于 `docs/platforms/`，不在 `docs/` 根目录。仅 hdslb.com / zhimg.com 及其子域 HTTPS 图片经认证 `/api/v1/images/proxy?url=...` 加载；普通图片不携带 API 凭据。列表出现时才请求封面，WebKit 图片经自定义资源方案按需加载，二者共用每连接 48 MiB 有界内存缓存；令牌不进入 HTML 或 URL。禁用脚本、桥接和页面直接网络图片请求，失败不隐藏正文。缓存仅在本次连接生命周期有效，不持久保存图片。
+
+订阅侧栏移除刷新状态及采集失败文字 / 警告图标；保留暂停状态与低调的请求、网络、认证和用户操作错误提示。Mac 三栏采用 200/320 的侧栏 / 列表最小宽度，默认 240/400，其余分配给阅读器；通过原生 NSSplitView 的 `MyRSS.MainColumns.v1` autosave 保存分隔位置，尚待解锁后实测拖动及重启恢复。`git diff --check` 已修复并通过。
+
+验证：133 tests / 16 suites 全部通过；macOS Release（arm64 + x86_64）和 iOS Simulator Debug 均构建成功。日志：`/tmp/myrss-polish-tests.log`、`/tmp/myrss-polish-release.log`、`/tmp/myrss-polish-ios.log`。Release 安装至 `/Applications/MyRSS.app`，未读取旧 Keychain、未改现有凭据、未进行生产部署或数据写入。
+
+真实 UI 验收尚未通过：已使用 `open /Applications/MyRSS.app`、osascript activate 与 Cmd-N，Orca CLI 可列出可见窗口（如 33127），但 CUA 连续返回 `cgWindowNotFound`，CLI AX 连续返回 `permission_denied`；Orca 的 accessibility / screenshots 权限均显示 granted。只读 ioreg 进一步确认 `CGSSessionScreenIsLocked=Yes`，已向协调端升级请求解锁桌面。没有生成或伪造 light/dark 截图，故目前没有截图路径；解锁后仍需验证真实内容 / 图片、长标题、小窗口、暗色、列宽拖动与重启恢复，截图应保存至 `clients/apple/screenshots/`。当前生产是否已部署该服务端展示提交亦未由本轮验证，旧数据缺失字段仍按兼容逻辑显示。
