@@ -167,7 +167,9 @@ def test_partial_unreadable_metadata_preserves_verified_content(client, auth, db
     stamp = now() - timedelta(days=1)
     initial = entry("https://x.test/preserve", stamp)
     initial.update(summary="真实简介", content_text="真实简介")
-    initial["browser_metadata"].update(introduction_verified=True, introduction_kind="generated")
+    initial["browser_metadata"].update(
+        author_verified=True, introduction_verified=True, introduction_kind="generated"
+    )
     store_entries(db, feed, [initial], match_url=True)
     db.flush()
     partial = entry(initial["url"], None, verified=False)
@@ -178,6 +180,7 @@ def test_partial_unreadable_metadata_preserves_verified_content(client, auth, db
     assert (
         a.browser_metadata["publication_verified"] and a.browser_metadata["introduction_verified"]
     )
+    assert a.browser_metadata["author_verified"]
 
 
 def test_partial_repair_clears_unverified_legacy_blurb_and_date(client, auth, db):
@@ -188,14 +191,18 @@ def test_partial_repair_clears_unverified_legacy_blurb_and_date(client, auth, db
         title="Old",
         url="https://x.test/legacy",
         summary="列表截断文字",
+        author="正文中提及的错误作者",
         published_at=now() + timedelta(days=30),
         content_source="web",
     )
     db.add(article)
     db.flush()
     ident = article.id
-    assert store_entries(db, feed, [entry(article.url, None, verified=False)], match_url=True) == 0
+    partial = entry(article.url, None, verified=False)
+    partial["author"] = None
+    assert store_entries(db, feed, [partial], match_url=True) == 0
     assert article.id == ident and article.published_at is None and article.summary == ""
+    assert article.author is None
 
 
 def test_partial_same_trusted_date_keeps_established_watermark(client, auth, db):

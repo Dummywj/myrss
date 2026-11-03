@@ -667,6 +667,7 @@ def test_utf8_frame_bounds_long_chinese_and_link_image_overhead(runtime, monkeyp
             "text": "中文" * 1000,
             "body": "正文" * 3000,
             "authors": ["作者" * 100] * 20,
+            "source_authors": ["离线博主"],
             "dates": ["2026-10-22T00:00:00Z"] * 20,
             "links": [
                 {

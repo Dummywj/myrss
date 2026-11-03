@@ -29,6 +29,25 @@ def content_identity(url):
     return (parts.hostname, path)
 
 
+def profile_identity(url):
+    parts = urlsplit(safe_url(url) or "")
+    if parts.hostname == "space.bilibili.com":
+        match = re.fullmatch(r"/(\d+)(?:/(?:upload/)?video)?/?", parts.path)
+        if match:
+            return (parts.hostname, match[1])
+    if parts.hostname in {"www.zhihu.com", "zhihu.com"}:
+        # Zhihu redirects institutional /people/SLUG targets to /org/SLUG.
+        match = re.fullmatch(r"/(?:people|org)/([^/]+)(?:/activities)?/?", parts.path)
+        if match:
+            return ("www.zhihu.com", match[1])
+    return None
+
+
+def author_name(value):
+    # The site's author spans append invisible formatting marks to display names.
+    return normalized(value).replace("\u200b", "").replace("\ufeff", "")
+
+
 def content_url(url, target):
     source, item = urlsplit(target), urlsplit(url)
     if source.hostname in {"www.zhihu.com", "zhihu.com"}:
@@ -84,12 +103,24 @@ def audit_content(result, observations, task=None):
             # An unresolved new URL may be newer than the boundary. A completed
             # scan must not promote other partial dates past this unresolved gap.
             mismatch("$.status")
-    if result.source_author and not any(
-        normalized(result.source_author)
-        in normalized(str(v.get("text", "")) + " " + " ".join(v.get("authors") or []))
-        for v in observations.values()
+    if (
+        result.status == "succeeded"
+        and profile_identity(result.target_url)
+        and not result.source_author
+    ) or (
+        result.source_author
+        and not any(
+            profile_identity(v.get("source_url")) == profile_identity(result.target_url)
+            and profile_identity(result.target_url) is not None
+            and author_name(result.source_author)
+            in {author_name(n) for n in v.get("source_authors") or []}
+            for v in observations.values()
+        )
     ):
-        mismatch("$.source_author")
+        mismatch(
+            "$.source_author",
+            "Use an exact source_authors name from the assigned profile document; titles, body text and detail authors do not prove the source blogger.",
+        )
     for index, item in enumerate(result.items):
         cited = [observations[ref] for ref in item.evidence_ids if ref in observations]
         visible = [
@@ -126,12 +157,29 @@ def audit_content(result, observations, task=None):
         }
         if len(documents) > 1:
             mismatch(f"$.items[{index}].evidence_ids")
-        if item.author and not any(
-            normalized(item.author)
-            in normalized(str(v.get("text", "")) + " " + " ".join(v.get("authors") or []))
-            for v in details
+        detail_authors = {
+            author_name(n) for v in details for n in v.get("authors") or [] if author_name(n)
+        }
+        if result.status == "succeeded" and not item.author:
+            mismatch(
+                f"$.items[{index}].author",
+                "A successful item requires its actual detail author; wait/read the structured authors node or return partial with author=null.",
+            )
+        if item.author and author_name(item.author) not in detail_authors:
+            mismatch(
+                f"$.items[{index}].author",
+                "Use an exact name from this detail document's structured authors nodes. Titles, body text, comments and generic author meta do not prove authorship; wait/read again or return partial with author=null.",
+            )
+        if (
+            urlsplit(item.url).hostname == "www.bilibili.com"
+            and result.source_author
+            and author_name(result.source_author) in detail_authors
+            and author_name(item.author) != author_name(result.source_author)
         ):
-            mismatch(f"$.items[{index}].author")
+            mismatch(
+                f"$.items[{index}].author",
+                "The source blogger is an explicitly observed coauthor of this video; use that source author name.",
+            )
         if item.published_at is not None:
             evidence = item.published_evidence
             date = publication_date(evidence)
@@ -324,6 +372,7 @@ def article_entries(result):
                 "author": item.author,
                 "published_at": item.published_at,
                 "browser_metadata": {
+                    "author_verified": item.author is not None,
                     "publication_verified": item.published_at is not None,
                     "watermark_eligible": result.status == "succeeded",
                     "published_evidence": item.published_evidence,

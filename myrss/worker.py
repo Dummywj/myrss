@@ -370,7 +370,7 @@ def store_entries(db, feed_id, entries, *, match_url=False):
                         and old_metadata.get("publication_verified")
                     ):
                         continue
-                    if name == "author" and value is None:
+                    if name == "author" and value is None and old_metadata.get("author_verified"):
                         continue
                     if (
                         name
@@ -386,6 +386,8 @@ def store_entries(db, feed_id, entries, *, match_url=False):
                         continue
                     setattr(existing, name, value)
                 metadata = entry.get("browser_metadata") or {}
+                if old_metadata.get("author_verified") and entry.get("author") is None:
+                    metadata = {**metadata, "author_verified": True}
                 if (
                     old_metadata.get("publication_verified")
                     and old_metadata.get("watermark_eligible", True)

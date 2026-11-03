@@ -57,6 +57,12 @@ READ_PAGE_JS = """(() => {
   const bodyText = (document.querySelector('.Post-RichTextContainer') || document.querySelector('.AnswerItem .RichText') || document.querySelector('.RichContent-inner .RichText') || document.querySelector('article'))?.innerText || '';
   const body = Array.from(bodyText);
   const offset = __BODY_OFFSET__;
+  const biliProfile = location.hostname === 'space.bilibili.com';
+  const biliDetail = location.hostname === 'www.bilibili.com' && location.pathname.startsWith('/video/');
+  const zhihuProfile = (location.hostname === 'zhihu.com' || location.hostname.endsWith('.zhihu.com')) && (location.pathname.startsWith('/people/') || location.pathname.startsWith('/org/'));
+  const names = selector => Array.from(document.querySelectorAll(selector)).slice(0,20).map(e => e.innerText || '');
+  const detailAuthors = biliDetail ? names('.up-name, .membersinfo-upcard .staff-name') :
+    (!biliProfile && !zhihuProfile ? names('.AuthorInfo-name').slice(0,1) : []);
   return ({
   document_href: document.URL, document_time_origin: performance.timeOrigin,
   document_ready_state: document.readyState,
@@ -70,7 +76,8 @@ READ_PAGE_JS = """(() => {
   body: body.slice(offset, offset+6000).join(''), body_offset: offset,
   body_end: Math.min(offset+6000, body.length),
   body_total: body.length, body_truncated: offset+6000 < body.length,
-  authors: Array.from(document.querySelectorAll('.AuthorInfo-name, .up-name, .Nickname, .ProfileHeader-name, .username, h1')).slice(0,20).map(e => e.innerText || ''),
+  authors: detailAuthors,
+  source_authors: biliProfile ? names('.upinfo-detail__top .nickname') : (zhihuProfile ? names('.ProfileHeader-name') : []),
   dates: Array.from(document.querySelectorAll('time[datetime],meta[itemprop="datePublished"],meta[property="article:published_time"]')).slice(0,20).map(e => e.getAttribute('datetime') || e.content || ''),
   images: Array.from(document.images).slice(0,80).map(e =>
     ({url: e.currentSrc || e.src, alt: e.alt, width: e.naturalWidth, height: e.naturalHeight}))
@@ -386,6 +393,8 @@ class BrowserGateway:
                     "body_end",
                     "body_total",
                     "body_truncated",
+                    "authors",
+                    "source_authors",
                 )
             }
             self.observations[-1]["document"]["body_sha256"] = hashlib.sha256(
@@ -557,6 +566,7 @@ class BrowserGateway:
                     "body",
                     "description",
                     "authors",
+                    "source_authors",
                     "dates",
                     "description_present",
                     "publication_text",
