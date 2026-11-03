@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from myrss.browser_content import article_entries
+from myrss.browser_diagnostics import BrowserFetchError, failure_details
 from myrss.browser_runner import make_task, run_browser
 from myrss.collector import FetchError
 from myrss.config import settings
@@ -43,7 +44,7 @@ def execute_browser_task(claimed, runner=None):
                 .limit(2000)
             )
         )
-    error = parsed = None
+    error = parsed = report = None
     try:
         task = make_task(
             target, task_id=f"browser_{task_id}_{generation}", watermark=watermark, known_urls=known
@@ -74,6 +75,8 @@ def execute_browser_task(claimed, runner=None):
             error = FetchError(code, "浏览器源需要人工处理或暂时不可用")
     except Exception:
         error = FetchError("browser_execution_error", "浏览器采集执行异常")
+    if error and report is not None:
+        error = BrowserFetchError(error, failure_details(report, generation))
     # Browser errors never automatically retry or silently reset the validation budget.
     complete_task(claimed, error, {"etag": None, "last_modified": None}, parsed, mode="browser")
 

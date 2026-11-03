@@ -148,11 +148,14 @@ def test_browser_failures_are_explicit_and_never_persist_or_retry(
     db.expire_all()
     task = db.get(FeedTask, claimed[0])
     assert task.status == "failed" and task.error["code"] == code
+    assert task.error["details"]["generation"] == claimed[1]
+    assert task.error["details"]["tab_closed"]
     assert db.scalar(select(func.count()).select_from(Article)) == 0
     assert claim_task("browser") is None
     detail = client.get("/api/v1/jobs/" + job, headers=auth).json()
     items = client.get("/api/v1/jobs/" + job + "/items", headers=auth).json()["items"]
     assert detail["status"] == "failed" and items[0]["error"]["code"] == code
+    assert "details" not in items[0]["error"]  # Existing public ErrorInfo is unchanged.
 
 
 def test_partial_preserves_usable_items_without_claiming_complete(
@@ -166,13 +169,22 @@ def test_partial_preserves_usable_items_without_claiming_complete(
     browser_sub(client, auth, db)
     job = refresh(client, auth)
     monkeypatch.setenv("FAKE_CODEX_MODE", "snapshot_partial")
-    execute_browser_task(claim_task("browser"), browser_run)
+    claimed = claim_task("browser")
+    execute_browser_task(claimed, browser_run)
     summarize()
     detail = client.get("/api/v1/jobs/" + job, headers=auth).json()
     assert detail["status"] == "failed" and detail["result"]["new_articles"] == 1
     items = client.get("/api/v1/jobs/" + job + "/items", headers=auth).json()["items"]
     assert items[0]["new_articles"] == 1 and items[0]["error"]["code"] == "extraction_incomplete"
     assert "部分" in items[0]["error"]["message"]
+    task = db.get(FeedTask, claimed[0])
+    assert task.error["details"]["status"] == "partial"
+    assert task.error["details"]["issues"] == [
+        {"code": "extraction_incomplete", "item_index": None}
+    ]
+    assert task.error["details"]["item_count"] == 1
+    assert task.error["details"]["candidate_validated"]
+    assert "details" not in items[0]["error"]
     assert len(client.get("/api/v1/articles", headers=auth).json()["items"]) == 1
 
 
