@@ -15,7 +15,6 @@ from myrss.browser_runner import (
     failure_result,
     global_browser_lock,
     make_task,
-    pi_argv,
     run_browser,
 )
 from myrss.browser_security import (
@@ -43,26 +42,46 @@ def runtime(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_CHILD_PID", str(tmp_path / "child.pid"))
     monkeypatch.setenv("FAKE_ABORT_MARKER", str(tmp_path / "abort"))
     # Preserve only fixture variables in the otherwise minimal OpenCLI environment.
+    from myrss import codex_runtime
+
+    original_env = codex_runtime.environment
+
+    def fixture_env(directory):
+        env = original_env(directory)
+        env.update({k: v for k, v in os.environ.items() if k.startswith("FAKE_")})
+        return env
+
+    monkeypatch.setattr(codex_runtime, "environment", fixture_env)
     original = OpenCLI.__init__
 
     def init(self, *args, **kwargs):
         original(self, *args, **kwargs)
-        self.env.update({key: value for key, value in os.environ.items() if key.startswith("FAKE_")})
+        self.env.update(
+            {key: value for key, value in os.environ.items() if key.startswith("FAKE_")}
+        )
 
     monkeypatch.setattr(FakeBackend, "__init__", init)
     # Use the real resolver implementation over a deterministic fake DNS answer.
-    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, **kwargs: [
-        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
-    ])
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
+        ],
+    )
 
-    def run(pi_mode="success", cli_mode="success", *, create_blank_group=False, **policy):
-        monkeypatch.setenv("FAKE_PI_MODE", pi_mode)
+    def run(codex_mode="success", cli_mode="success", *, create_blank_group=False, **policy):
+        monkeypatch.setenv("FAKE_CODEX_MODE", codex_mode)
         monkeypatch.setenv("FAKE_OPENCLI_MODE", cli_mode)
         task = make_task(URL, Policy(**policy))
-        return run_browser(task, pi_executable=FIXTURES / "fake_pi.py",
-                           opencli_executable=FIXTURES / "fake_opencli.py",
-                           resolver=public_addresses, backend_factory=FakeBackend,
-                           create_blank_group=create_blank_group)
+        return run_browser(
+            task,
+            codex_executable=FIXTURES / "fake_codex.py",
+            opencli_executable=FIXTURES / "fake_opencli.py",
+            resolver=public_addresses,
+            backend_factory=FakeBackend,
+            create_blank_group=create_blank_group,
+        )
 
     return run, tmp_path
 
@@ -80,9 +99,10 @@ def test_rpc_success_argv_prompt_injection_and_cleanup(runtime, caplog):
     assert report.validation["candidate_sha256"]
     assert len(report.observations) == 2
     assert commands(path)[-1] == ["close"]
-    assert all(command[0] not in {"bind", "cookies", "network"}
-               for command in commands(path))
-    assert [command for command in commands(path) if command[:2] == ["tab", "new"]] == [["tab", "new"]]
+    assert all(command[0] not in {"bind", "cookies", "network"} for command in commands(path))
+    assert [command for command in commands(path) if command[:2] == ["tab", "new"]] == [
+        ["tab", "new"]
+    ]
     for command in commands(path):
         if command[:3] == ["chrome", "call", "tabs.query"]:
             assert json.loads(command[3]) == [{"groupId": 7}]
@@ -92,8 +112,24 @@ def test_rpc_success_argv_prompt_injection_and_cleanup(runtime, caplog):
         assert secret not in text
 
 
-@pytest.mark.parametrize("mode", ["bash", "read", "write", "edit", "eval", "cookies", "cdp",
-                                  "shell", "js", "url", "path", "headers", "rpc_bash"])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "bash",
+        "read",
+        "write",
+        "edit",
+        "eval",
+        "cookies",
+        "cdp",
+        "shell",
+        "js",
+        "url",
+        "path",
+        "headers",
+        "rpc_bash",
+    ],
+)
 def test_forbidden_tools_and_parameters_abort(runtime, mode):
     run, path = runtime
     report = run(mode)
@@ -104,10 +140,21 @@ def test_forbidden_tools_and_parameters_abort(runtime, mode):
         assert commands(path)[-1] == ["close"]
 
 
-@pytest.mark.parametrize("mode", [
-    "skip_validation", "changed", "append", "candidate_secret", "forged_ref", "stale_ref",
-    "failed_recheck", "duplicate_submit", "tool_after_submit", "no_submit",
-])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "skip_validation",
+        "changed",
+        "append",
+        "candidate_secret",
+        "forged_ref",
+        "stale_ref",
+        "failed_recheck",
+        "duplicate_submit",
+        "tool_after_submit",
+        "no_submit",
+    ],
+)
 def test_submission_gate(runtime, mode):
     run, path = runtime
     report = run(mode)
@@ -156,41 +203,24 @@ def test_submit_arguments_cannot_supply_task_or_bytes(runtime):
     assert report.execution_error == "tool_denied" and report.tab_closed
 
 
-def test_validated_candidate_then_final_rewrite_is_rejected_offline(runtime, monkeypatch):
-    from myrss import browser_runner
-
-    checked, final = [], []
-    original_check = CandidateReview.check
-    original_consume = browser_runner._consume_pi
-
-    def check(self, raw):
-        checked.append(raw)
-        return original_check(self, raw)
-
-    def consume(*args):
-        raw = original_consume(*args)
-        final.append(raw)
-        return raw
-
-    monkeypatch.setattr(CandidateReview, "check", check)
-    monkeypatch.setattr(browser_runner, "_consume_pi", consume)
+def test_validated_candidate_without_submission_is_rejected(runtime):
     report = runtime[0]("legacy_rewrite")
-    assert report.validation["valid"] and report.validation["attempts_remaining"] == 2
-    assert len(checked) == len(final) == 1
-    assert json.loads(checked[0])["page_title"] == "A page"
-    assert json.loads(final[0])["page_title"] == "Rewritten after validation"
-    assert report.validation["candidate_sha256"] == hashlib.sha256(checked[0]).hexdigest()
-    assert hashlib.sha256(final[0]).hexdigest() != report.validation["candidate_sha256"]
+    assert report.validation["valid"]
     assert report.execution_error == "validation_failed"
     assert report.result.items == [] and report.tab_closed
 
 
-@pytest.mark.parametrize("mode,policy", [
-    ("action", {"max_actions": 2}), ("scroll", {"max_scrolls": 1}),
-    ("success", {"max_actions": 3}),  # Submission itself must consume an action.
-    ("validations", {}), ("oversize", {"max_output_bytes": 1024}),
-    ("stream_oversize", {"max_output_bytes": 1024}),
-])
+@pytest.mark.parametrize(
+    "mode,policy",
+    [
+        ("action", {"max_actions": 2}),
+        ("scroll", {"max_scrolls": 1}),
+        ("success", {"max_actions": 3}),  # Submission itself must consume an action.
+        ("validations", {}),
+        ("oversize", {"max_output_bytes": 1024}),
+        ("stream_oversize", {"max_output_bytes": 1024}),
+    ],
+)
 def test_pi_budgets_abort_and_close(runtime, mode, policy):
     run, path = runtime
     report = run(mode, **policy)
@@ -205,13 +235,23 @@ def test_navigation_denied_before_page_content(runtime, mode):
     report = run(cli_mode=mode)
     assert report.execution_error == "navigation_blocked"
     assert report.result.status == "requires_attention"
-    assert not any(command[0] == "eval" and not command[1].startswith("setTimeout(() => location.replace(")
-                   for command in commands(path))
+    assert not any(
+        command[0] == "eval" and not command[1].startswith("setTimeout(() => location.replace(")
+        for command in commands(path)
+    )
     assert report.tab_closed
 
 
-@pytest.mark.parametrize("url", ["https://evil.test/", "http://127.0.0.1/", "http://10.0.0.1/",
-                                 "http://169.254.169.254/", "https://www.zhihu.com/?token=secret"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.test/",
+        "http://127.0.0.1/",
+        "http://10.0.0.1/",
+        "http://169.254.169.254/",
+        "https://www.zhihu.com/?token=secret",
+    ],
+)
 def test_initial_host_denied_without_launch(url, tmp_path):
     with pytest.raises(BrowserExecutionError):
         NavigationPolicy(url)
@@ -220,9 +260,11 @@ def test_initial_host_denied_without_launch(url, tmp_path):
 
 @pytest.mark.parametrize("ip", ["127.0.0.1", "10.1.1.1", "169.254.169.254", "::1", "fc00::1"])
 def test_public_address_check_blocks_dns_private(monkeypatch, ip):
-    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, **kwargs: [
-        (socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))
-    ])
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))],
+    )
     with pytest.raises(BrowserExecutionError):
         NavigationPolicy(URL).check(URL)
 
@@ -234,8 +276,15 @@ def test_dns_rebinding_fails_pre_read(runtime, monkeypatch):
     def resolve(host, port, **kwargs):
         nonlocal calls
         calls += 1
-        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
-                 ("127.0.0.1" if calls >= 3 else "93.184.216.34", port))]
+        return [
+            (
+                socket.AF_INET,
+                socket.SOCK_STREAM,
+                6,
+                "",
+                ("127.0.0.1" if calls >= 3 else "93.184.216.34", port),
+            )
+        ]
 
     monkeypatch.setattr(socket, "getaddrinfo", resolve)
     assert run().execution_error == "navigation_blocked"
@@ -254,13 +303,21 @@ def test_process_failure_closes(runtime, mode):
 def test_opencli_errors_and_bounds(runtime, mode):
     run, path = runtime
     report = run(cli_mode=mode)
-    assert report.execution_error == {"tool_failed": "tool_error", "large_tool": "budget_exceeded",
-                                      "close_failed": "cleanup_failed"}[mode]
+    assert (
+        report.execution_error
+        == {
+            "tool_failed": "tool_error",
+            "large_tool": "observation_too_large",
+            "close_failed": "cleanup_failed",
+        }[mode]
+    )
     assert report.tab_closed is (mode != "close_failed")
     assert commands(path)[-1] == ["close"]
 
 
-@pytest.mark.parametrize("mode,status", [("login", "requires_login"), ("challenge", "requires_attention")])
+@pytest.mark.parametrize(
+    "mode,status", [("login", "requires_login"), ("challenge", "requires_attention")]
+)
 def test_user_login_and_captcha_only_reported(runtime, mode, status):
     report = runtime[0](mode)
     assert report.result.status == status and report.tab_closed
@@ -300,11 +357,13 @@ def test_open_timeout_also_closes_unknown_tab_outcome(runtime, monkeypatch):
 
 def test_atomic_action_scroll_validation_budget():
     budget = Budget(Policy(max_actions=5, max_scrolls=3))
+
     def charge(_):
         try:
             budget.charge("browser.scroll")
         except BrowserExecutionError:
             pass
+
     with ThreadPoolExecutor(max_workers=6) as pool:
         list(pool.map(charge, range(10)))
     assert budget.actions == budget.scrolls == 3
@@ -319,8 +378,15 @@ def test_global_concurrency_lock():
 
 
 def test_safe_sanitization():
-    value = sanitize({"Cookie": "secret", "Authorization": "secret", "data": [
-        "Cookie: secret\nAuthorization: secret\nhello https://cdn.test/a?token=secret&x=1"]})
+    value = sanitize(
+        {
+            "Cookie": "secret",
+            "Authorization": "secret",
+            "data": [
+                "Cookie: secret\nAuthorization: secret\nhello https://cdn.test/a?token=secret&x=1"
+            ],
+        }
+    )
     assert "secret" not in json.dumps(value)
     assert "Cookie" not in json.dumps(value) and "Authorization" not in json.dumps(value)
     assert "x=1" in json.dumps(value)
@@ -337,9 +403,11 @@ def test_cli_defaults_dry_without_database_or_process(monkeypatch, capsys):
     assert "browser.validate_result" in value["task"]["tool_instructions"]
 
 
-@pytest.mark.parametrize("mode", ["group_nonblank", "outside_group", "no_group", "duplicate_groups", "multiple_blanks"])
+@pytest.mark.parametrize(
+    "mode", ["group_nonblank", "outside_group", "no_group", "duplicate_groups", "multiple_blanks"]
+)
 def test_preflight_ownership_fails_before_pi_or_navigation(runtime, monkeypatch, mode):
-    monkeypatch.setattr("myrss.browser_runner.spawn", lambda *a, **k: pytest.fail("no Pi"))
+    monkeypatch.setattr("myrss.browser_runner.spawn", lambda *a, **k: pytest.fail("no Codex"))
     report = runtime[0](cli_mode=mode)
     assert report.execution_error == "browser_unavailable" and report.tab_closed
     log = commands(runtime[1])
@@ -365,8 +433,11 @@ def test_opt_in_blank_group_creation_claims_only_one_verified_blank(runtime):
     log = commands(runtime[1])
     assert sum(command == ["tab", "new"] for command in log) == 1
     assert log[-1] == ["close"]
-    assert all(json.loads(command[3]) == [{"groupId": 7}]
-               for command in log if command[:3] == ["chrome", "call", "tabs.query"])
+    assert all(
+        json.loads(command[3]) == [{"groupId": 7}]
+        for command in log
+        if command[:3] == ["chrome", "call", "tabs.query"]
+    )
 
 
 def test_repeated_runs_recreate_removed_owned_group_and_both_succeed(runtime):
@@ -382,15 +453,19 @@ def test_repeated_runs_recreate_removed_owned_group_and_both_succeed(runtime):
 def test_opt_in_group_creation_never_replaces_nonblank_pages(runtime):
     report = runtime[0](cli_mode="group_nonblank", create_blank_group=True)
     assert report.execution_error == "browser_unavailable" and report.tab_closed
-    assert not any(command[0] in {"tab", "get", "eval", "close"}
-                   for command in commands(runtime[1]))
+    assert not any(
+        command[0] in {"tab", "get", "eval", "close"} for command in commands(runtime[1])
+    )
 
 
-@pytest.mark.parametrize("mode,path", [
-    ("snapshot_fabricated", "$.items[0].title"),
-    ("snapshot_navigation", "$.items[0].url"),
-    ("snapshot_empty_title", "$.items[0].title"),
-])
+@pytest.mark.parametrize(
+    "mode,path",
+    [
+        ("snapshot_fabricated", "$.items[0].title"),
+        ("snapshot_navigation", "$.items[0].url"),
+        ("snapshot_empty_title", "$.items[0].title"),
+    ],
+)
 def test_structurally_valid_fabrication_fails_content_match(runtime, mode, path):
     report = runtime[0](mode)
     assert not report.validation["valid"]
@@ -408,25 +483,34 @@ def test_content_error_can_be_repaired_in_same_three_attempt_budget(runtime):
     assert report.result.items[0].plain_text() == "离线正文 <script>bad</script>"
 
 
-def test_pi_argv_fixed_extension_and_no_builtin_tools():
-    argv = pi_argv("/trusted/pi")
-    assert set(argv[argv.index("--tools") + 1].split(",")) == set(WIRE_TOOLS)
+def test_codex_fixed_model_and_browser_dynamic_tools():
+    from myrss.codex_runtime import MODEL, argv, dynamic_tools
+
+    assert MODEL == "gpt-6.1-sol"
+    assert argv("/trusted/codex") == ["/trusted/codex", "app-server", "--listen", "stdio://"]
+    assert dynamic_tools()[0]["name"] == "myrss_browser"
+    assert {"browser_" + tool["name"] for tool in dynamic_tools()[0]["tools"]} == set(WIRE_TOOLS)
     assert set(WIRE_TOOLS.values()) == set(TOOLS)
-    assert all("." not in wire for wire in WIRE_TOOLS)
-    assert not {"bash", "read", "write", "edit"}.intersection(TOOLS)
-    assert Path(argv[argv.index("-e") + 1]).is_absolute()
-    assert "--no-builtin-tools" in argv and "--no-mcp" in argv
-    extension = Path(argv[argv.index("-e") + 1]).read_text()
-    assert "child_process" not in extension and "node:fs" not in extension
 
 
 def test_append_observations_capability_no_attempt_reset():
     task = make_task(URL)
-    raw = json.dumps({
-        "schema_version": "1.0", "task_id": task.task_id, "target_url": URL,
-        "final_url": URL, "page_title": None, "page_type": "list", "page_evidence_ids": ["o1"],
-        "status": "succeeded", "stop_reason": "completed", "items": [], "assets": [], "issues": [],
-    }).encode()
+    raw = json.dumps(
+        {
+            "schema_version": "1.0",
+            "task_id": task.task_id,
+            "target_url": URL,
+            "final_url": URL,
+            "page_title": None,
+            "page_type": "list",
+            "page_evidence_ids": ["o1"],
+            "status": "succeeded",
+            "stop_reason": "completed",
+            "items": [],
+            "assets": [],
+            "issues": [],
+        }
+    ).encode()
     authority = object()
     review = CandidateReview(task, {"o1"}, observation_authority=authority)
     assert review.check(raw)["attempts_remaining"] == 2
@@ -454,9 +538,13 @@ def test_feed_mode_enforces_configurable_host_allowlist(db, monkeypatch):
     with pytest.raises(ValueError, match="allowlist"):
         set_feed_mode(db, "unused", "browser", "https://example.com/page")
     monkeypatch.setattr(settings(), "browser_target_hosts", ["example.com"])
-    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, **kwargs: [
-        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
-    ])
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
+        ],
+    )
     with pytest.raises(ValueError, match="feed not found"):
         set_feed_mode(db, "unused", "browser", "https://example.com/page")
 
@@ -467,9 +555,14 @@ def test_validate_result_arguments_cannot_supply_context(runtime, monkeypatch):
 
     task = make_task(URL)
     authority = object()
-    gateway = BrowserGateway(task, NavigationPolicy(URL), Budget(task.policy),
-                             CandidateReview(task, set(), observation_authority=authority),
-                             authority, None)
+    gateway = BrowserGateway(
+        task,
+        NavigationPolicy(URL),
+        Budget(task.policy),
+        CandidateReview(task, set(), observation_authority=authority),
+        authority,
+        None,
+    )
     with pytest.raises(BrowserExecutionError) as exc:
         gateway.call("browser.validate_result", {"candidate": "{}", "observed_ids": ["fake"]})
     assert exc.value.code == "tool_denied"
@@ -482,9 +575,12 @@ def submission_gateway():
     budget = Budget(task.policy)
     gate = CandidateReview(task, set(), observation_authority=authority)
     gateway = BrowserGateway(task, NavigationPolicy(URL), budget, gate, authority, None)
-    report = gateway.call("browser.validate_result", {
-        "candidate": failure_result(task, "browser_unavailable").model_dump_json(),
-    })
+    report = gateway.call(
+        "browser.validate_result",
+        {
+            "candidate": failure_result(task, "browser_unavailable").model_dump_json(),
+        },
+    )
     assert report["valid"]
     return gateway, report["candidate_ref"]
 
@@ -524,3 +620,64 @@ def test_stalled_pi_control_pipe_cannot_bypass_deadline(runtime, monkeypatch):
     monkeypatch.setattr(Budget, "__init__", shortened)
     report = runtime[0]("stdin_blocked")
     assert report.execution_error == "budget_exceeded" and report.tab_closed
+
+
+def test_collection_configuration_isolates_provider_and_tool_capabilities(tmp_path, monkeypatch):
+    import tomllib
+
+    from myrss.codex_runtime import environment
+
+    source = tmp_path / "original"
+    source.mkdir()
+    (source / "config.toml").write_text(
+        'model="gpt-6-astra"\nmodel_provider="test"\n[model_providers.test]\nname="Test"\nbase_url="http://127.0.0.1:1234"\nwire_api="responses"\n[mcp_servers.unrelated]\ncommand="false"\n'
+    )
+    monkeypatch.setenv("CODEX_HOME", str(source))
+    monkeypatch.setenv("MYRSS_DATABASE_URL", "canary-application-secret")
+    destination = tmp_path / "child"
+    destination.mkdir()
+    env = environment(destination)
+    assert "MYRSS_DATABASE_URL" not in env
+    config = tomllib.loads((Path(env["CODEX_HOME"]) / "config.toml").read_text())
+    assert config["model"] == "gpt-6.1-sol"
+    assert config["sandbox_mode"] == "read-only" and config["approval_policy"] == "never"
+    assert "mcp_servers" not in config
+    assert not config["features"]["shell_tool"] and not config["features"]["view_image"]
+    assert config["features"]["code_mode"]["excluded_tool_namespaces"] == ["functions"]
+    assert config["features"]["code_mode"]["direct_only_tool_namespaces"] == ["myrss_browser"]
+    assert config["model_providers"]["test"]["supports_websockets"] is False
+    assert (Path(env["CODEX_HOME"]) / "config.toml").stat().st_mode & 0o777 == 0o600
+
+
+def test_utf8_frame_bounds_long_chinese_and_link_image_overhead(runtime, monkeypatch):
+    def huge(self):
+        return {
+            "title": "标题" * 100,
+            "text": "中文" * 1000,
+            "body": "正文" * 3000,
+            "authors": ["作者" * 100] * 20,
+            "dates": ["2026-10-22T00:00:00Z"] * 20,
+            "links": [
+                {
+                    "url": "https://www.zhihu.com/question/123/answer/456?long=" + "x" * 7000,
+                    "text": "链接" * 100,
+                }
+            ]
+            * 80,
+            "images": [{"url": "https://www.zhihu.com/image?long=" + "x" * 7000}] * 80,
+        }
+
+    monkeypatch.setattr(FakeBackend, "read_page", huge)
+    report = runtime[0]()
+    assert report.execution_error is None
+    metrics = [m for m in report.execution_metrics["tools"] if m["tool"] == "browser.read_page"]
+    assert metrics and all(m["output_bytes"] <= 65536 for m in metrics)
+
+
+def test_oversize_body_is_diagnosable_not_claimed_timeout(runtime, monkeypatch):
+    monkeypatch.setattr(
+        FakeBackend, "read_page", lambda self: {"body": "中" * 30000, "links": [], "images": []}
+    )
+    report = runtime[0]()
+    assert report.execution_error == "observation_too_large"
+    assert report.tab_closed

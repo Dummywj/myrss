@@ -1,3 +1,5 @@
+> 当前浏览器执行引擎升级见 [Codex browser upgrade](codex-browser-upgrade.md)。下文 Pi/DeepSeek 段落保留历史验收背景，当前采集仅使用 Codex app-server + gpt-6.1-sol。
+
 # 运行与验证
 
 ## 本地开发

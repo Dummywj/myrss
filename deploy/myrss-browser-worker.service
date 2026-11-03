@@ -1,5 +1,5 @@
 [Unit]
-Description=MyRSS host browser worker (existing Pi and Chrome profile)
+Description=MyRSS host browser worker (Codex gpt-6.1-sol and existing Chrome profile)
 After=default.target
 
 [Service]

@@ -135,7 +135,7 @@ def add_subscription(db, owner, url, title, group_id):
         owner_id=owner,
         feed_id=feed.id,
         group_id=group_id,
-        display_title=title or url,
+        display_title=title or (feed.title if feed.collection_mode == "browser" else None) or url,
         next_refresh_at=next_refresh(config),
     )
     db.add(value)

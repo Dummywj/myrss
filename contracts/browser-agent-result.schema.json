@@ -190,6 +190,48 @@
           ],
           "title": "Published At"
         },
+        "introduction": {
+          "anyOf": [
+            {
+              "maxLength": 4000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Introduction"
+        },
+        "introduction_kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "generated",
+                "video_description"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Introduction Kind"
+        },
+        "published_evidence": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Published Evidence"
+        },
         "content_extent": {
           "enum": [
             "full",
@@ -357,6 +399,19 @@
         }
       ],
       "title": "Page Title"
+    },
+    "source_author": {
+      "anyOf": [
+        {
+          "maxLength": 200,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Source Author"
     },
     "page_type": {
       "enum": [

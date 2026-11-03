@@ -2,7 +2,7 @@ from datetime import datetime
 
 from fastapi import APIRouter
 from pydantic import StrictBool, model_validator
-from sqlalchemy import and_, func, or_, select, tuple_
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from myrss.auth import DB, Owner
@@ -118,28 +118,58 @@ def articles(
         stmt = stmt.where(Subscription.group_id.in_(descendants))
     binding = [owner, "articles", subscription_id, group_id, is_read, is_starred]
     last = cursor_decode(cursor, binding)
+    state_version = db.scalar(
+        select(func.max(ArticleState.updated_at)).where(
+            ArticleState.owner_id == owner,
+        )
+    )
+    version = state_version.isoformat() if state_version else None
+    read_order = func.coalesce(ArticleState.is_read, False)
     upper = now()
     if last is not None:
         try:
+            if last["v"] != 2 or last["state"] != version or type(last["read"]) is not bool:
+                raise ValueError()
             upper = datetime.fromisoformat(last["upper"])
-            time = datetime.fromisoformat(last["time"])
-            if not upper.tzinfo or not time.tzinfo or not isinstance(last["id"], str):
+            time = datetime.fromisoformat(last["published"]) if last["published"] else None
+            if not upper.tzinfo or (time and not time.tzinfo) or not isinstance(last["id"], str):
                 raise ValueError()
         except (KeyError, ValueError, TypeError):
-            raise Problem(400, "invalid_cursor", "分页游标无效") from None
-        stmt = stmt.where(tuple_(Article.first_seen_at, Article.id) < tuple_(time, last["id"]))
+            raise Problem(400, "invalid_cursor", "分页游标无效，请刷新列表") from None
+        later_time = (
+            or_(
+                Article.published_at < time,
+                Article.published_at.is_(None),
+                and_(Article.published_at == time, Article.id > last["id"]),
+            )
+            if time
+            else and_(Article.published_at.is_(None), Article.id > last["id"])
+        )
+        stmt = stmt.where(
+            or_(
+                False if last["read"] else read_order.is_(True),
+                and_(read_order == last["read"], later_time),
+            )
+        )
     stmt = (
         stmt.where(Article.first_seen_at <= upper)
-        .order_by(Article.first_seen_at.desc(), Article.id.desc())
+        .order_by(read_order.asc(), Article.published_at.desc().nulls_last(), Article.id.asc())
         .limit(limit + 1)
     )
     rows = list(db.execute(stmt))
     next_cursor = None
     if len(rows) > limit:
-        tail = rows[limit - 1][0]
+        tail, state, _ = rows[limit - 1]
         next_cursor = cursor_encode(
             binding,
-            {"upper": upper.isoformat(), "time": tail.first_seen_at.isoformat(), "id": tail.id},
+            {
+                "v": 2,
+                "state": version,
+                "upper": upper.isoformat(),
+                "published": tail.published_at.isoformat() if tail.published_at else None,
+                "read": state.is_read if state else False,
+                "id": tail.id,
+            },
         )
     return {"items": [article_json(row) for row in rows[:limit]], "next_cursor": next_cursor}
 

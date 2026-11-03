@@ -5,6 +5,7 @@ import signal
 import threading
 import uuid
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from myrss.browser_content import article_entries
@@ -12,8 +13,8 @@ from myrss.browser_runner import make_task, run_browser
 from myrss.collector import FetchError
 from myrss.config import settings
 from myrss.db import engine
-from myrss.models import Feed, FeedTask, now
-from myrss.worker import claim_task, complete_task, heartbeat, summarize
+from myrss.models import Article, Feed, FeedTask, now
+from myrss.worker import browser_watermark, claim_task, complete_task, heartbeat, summarize
 
 log = logging.getLogger("myrss.browser_worker")
 
@@ -24,23 +25,43 @@ def execute_browser_task(claimed, runner=None):
         task = db.get(FeedTask, task_id)
         feed = db.get(Feed, task.feed_id) if task else None
         if (
-            not task or not feed or task.generation != generation or task.status != "running"
-            or feed.collection_mode != "browser" or feed.browser_target_url != target
-            or not task.lease_until or task.lease_until <= now()
+            not task
+            or not feed
+            or task.generation != generation
+            or task.status != "running"
+            or feed.collection_mode != "browser"
+            or feed.browser_target_url != target
+            or not task.lease_until
+            or task.lease_until <= now()
         ):
             return
+        watermark = browser_watermark(db, feed.id)
+        known = list(
+            db.scalars(
+                select(Article.url)
+                .where(Article.feed_id == feed.id, Article.url.is_not(None))
+                .limit(2000)
+            )
+        )
     error = parsed = None
     try:
-        task = make_task(target, task_id=f"browser_{task_id}_{generation}")
+        task = make_task(
+            target, task_id=f"browser_{task_id}_{generation}", watermark=watermark, known_urls=known
+        )
         report = (runner or run_browser)(
-            task, hosts=settings().browser_target_hosts,
-            create_blank_group=settings().browser_create_blank_group, verify_content=True,
+            task,
+            hosts=settings().browser_target_hosts,
+            create_blank_group=settings().browser_create_blank_group,
+            verify_content=True,
         )
         if report.execution_error:
-            mismatched = any(entry.get("code") == "content_mismatch"
-                             for entry in (report.validation or {}).get("errors", []))
-            error = FetchError("content_mismatch" if mismatched else report.execution_error,
-                               "浏览器采集未完成")
+            mismatched = any(
+                entry.get("code") == "content_mismatch"
+                for entry in (report.validation or {}).get("errors", [])
+            )
+            error = FetchError(
+                "content_mismatch" if mismatched else report.execution_error, "浏览器采集未完成"
+            )
         elif report.result.status in {"succeeded", "partial"}:
             if not report.content_audit or not report.content_audit.get("matched"):
                 error = FetchError("content_mismatch", "结果未通过页面观察对照")

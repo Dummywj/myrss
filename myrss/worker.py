@@ -71,7 +71,8 @@ def schedule():
                         Subscription.paused.is_(False),
                         Subscription.next_refresh_at <= now(),
                         Feed.collection_mode.in_(["rss", "browser"])
-                        if settings().browser_worker_enabled else Feed.collection_mode == "rss",
+                        if settings().browser_worker_enabled
+                        else Feed.collection_mode == "rss",
                     )
                     .order_by(Subscription.feed_id)
                 )
@@ -151,7 +152,9 @@ def claim_task(mode="rss"):
             feed = db.get(Feed, task.feed_id)
             # A crashed browser run cannot restore its in-memory validation budget.
             # Fail this task; only an explicit new refresh may start another run.
-            task.status = "failed" if task.attempts >= 3 or feed.collection_mode == "browser" else "queued"
+            task.status = (
+                "failed" if task.attempts >= 3 or feed.collection_mode == "browser" else "queued"
+            )
             task.error = (
                 {"code": "lease_expired", "message": "执行进程中断，租约已过期"}
                 if task.status == "failed"
@@ -163,9 +166,16 @@ def claim_task(mode="rss"):
                 feed = db.get(Feed, task.feed_id)
                 feed.refresh_status, feed.last_error = "error", task.error
         db.flush()
-        active = list(db.scalars(select(Feed).join(FeedTask).where(
-            FeedTask.status == "running", Feed.collection_mode == mode,
-        )))
+        active = list(
+            db.scalars(
+                select(Feed)
+                .join(FeedTask)
+                .where(
+                    FeedTask.status == "running",
+                    Feed.collection_mode == mode,
+                )
+            )
+        )
         if len(active) >= (1 if mode == "browser" else 5):
             db.commit()
             return None
@@ -190,13 +200,18 @@ def claim_task(mode="rss"):
             task.generation += 1
             task.attempts += 1
             task.lease_until = now() + timedelta(
-                seconds=max(240, settings().lease_seconds) if mode == "browser"
+                seconds=max(660, settings().lease_seconds)
+                if mode == "browser"
                 else settings().lease_seconds,
             )
             feed.last_attempt_at = now()
-            claimed = (task.id, task.generation,
-                       feed.browser_target_url if mode == "browser" else feed.feed_url,
-                       feed.etag, feed.last_modified)
+            claimed = (
+                task.id,
+                task.generation,
+                feed.browser_target_url if mode == "browser" else feed.feed_url,
+                feed.etag,
+                feed.last_modified,
+            )
             break
         db.commit()
         return claimed
@@ -221,7 +236,7 @@ def execute_task(claimed, fetcher=None):
 def complete_task(claimed, error, response, parsed, *, mode="rss"):
     from datetime import timedelta
 
-    from sqlalchemy import text
+    from sqlalchemy import text, update
 
     from myrss.models import FeedTask
 
@@ -241,8 +256,24 @@ def complete_task(claimed, error, response, parsed, *, mode="rss"):
         ):
             return
         if parsed:
-            task.new_articles = store_entries(db, feed.id, parsed["entries"], match_url=mode == "browser")
+            task.new_articles = store_entries(
+                db, feed.id, parsed["entries"], match_url=mode == "browser"
+            )
             feed.title = (parsed["title"] or feed.title) if mode == "browser" else parsed["title"]
+            if mode == "browser" and parsed["title"]:
+                # Only the unmistakable URL default is automatic. Legacy five titles use
+                # an explicit reviewed compare-and-set backfill plan.
+                db.execute(
+                    update(Subscription)
+                    .where(
+                        Subscription.feed_id == feed.id,
+                        Subscription.display_title == feed.feed_url,
+                    )
+                    .values(display_title=parsed["title"])
+                    .execution_options(synchronize_session=False)
+                )
+            if mode == "browser" and parsed.get("scan_completed"):
+                promote_browser_watermark(db, feed.id)
         if error:
             task.error = error.json()
             if error.retry_after:
@@ -266,33 +297,133 @@ def complete_task(claimed, error, response, parsed, *, mode="rss"):
     log.info("fetch_finished task_id=%s code=%s", task_id, error.code if error else "ok")
 
 
+def promote_browser_watermark(db, feed_id):
+    from myrss.models import Article
+
+    for article in db.scalars(select(Article).where(Article.feed_id == feed_id)):
+        metadata = article.browser_metadata or {}
+        if metadata.get("publication_verified") and not metadata.get("watermark_eligible"):
+            article.browser_metadata = {**metadata, "watermark_eligible": True}
+
+
+def browser_watermark(db, feed_id):
+    from myrss.browser_dates import valid_publication
+    from myrss.models import Article
+
+    rows = db.execute(
+        select(Article.published_at, Article.browser_metadata).where(
+            Article.feed_id == feed_id,
+            Article.published_at.is_not(None),
+        )
+    )
+    dates = [
+        date
+        for date, metadata in rows
+        if (metadata or {}).get("publication_verified")
+        and (metadata or {}).get("watermark_eligible", True)
+        and valid_publication(date, now())
+    ]
+    return max(dates, default=None)
+
+
 def store_entries(db, feed_id, entries, *, match_url=False):
     from sqlalchemy import update
 
+    from myrss.browser_dates import valid_publication
     from myrss.models import Article, uid
 
+    watermark = browser_watermark(db, feed_id) if match_url else None
+    from myrss.browser_content import content_identity
+
+    known_articles = (
+        {
+            content_identity(a.url): a
+            for a in db.scalars(
+                select(Article).where(Article.feed_id == feed_id, Article.url.is_not(None))
+            )
+        }
+        if match_url
+        else {}
+    )
     new_count = 0
     for entry in entries:
+        if match_url:
+            date = entry.get("published_at")
+            if date is not None and (
+                not valid_publication(date, now())
+                or not (entry.get("browser_metadata") or {}).get("publication_verified")
+            ):
+                raise ValueError("Unverified browser publication date")
         if match_url and entry["url"]:
-            existing = db.scalar(select(Article).where(
-                Article.feed_id == feed_id, Article.url == entry["url"],
-            ).order_by(Article.first_seen_at, Article.id).limit(1))
+            existing = known_articles.get(content_identity(entry["url"]))
             if existing:
                 # Preserve the original GUID identity, article ID and all user state.
                 for name, value in entry.items():
-                    if name != "dedupe_key":
-                        setattr(existing, name, value)
+                    if name in {"dedupe_key", "browser_metadata"}:
+                        continue
+                    metadata = entry.get("browser_metadata") or {}
+                    if name == "published_at" and value is None:
+                        continue
+                    if name == "author" and value is None:
+                        continue
+                    if name in {
+                        "summary",
+                        "content_text",
+                        "content_html",
+                        "content_source",
+                    } and not metadata.get("introduction_verified"):
+                        continue
+                    setattr(existing, name, value)
+                old_metadata = existing.browser_metadata or {}
+                metadata = entry.get("browser_metadata") or {}
+                if not metadata.get("publication_verified") and old_metadata.get(
+                    "publication_verified"
+                ):
+                    metadata = {
+                        **metadata,
+                        **{
+                            k: old_metadata.get(k)
+                            for k in (
+                                "publication_verified",
+                                "published_evidence",
+                                "watermark_eligible",
+                            )
+                        },
+                    }
+                if not metadata.get("introduction_verified") and old_metadata.get(
+                    "introduction_verified"
+                ):
+                    metadata = {
+                        **metadata,
+                        **{
+                            k: old_metadata.get(k)
+                            for k in ("introduction_verified", "introduction_kind")
+                        },
+                    }
+                existing.browser_metadata = metadata
+                continue
+        if match_url:
+            date = entry.get("published_at")
+            # Same-second overlap admits unseen URLs; unknown dates never advance the boundary.
+            if watermark and date is not None and date < watermark:
                 continue
         stmt = insert(Article).values(id=uid(), feed_id=feed_id, **entry)
-        inserted = db.scalar(stmt.on_conflict_do_nothing(
-            index_elements=["feed_id", "dedupe_key"],
-        ).returning(Article.id))
+        inserted = db.scalar(
+            stmt.on_conflict_do_nothing(
+                index_elements=["feed_id", "dedupe_key"],
+            ).returning(Article.id)
+        )
         if inserted:
             new_count += 1
         else:
-            db.execute(update(Article).where(
-                Article.feed_id == feed_id, Article.dedupe_key == entry["dedupe_key"],
-            ).values(**entry))
+            db.execute(
+                update(Article)
+                .where(
+                    Article.feed_id == feed_id,
+                    Article.dedupe_key == entry["dedupe_key"],
+                )
+                .values(**entry)
+            )
     return new_count
 
 

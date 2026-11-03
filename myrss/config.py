@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://myrss:myrss@127.0.0.1:55432/myrss"
     allowed_origins: list[str] = []
     browser_target_hosts: list[str] = [
-        "www.zhihu.com", "zhihu.com", "space.bilibili.com", "www.bilibili.com"
+        "www.zhihu.com", "zhuanlan.zhihu.com", "zhihu.com", "space.bilibili.com", "www.bilibili.com"
     ]
     browser_worker_enabled: bool = False
     browser_create_blank_group: bool = False

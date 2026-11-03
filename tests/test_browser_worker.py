@@ -28,13 +28,19 @@ def enabled(monkeypatch):
 def browser_run(request, monkeypatch):
     request.getfixturevalue("runtime")
     monkeypatch.setattr(settings(), "browser_create_blank_group", True)
-    monkeypatch.setenv("FAKE_PI_MODE", "snapshot_text")
+    monkeypatch.setenv("FAKE_CODEX_MODE", "snapshot_text")
     monkeypatch.setenv("FAKE_OPENCLI_MODE", "success")
 
     def run(task, **kwargs):
-        return run_browser(task, **kwargs, pi_executable=FIXTURES / "fake_pi.py",
-                           opencli_executable=FIXTURES / "fake_opencli.py",
-                           resolver=public_addresses, backend_factory=FakeBackend)
+        return run_browser(
+            task,
+            **kwargs,
+            codex_executable=FIXTURES / "fake_codex.py",
+            opencli_executable=FIXTURES / "fake_opencli.py",
+            resolver=public_addresses,
+            backend_factory=FakeBackend,
+        )
+
     return run
 
 
@@ -46,7 +52,11 @@ def browser_sub(client, auth, db, url="https://example.com/browser"):
 
 
 def test_browser_refresh_to_http_articles_dedup_and_read_state(
-    client, auth, db, enabled, browser_run,
+    client,
+    auth,
+    db,
+    enabled,
+    browser_run,
 ):
     sub = browser_sub(client, auth, db)
     job = refresh(client, auth)
@@ -61,8 +71,14 @@ def test_browser_refresh_to_http_articles_dedup_and_read_state(
     items = client.get("/api/v1/articles", headers=auth).json()["items"]
     assert len(items) == 1 and items[0]["title"] == "离线测试条目" and items[0]["url"] == ITEM_URL
     ident = items[0]["id"]
-    assert client.patch("/api/v1/articles/" + ident + "/state", headers=auth,
-                        json={"is_read": True, "is_starred": True}).status_code == 200
+    assert (
+        client.patch(
+            "/api/v1/articles/" + ident + "/state",
+            headers=auth,
+            json={"is_read": True, "is_starred": True},
+        ).status_code
+        == 200
+    )
     second = refresh(client, auth)
     execute_browser_task(claim_task("browser"), browser_run)
     summarize()
@@ -71,9 +87,8 @@ def test_browser_refresh_to_http_articles_dedup_and_read_state(
     assert db.scalar(select(func.count()).select_from(Article)) == 1
     article = client.get("/api/v1/articles/" + ident, headers=auth).json()
     assert article["is_read"] and article["is_starred"]
-    assert article["content_source"] == "web"
-    assert article["content_text"].startswith("页面摘要（非完整正文）")
-    assert "&lt;script&gt;" in article["content_html"] and "<script>" not in article["content_html"]
+    assert article["content_source"] == "none"
+    assert article["content_text"] == ""
     db.expire_all()
     assert db.get(Feed, sub["feed_id"]).last_success_at is not None
 
@@ -93,17 +108,29 @@ def test_global_browser_claim_one_and_rss_is_independent(client, auth, db, enabl
     assert claim_task("browser") is not None
 
 
-@pytest.mark.parametrize("mode,code", [
-    ("login", "login_required"), ("challenge", "challenge"),
-    ("snapshot_fabricated", "content_mismatch"), ("skip_validation", "validation_failed"),
-])
+@pytest.mark.parametrize(
+    "mode,code",
+    [
+        ("login", "login_required"),
+        ("challenge", "challenge"),
+        ("snapshot_fabricated", "content_mismatch"),
+        ("skip_validation", "validation_failed"),
+    ],
+)
 def test_browser_failures_are_explicit_and_never_persist_or_retry(
-    client, auth, db, enabled, browser_run, monkeypatch, mode, code,
+    client,
+    auth,
+    db,
+    enabled,
+    browser_run,
+    monkeypatch,
+    mode,
+    code,
 ):
     browser_sub(client, auth, db)
     job = refresh(client, auth)
     claimed = claim_task("browser")
-    monkeypatch.setenv("FAKE_PI_MODE", mode)
+    monkeypatch.setenv("FAKE_CODEX_MODE", mode)
     execute_browser_task(claimed, browser_run)
     summarize()
     db.expire_all()
@@ -117,11 +144,16 @@ def test_browser_failures_are_explicit_and_never_persist_or_retry(
 
 
 def test_partial_preserves_usable_items_without_claiming_complete(
-    client, auth, db, enabled, browser_run, monkeypatch,
+    client,
+    auth,
+    db,
+    enabled,
+    browser_run,
+    monkeypatch,
 ):
     browser_sub(client, auth, db)
     job = refresh(client, auth)
-    monkeypatch.setenv("FAKE_PI_MODE", "snapshot_partial")
+    monkeypatch.setenv("FAKE_CODEX_MODE", "snapshot_partial")
     execute_browser_task(claim_task("browser"), browser_run)
     summarize()
     detail = client.get("/api/v1/jobs/" + job, headers=auth).json()
@@ -133,16 +165,25 @@ def test_partial_preserves_usable_items_without_claiming_complete(
 
 
 def test_browser_url_matches_existing_rss_guid_preserving_identity_and_state(
-    client, auth, db, enabled, browser_run,
+    client,
+    auth,
+    db,
+    enabled,
+    browser_run,
 ):
     sub = subscribe(client, auth)
-    xml = ('<rss version="2.0"><channel><title>Old RSS</title><item><guid>unrelated-guid</guid>'
-           f'<title>Old article</title><link>{ITEM_URL}</link></item></channel></rss>').encode()
+    xml = (
+        '<rss version="2.0"><channel><title>Old RSS</title><item><guid>unrelated-guid</guid>'
+        f"<title>Old article</title><link>{ITEM_URL}</link></item></channel></rss>"
+    ).encode()
     execute_task(claim_task(), lambda *args: result(xml))
     existing = db.scalar(select(Article))
     ident, original_key = existing.id, existing.dedupe_key
-    client.patch("/api/v1/articles/" + ident + "/state", headers=auth,
-                 json={"is_read": True, "is_starred": True})
+    client.patch(
+        "/api/v1/articles/" + ident + "/state",
+        headers=auth,
+        json={"is_read": True, "is_starred": True},
+    )
     set_feed_mode(db, sub["feed_id"], "browser", URL)
     db.commit()
     job = refresh(client, auth)
@@ -157,13 +198,18 @@ def test_browser_url_matches_existing_rss_guid_preserving_identity_and_state(
 
 
 def test_partial_browser_and_rss_job_reports_saved_counts_and_error(
-    client, auth, db, enabled, browser_run, monkeypatch,
+    client,
+    auth,
+    db,
+    enabled,
+    browser_run,
+    monkeypatch,
 ):
     browser_sub(client, auth, db)
     subscribe(client, auth)
     job = refresh(client, auth)
     execute_task(claim_task(), lambda *args: result())
-    monkeypatch.setenv("FAKE_PI_MODE", "snapshot_partial")
+    monkeypatch.setenv("FAKE_CODEX_MODE", "snapshot_partial")
     execute_browser_task(claim_task("browser"), browser_run)
     summarize()
     detail = client.get("/api/v1/jobs/" + job, headers=auth).json()
@@ -191,7 +237,11 @@ def test_mode_change_fences_result_after_browser_read(client, auth, db, enabled,
 
 
 def test_expired_browser_lease_fails_without_restart_or_new_validation_budget(
-    client, auth, db, enabled, browser_run,
+    client,
+    auth,
+    db,
+    enabled,
+    browser_run,
 ):
     browser_sub(client, auth, db)
     refresh(client, auth)
@@ -199,7 +249,7 @@ def test_expired_browser_lease_fails_without_restart_or_new_validation_budget(
     task = db.get(FeedTask, claimed[0])
     task.lease_until = now() - timedelta(seconds=1)
     db.commit()
-    execute_browser_task(claimed, lambda *args, **kwargs: pytest.fail("must not start Pi"))
+    execute_browser_task(claimed, lambda *args, **kwargs: pytest.fail("must not start Codex"))
     assert claim_task("browser") is None
     db.refresh(task)
     assert task.status == "failed" and task.error["code"] == "lease_expired"
@@ -207,7 +257,11 @@ def test_expired_browser_lease_fails_without_restart_or_new_validation_budget(
 
 
 def test_enabled_browser_daily_schedule_queues_in_existing_task_table(
-    client, auth, db, enabled, browser_run,
+    client,
+    auth,
+    db,
+    enabled,
+    browser_run,
 ):
     browser_sub(client, auth, db)
     sub = db.scalar(select(Subscription))
@@ -218,13 +272,142 @@ def test_enabled_browser_daily_schedule_queues_in_existing_task_table(
 
 
 def test_text_conversion_escapes_html_and_marks_summary():
-    value = json.loads((Path(__file__).parents[1] / "examples/browser-agent-result.json").read_bytes())
+    value = json.loads(
+        (Path(__file__).parents[1] / "examples/browser-agent-result.json").read_bytes()
+    )
     value["page_type"] = "list"
     value["items"][0]["content_extent"] = "summary"
-    value["items"][0]["blocks"][0]["text"] = '<script>alert(1)</script><img src=x onerror=alert(1)>'
+    value["items"][0]["blocks"][0]["text"] = "<script>alert(1)</script><img src=x onerror=alert(1)>"
+    value["items"][0]["introduction"] = value["items"][0]["blocks"][0]["text"]
+    value["items"][0]["introduction_kind"] = "generated"
     parsed = article_entries(BrowserResult.model_validate(value))
     entry = parsed["entries"][0]
-    assert '<script>' not in entry["content_html"] and '<img' not in entry["content_html"]
-    assert '&lt;script&gt;' in entry["content_html"]
-    assert entry["content_text"].startswith("页面摘要（非完整正文）")
+    assert "<script>" not in entry["content_html"] and "<img" not in entry["content_html"]
+    assert "&lt;script&gt;" in entry["content_html"]
+    assert entry["content_text"].startswith("文章简介")
     assert entry["content_source"] == "web"
+
+
+def test_backfill_compare_and_set_preserves_name_changed_during_collection(client, auth, db):
+    from sqlalchemy import update
+    from sqlalchemy.orm import Session
+
+    from myrss.browser_backfill import backfill_batch
+    from myrss.browser_runner import RunReport
+    from myrss.db import engine
+
+    sub = browser_sub(client, auth, db)
+    subscription = db.get(Subscription, sub["id"])
+    subscription.display_title = "Automatic old title"
+    article = Article(
+        feed_id=sub["feed_id"], dedupe_key="cas", title="original", url=ITEM_URL, summary=""
+    )
+    db.add(article)
+    db.commit()
+    ident = article.id
+
+    def runner(task, **kwargs):
+        # Independent user request arrives while model is running; parent identity map stays stale.
+        with Session(engine()) as other:
+            other.execute(
+                update(Subscription)
+                .where(Subscription.id == subscription.id)
+                .values(display_title="用户自定义名")
+            )
+            other.commit()
+        value = json.loads(
+            (Path(__file__).parents[1] / "examples/browser-agent-result.json").read_text()
+        )
+        value.update(
+            task_id=task.task_id,
+            target_url=task.target_url,
+            final_url=task.target_url,
+            page_type="list",
+            source_author="实际博主",
+            assets=[],
+        )
+        value["items"] = []
+        return RunReport(
+            BrowserResult.model_validate(value), None, None, [], True, {"matched": True}
+        )
+
+    backfill_batch(
+        db,
+        sub["feed_id"],
+        [ident],
+        expected_titles={subscription.id: "Automatic old title"},
+        runner=runner,
+    )
+    db.commit()
+    db.expire_all()
+    assert db.get(Subscription, subscription.id).display_title == "用户自定义名"
+
+
+def test_worker_partial_then_next_batch_known_urls_and_final_zero(client, auth, db, enabled):
+    from myrss.browser_runner import RunReport
+    from myrss.worker import browser_watermark
+
+    sub = browser_sub(client, auth, db)
+    stamp = now() - timedelta(days=1)
+    calls = []
+
+    def runner(task, **kwargs):
+        phase = len(calls)
+        calls.append(task)
+        assert (
+            (task.watermark is None)
+            if phase < 2
+            else task.watermark == stamp + timedelta(seconds=20)
+        )
+        assert len(task.known_urls) == [0, 12, 20][phase]
+        count = 12 if phase == 0 else 8 if phase == 1 else 0
+        base = 0 if phase == 0 else 12
+        result = BrowserResult.model_validate(
+            {
+                "schema_version": "1.0",
+                "task_id": task.task_id,
+                "target_url": URL,
+                "final_url": URL,
+                "page_title": "test",
+                "source_author": None,
+                "page_type": "list",
+                "page_evidence_ids": ["obs"],
+                "status": "partial" if phase == 0 else "succeeded",
+                "stop_reason": "budget_exceeded" if phase == 0 else "completed",
+                "assets": [],
+                "issues": [
+                    {
+                        "code": "extraction_incomplete",
+                        "message": "More entries remain",
+                        "item_id": None,
+                    }
+                ]
+                if phase == 0
+                else [],
+                "items": [
+                    {
+                        "id": str(i),
+                        "url": f"https://www.zhihu.com/question/123/answer/{i + 1}",
+                        "title": f"article{i}",
+                        "author": None,
+                        "published_at": stamp + timedelta(seconds=20 - i),
+                        "content_extent": "none",
+                        "blocks": [],
+                        "evidence_ids": ["obs"],
+                    }
+                    for i in range(base, base + count)
+                ],
+            }
+        )
+        return RunReport(result, None, None, [], True, {"matched": True})
+
+    new_counts = []
+    for _ in range(3):
+        refresh(client, auth)
+        claim = claim_task("browser")
+        execute_browser_task(claim, runner)
+        db.expire_all()
+        new_counts.append(db.get(FeedTask, claim[0]).new_articles)
+    assert new_counts == [12, 8, 0]
+    assert db.scalar(select(func.count()).select_from(Article)) == 20
+    assert browser_watermark(db, sub["feed_id"]) == stamp + timedelta(seconds=20)

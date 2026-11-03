@@ -54,6 +54,9 @@ class BrowserTask(Contract):
     target_url: Annotated[str, Field(max_length=4096)]
     tool_instructions: Annotated[str, Field(min_length=1, max_length=30_000)]
     policy: Policy
+    watermark: datetime | None = None
+    known_urls: Annotated[list[str], Field(max_length=2000)] = []
+    backfill_urls: Annotated[list[str], Field(max_length=100)] = []
 
     _url = field_validator("target_url")(http_url)
 
@@ -92,6 +95,9 @@ class ContentItem(Contract):
     title: str | None
     author: str | None
     published_at: datetime | None
+    introduction: Annotated[str, Field(max_length=4000)] | None = None
+    introduction_kind: Literal["generated", "video_description"] | None = None
+    published_evidence: Annotated[str, Field(max_length=200)] | None = None
     content_extent: Literal["full", "summary", "none"]
     blocks: Annotated[list[Block], Field(max_length=1000)]
     evidence_ids: Annotated[list[str], Field(min_length=1, max_length=20)]
@@ -143,6 +149,7 @@ class BrowserResult(Contract):
     target_url: Annotated[str, Field(max_length=4096)]
     final_url: Annotated[str, Field(max_length=4096)] | None
     page_title: str | None
+    source_author: Annotated[str, Field(max_length=200)] | None = None
     page_type: Literal["detail", "list", "unknown"]
     page_evidence_ids: Annotated[list[str], Field(max_length=20)]
     status: Literal["succeeded", "partial", "requires_login", "requires_attention", "failed"]

@@ -10,7 +10,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from myrss.agent_contract import http_url
 from myrss.collector import FetchError, public_addresses
 
-DEFAULT_HOSTS = ("www.zhihu.com", "zhihu.com", "space.bilibili.com", "www.bilibili.com")
+DEFAULT_HOSTS = ("www.zhihu.com", "zhihu.com", "zhuanlan.zhihu.com", "space.bilibili.com", "www.bilibili.com")
 SECRET_KEY = re.compile(
     r"cookie|authorization|password|passwd|secret|token|session|api.?key|signature|credential", re.I
 )

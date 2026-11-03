@@ -72,7 +72,7 @@ class _ApprovedCandidate:
 class CandidateReview:
     """Runner-owned review gate; never trust a validation report supplied by the model.
 
-    Pi tools call check() and submit(); only this trusted gate calls accept(). Keep this object
+    Browser tools call check() and submit(); only this trusted gate calls accept(). Keep this object
     outside the agent process and enforce time / action budgets in the runner as well.
     """
 

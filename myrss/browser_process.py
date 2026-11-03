@@ -35,7 +35,7 @@ def terminate_group(process, *, abort=False, grace=0.2):
 
 
 def send_record(process, record, budget):
-    """Bounded writes also enforce the deadline when Pi stops reading stdin."""
+    """Bounded writes also enforce the deadline when the child stops reading stdin."""
     pending = memoryview(json.dumps(record, ensure_ascii=False).encode() + b"\n")
     with selectors.DefaultSelector() as selector:
         selector.register(process.stdin, selectors.EVENT_WRITE)
@@ -48,7 +48,7 @@ def send_record(process, record, budget):
             except BlockingIOError:
                 continue
             except BrokenPipeError:
-                raise BrowserExecutionError("execution_error", "Pi closed its control channel") from None
+                raise BrowserExecutionError("execution_error", "Agent closed its control channel") from None
 
 
 def records(process, budget, *, frame_limit, total_limit=16_777_216):

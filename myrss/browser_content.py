@@ -9,11 +9,18 @@ import re
 from html import escape
 from urllib.parse import urlsplit
 
+from myrss.browser_dates import publication_date, valid_publication
 from myrss.browser_security import safe_url
+from myrss.models import now
 
 
 def normalized(text):
     return " ".join((text or "").split())
+
+
+def content_identity(url):
+    parts = urlsplit(safe_url(url) or "")
+    return (parts.hostname, parts.path.rstrip("/"))
 
 
 def content_url(url, target):
@@ -21,41 +28,165 @@ def content_url(url, target):
     if source.hostname in {"www.zhihu.com", "zhihu.com"}:
         return (
             item.hostname in {"www.zhihu.com", "zhihu.com"}
-            and re.fullmatch(r"/(?:question/\d+(?:/answer/\d+)?|answer/\d+|pin/\d+|zvideo/\d+)/?", item.path)
+            and re.fullmatch(
+                r"/(?:question/\d+(?:/answer/\d+)?|answer/\d+|pin/\d+|zvideo/\d+)/?", item.path
+            )
         ) or (item.hostname == "zhuanlan.zhihu.com" and re.fullmatch(r"/p/\d+/?", item.path))
     if source.hostname in {"space.bilibili.com", "www.bilibili.com"}:
-        return item.hostname == "www.bilibili.com" and re.fullmatch(r"/video/(?:BV[0-9A-Za-z]+|av\d+)/?", item.path)
+        return item.hostname == "www.bilibili.com" and re.fullmatch(
+            r"/video/(?:BV[0-9A-Za-z]+|av\d+)/?", item.path
+        )
     # New sites need an explicit content-link policy before browser articles are published.
     return False
 
 
-def audit_content(result, observations):
+def audit_content(result, observations, task=None):
     urls = titles = texts = text_matches = media = media_matches = 0
     errors = []
 
     def mismatch(path):
-        errors.append({
-            "path": path, "code": "content_mismatch",
-            "message": "Copy an exact title/link/text excerpt from cited read_page data; "
-            "do not paraphrase or add ellipses. Use none and empty blocks for link-only items.",
-        })
+        errors.append(
+            {
+                "path": path,
+                "code": "content_mismatch",
+                "message": "Copy an exact title/link/text excerpt from cited read_page data; "
+                "do not paraphrase or add ellipses. Use none and empty blocks for link-only items.",
+            }
+        )
 
+    if (
+        task
+        and result.status == "succeeded"
+        and len(result.items) >= task.policy.max_items
+        and not task.backfill_urls
+    ):
+        mismatch("$.status")
+    if result.source_author and not any(
+        normalized(result.source_author)
+        in normalized(str(v.get("text", "")) + " " + " ".join(v.get("authors") or []))
+        for v in observations.values()
+    ):
+        mismatch("$.source_author")
     for index, item in enumerate(result.items):
         cited = [observations[ref] for ref in item.evidence_ids if ref in observations]
-        visible = [normalized(value.get("text")) for value in cited]
+        visible = [
+            normalized(" ".join(str(value.get(k) or "") for k in ("text", "body", "description")))
+            for value in cited
+        ]
         links = [link for value in cited for link in value.get("links", [])]
         matched_url = bool(content_url(item.url, result.target_url)) and any(
-            safe_url(item.url) == safe_url(link["url"]) for link in links
+            content_identity(item.url) == content_identity(link["url"]) for link in links
         )
-        matched_title = bool(normalized(item.title)) and (any(
-            normalized(item.title) in text for text in visible
-        ) or any(normalized(item.title) == normalized(link.get("text")) for link in links))
+        matched_title = bool(normalized(item.title)) and (
+            any(normalized(item.title) in text for text in visible)
+            or any(normalized(item.title) == normalized(link.get("text")) for link in links)
+        )
         urls += matched_url
         titles += matched_title
         if not matched_url:
             mismatch(f"$.items[{index}].url")
         if not matched_title:
             mismatch(f"$.items[{index}].title")
+        details = [
+            v
+            for v in cited
+            if content_identity(v.get("source_url")) == content_identity(item.url)
+            or content_identity(v.get("requested_url")) == content_identity(item.url)
+        ]
+        if item.author and not any(
+            normalized(item.author)
+            in normalized(str(v.get("text", "")) + " " + " ".join(v.get("authors") or []))
+            for v in cited
+        ):
+            mismatch(f"$.items[{index}].author")
+        if item.published_at is not None:
+            evidence = item.published_evidence
+            date = publication_date(evidence)
+            edited_only = (
+                bool(evidence)
+                and any(
+                    ("编辑于" in line or "更新于" in line) and evidence in line
+                    for value in details
+                    for line in (value.get("text") or "").splitlines()
+                )
+                and not any(evidence in (value.get("dates") or []) for value in details)
+            )
+            if (
+                edited_only
+                or (evidence and ("编辑于" in evidence or "更新于" in evidence))
+                or not date
+                or date != item.published_at
+                or not valid_publication(date, now())
+                or not any(
+                    normalized(evidence) in normalized(v.get("text"))
+                    or evidence in (v.get("dates") or [])
+                    or normalized(evidence) == normalized(v.get("publication_text"))
+                    for v in details
+                )
+            ):
+                mismatch(f"$.items[{index}].published_at")
+        if urlsplit(item.url).hostname == "www.bilibili.com":
+            ready = [v for v in details if v.get("description_present")]
+            if ready and item.introduction_kind != "video_description":
+                mismatch(f"$.items[{index}].introduction")
+            if not ready and result.status == "succeeded":
+                mismatch(f"$.items[{index}].introduction")
+            for value in details:
+                explicit = publication_date(value.get("publication_text"))
+                if (
+                    explicit
+                    and valid_publication(explicit, now())
+                    and item.published_at != explicit
+                ):
+                    mismatch(f"$.items[{index}].published_at")
+        if (
+            any(len(normalized(v.get("body"))) >= 80 for v in details)
+            and (urlsplit(item.url).hostname or "").endswith("zhihu.com")
+            and item.introduction_kind != "generated"
+            and result.status == "succeeded"
+        ):
+            mismatch(f"$.items[{index}].introduction")
+        body_chunks = sorted(
+            [v for v in details if isinstance(v.get("body_total"), int)],
+            key=lambda v: v.get("body_offset") or 0,
+        )
+        body_end = 0
+        for chunk in body_chunks:
+            if (chunk.get("body_offset") or 0) > body_end:
+                break
+            body_end = max(body_end, (chunk.get("body_offset") or 0) + len(chunk.get("body") or ""))
+        body_complete = not body_chunks or body_end >= max(v["body_total"] for v in body_chunks)
+        if item.introduction_kind == "generated" and not body_complete:
+            mismatch(f"$.items[{index}].introduction")
+        if item.introduction_kind == "generated":
+            if (
+                not (urlsplit(item.url).hostname or "").endswith("zhihu.com")
+                or not any(
+                    len(normalized(v.get("body"))) >= 80
+                    and any(
+                        block.type == "text"
+                        and len(normalized(block.text)) >= 80
+                        and normalized(block.text) in normalized(v.get("body"))
+                        for block in item.blocks
+                    )
+                    for v in details
+                )
+                or not item.introduction
+                or not 20 <= len(item.introduction) <= 160
+            ):
+                mismatch(f"$.items[{index}].introduction")
+        elif item.introduction_kind == "video_description":
+            if (
+                urlsplit(item.url).hostname != "www.bilibili.com"
+                or not details
+                or not any(
+                    normalized(item.introduction) == normalized(v.get("description"))
+                    for v in details
+                )
+            ):
+                mismatch(f"$.items[{index}].introduction")
+        elif item.introduction is not None:
+            mismatch(f"$.items[{index}].introduction")
         for block_index, block in enumerate(item.blocks):
             if block.type == "text":
                 texts += 1
@@ -68,36 +199,79 @@ def audit_content(result, observations):
                 asset = next(asset for asset in result.assets if asset.id == block.asset_id)
                 matched_media = any(
                     safe_url(asset.url) == safe_url(image["url"])
-                    for value in cited for image in value.get("images", [])
+                    for value in cited
+                    for image in value.get("images", [])
                 )
                 media_matches += matched_media
                 if not matched_media:
                     mismatch(f"$.items[{index}].blocks[{block_index}].asset_id")
     return {
-        "scope": "cited_bounded_observations", "items": len(result.items),
-        "url_matches": urls, "title_matches": titles,
-        "text_blocks": texts, "text_matches": text_matches,
-        "media_blocks": media, "media_matches": media_matches,
+        "scope": "cited_bounded_observations",
+        "items": len(result.items),
+        "url_matches": urls,
+        "title_matches": titles,
+        "text_blocks": texts,
+        "text_matches": text_matches,
+        "media_blocks": media,
+        "media_matches": media_matches,
         "errors": errors[:50],
-        "matched": urls == titles == len(result.items)
-        and texts == text_matches and media == media_matches,
+        "matched": not errors
+        and urls == titles == len(result.items)
+        and texts == text_matches
+        and media == media_matches,
     }
 
 
 def article_entries(result):
     entries = []
     for item in result.items:
-        body = item.plain_text()
-        if item.content_extent == "summary" and body:
-            body = "页面摘要（非完整正文）\n\n" + body
+        introduction = item.introduction or ""
+        body = introduction
+        if body:
+            body = (
+                ("视频简介" if item.introduction_kind == "video_description" else "文章简介")
+                + "\n\n"
+                + body
+            )
         # Text blocks are plain text. Escape HTML instead of interpreting page/model markup.
-        html = "".join("<p>" + escape(part).replace("\n", "<br>") + "</p>"
-                       for part in body.split("\n\n")) if body else None
-        entries.append({
-            "dedupe_key": hashlib.sha256(safe_url(item.url).encode()).hexdigest(),
-            "title": item.title or "无标题", "url": safe_url(item.url),
-            "author": item.author, "published_at": item.published_at,
-            "summary": item.plain_text()[:2000], "content_html": html,
-            "content_text": body or None, "content_source": "web" if body else "none",
-        })
-    return {"title": result.page_title, "entries": entries}
+        html = (
+            "".join(
+                "<p>" + escape(part).replace("\n", "<br>") + "</p>" for part in body.split("\n\n")
+            )
+            if body
+            else None
+        )
+        entries.append(
+            {
+                "dedupe_key": hashlib.sha256(
+                    (
+                        "https://"
+                        + (urlsplit(item.url).hostname or "")
+                        + urlsplit(item.url).path.rstrip("/")
+                    ).encode()
+                ).hexdigest(),
+                "title": item.title or "无标题",
+                "url": "https://"
+                + (urlsplit(item.url).hostname or "")
+                + urlsplit(item.url).path.rstrip("/"),
+                "author": item.author,
+                "published_at": item.published_at,
+                "browser_metadata": {
+                    "publication_verified": item.published_at is not None,
+                    "watermark_eligible": result.status == "succeeded",
+                    "published_evidence": item.published_evidence,
+                    "introduction_kind": item.introduction_kind,
+                    "introduction_verified": item.introduction_kind is not None,
+                    "model": "gpt-6.1-sol",
+                },
+                "summary": introduction,
+                "content_html": html,
+                "content_text": body,
+                "content_source": "web" if body else "none",
+            }
+        )
+    return {
+        "title": result.source_author,
+        "entries": entries,
+        "scan_completed": result.status == "succeeded",
+    }

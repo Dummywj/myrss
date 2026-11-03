@@ -1,58 +1,57 @@
 #!/usr/bin/env python3
-"""Offline RPC fixture: never imports Pi or calls a model."""
+"""Offline RPC fixture: never starts Codex or calls a model."""
 import json
 import os
-import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-mode = os.getenv("FAKE_PI_MODE", "success")
+mode = os.getenv("FAKE_CODEX_MODE", "success")
 assert "MYRSS_DATABASE_URL" not in os.environ
-argv = sys.argv[1:]
-expected = {"browser_open_target", "browser_read_page", "browser_wait", "browser_scroll",
-            "browser_network", "browser_validate_result", "browser_submit_result"}
-assert argv[argv.index("--tools") + 1].split(",") == list(expected) or set(
-    argv[argv.index("--tools") + 1].split(",")) == expected
-for flag in ["--no-builtin-tools", "--no-extensions", "--no-session", "--offline", "--no-mcp",
-             "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-approve"]:
-    assert flag in argv
-assert Path(argv[argv.index("-e") + 1]).name == "pi-extension.ts"
-assert argv[argv.index("--provider") + 1] == "deepseek"
-assert argv[argv.index("--model") + 1] == "deepseek-v4-pro"
+assert sys.argv[1:] == ["app-server", "--listen", "stdio://"]
+sequence = 100
 
 
 def send(event):
+    kind = event.get("type")
+    if kind == "message_update":
+        event = {"method": "item/agentMessage/delta", "params": {"delta": event["assistantMessageEvent"]["delta"]}}
+    elif kind == "agent_settled":
+        event = {"method": "turn/completed", "params": {"turn": {"id": "turn", "status": "completed"}}}
+    elif kind == "tool_execution_start":
+        event = {"method": "item/started", "params": {"item": {"type": "commandExecution"}}}
+    elif kind:
+        return
     print(json.dumps(event, ensure_ascii=False), flush=True)
 
 
 def call(method, args=None):
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.connect(os.environ["MYRSS_BROWSER_SOCKET"])
-        request = {"capability": os.environ["MYRSS_BROWSER_CAPABILITY"],
-                   "method": method, "args": args or {}}
-        connection.sendall(json.dumps(request).encode() + b"\n")
-        raw = bytearray()
-        while not raw.endswith(b"\n"):
-            chunk = connection.recv(65536)
-            if not chunk:
-                raise RuntimeError("closed")
-            raw.extend(chunk)
-        return json.loads(raw)
+    global sequence
+    sequence += 1
+    send({"id": sequence, "method": "item/tool/call", "params": {
+        "threadId": "thread", "turnId": "turn", "callId": str(sequence),
+        "tool": method.removeprefix("browser."), "namespace": "myrss_browser", "arguments": args or {}}})
+    response = json.loads(sys.stdin.buffer.readline())
+    return {"ok": response["result"]["success"],
+            "data": json.loads(response["result"]["contentItems"][0]["text"])}
 
 
 if mode == "stdin_blocked":
     time.sleep(60)
-call("runner.ready", {"tools": sorted(expected)})
 for line in sys.stdin.buffer:
     command = json.loads(line)
-    if command["type"] != "prompt":
-        send({"type": "response", "success": True})
+    if command.get("method") == "initialize":
+        send({"id": 1, "result": {"userAgent": "myrss_browser/0.166.0 (offline fixture)"}})
         continue
-    task = json.loads(command["message"])["task"]
-    send({"type": "response", "command": "prompt", "success": True,
-          "data": {"disposition": "started"}})
+    if command.get("method") == "thread/start":
+        assert command["params"]["model"] == "gpt-6.1-sol"
+        send({"id": 2, "result": {"model": "gpt-6.1-sol", "thread": {"id": "thread"}}})
+        continue
+    if command.get("method") != "turn/start":
+        continue
+    task = json.loads(command["params"]["input"][0]["text"])["task"]
+    send({"id": 3, "result": {"turn": {"id": "turn"}}})
     if mode == "rpc_bash":
         send({"type": "tool_execution_start", "toolName": "bash", "args": {"command": "id"}})
     opened = call("browser.open_target")

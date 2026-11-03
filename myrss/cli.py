@@ -78,7 +78,7 @@ def main():
     revoke = commands.add_parser("token-revoke")
     revoke.add_argument("id")
     commands.add_parser("worker")
-    commands.add_parser("browser-worker", help="Opt-in host worker using existing Pi and Chrome")
+    commands.add_parser("browser-worker", help="Opt-in host worker using Codex gpt-6.1-sol and existing Chrome")
     commands.add_parser("status")
     commands.add_parser("cleanup")
     mode_command = commands.add_parser("feed-mode")

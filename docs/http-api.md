@@ -192,9 +192,9 @@ Authorization: Bearer <token>
 }
 ```
 
-文章默认按不可变的 `(first_seen_at DESC, id DESC)` 排序，避免源修改发布时间造成翻页移动；不是按源发布时间排序。limit 默认 50、最多 200。游标绑定用户、筛选条件、初始查询上界和排序位置，更改筛选需重新查询；非法游标返回 400。排序上界阻止后续新文章插入当前翻页窗口，但未读 / 收藏改变或退订仍会改变结果集合，不承诺完整快照。无更多数据返回 next_cursor=null。
+文章默认按 `(coalesce(is_read,false) ASC, published_at DESC NULLS LAST, id ASC)` 排序；未知发表时间保留 null，first_seen_at 仅用于游标窗口上界，不代替发表时间。limit 默认 50、最多 200。版本 2 游标绑定用户、全部筛选、初始查询上界、状态版本和排序位置；旧格式/非法游标和状态写后沿用的游标统一返回 400 invalid_cursor。客户端状态写成功后应丢弃分页游标、重新加载首屏。后续新文章不会插入当前窗口，但 metadata 时间回填、退订仍可能改变集合，不承诺完整快照。无更多数据返回 next_cursor=null。
 
-详情接口在列表字段上增加 `content_html`、`content_text`、`content_source`。正文可为 null；`content_source` 为 `feed|web|none`，默认 RSS 路径产生 feed 或 none；可选宿主浏览器 Worker 的原文摘录可产生 web，列表摘要在正文中明确标记“页面摘要（非完整正文）”。content_html 必须经过服务端净化，原文链接供用户跳转；列表不传完整 HTML。退订后的收藏文章 subscription_id 可为 null。
+详情接口在列表字段上增加 `content_html`、`content_text`、`content_source`。正文可为 null；`content_source` 为 `feed|web|none`，默认 RSS 路径产生 feed 或 none；可选宿主 Codex 浏览器 Worker 产生 web 简介：知乎从实际正文理解生成文章简介，B站复制真实视频简介；summary 仅简介本身，content_text 可带“文章简介”或“视频简介”开头，无视频简介时 summary/content_text 均为空字符串。content_html 必须经过服务端净化，原文链接供用户跳转；列表不传完整 HTML。退订后的收藏文章 subscription_id 可为 null。
 
 ```http
 PATCH /api/v1/articles/article_01/state HTTP/1.1

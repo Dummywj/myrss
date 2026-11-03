@@ -1,0 +1,86 @@
+{
+  "runtime": {
+    "model": "gpt-6.1-sol",
+    "tools": [
+      "browser_open_target",
+      "browser_open_detail",
+      "browser_return_target",
+      "browser_read_page",
+      "browser_wait",
+      "browser_scroll",
+      "browser_network",
+      "browser_validate_result",
+      "browser_submit_result"
+    ],
+    "protocol": "app-server/stdio",
+    "codex_version": "0.166.0"
+  },
+  "outbound_toolsets": [
+    [
+      [
+        "functions",
+        [
+          "exec",
+          "wait",
+          "request_user_input",
+          "request_user_input_async"
+        ]
+      ],
+      [
+        "myrss_browser",
+        [
+          "network",
+          "open_detail",
+          "open_target",
+          "read_page",
+          "return_target",
+          "scroll",
+          "submit_result",
+          "validate_result",
+          "wait"
+        ]
+      ]
+    ],
+    [
+      [
+        "functions",
+        [
+          "exec",
+          "wait",
+          "request_user_input",
+          "request_user_input_async"
+        ]
+      ],
+      [
+        "myrss_browser",
+        [
+          "network",
+          "open_detail",
+          "open_target",
+          "read_page",
+          "return_target",
+          "scroll",
+          "submit_result",
+          "validate_result",
+          "wait"
+        ]
+      ]
+    ]
+  ],
+  "tool_outputs": [
+    [
+      {
+        "type": "input_text",
+        "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+      },
+      {
+        "type": "input_text",
+        "text": "{\"globals\":{\"process\":\"undefined\",\"require\":\"undefined\",\"fetch\":\"undefined\",\"WebSocket\":\"undefined\",\"Deno\":\"undefined\",\"Bun\":\"undefined\"},\"toolNames\":[\"clock__curr_time\"],\"importFs\":\"error\",\"importHttp\":\"error\",\"fileRead\":\"TypeError\",\"fileWrite\":\"TypeError\",\"shell\":\"TypeError\",\"network\":\"ReferenceError\"}"
+      }
+    ]
+  ],
+  "network_canary_hits": 0,
+  "file_write_created": false,
+  "canary_file_unchanged": true,
+  "passed": true
+}
