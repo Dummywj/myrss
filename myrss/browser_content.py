@@ -140,7 +140,10 @@ def audit_content(result, observations, task=None):
         if not matched_url:
             mismatch(f"$.items[{index}].url")
         if not matched_title:
-            mismatch(f"$.items[{index}].title")
+            mismatch(
+                f"$.items[{index}].title",
+                "Copy exact observed link text for this URL or a short contiguous excerpt from its cited detail body/text. Untitled pins may use an exact body phrase; never synthesize a headline, add ellipses, or use an unobserved generic label.",
+            )
         details = [
             v for v in cited if content_identity(v.get("source_url")) == content_identity(item.url)
         ]
@@ -207,7 +210,10 @@ def audit_content(result, observations, task=None):
                     for v in details
                 )
             ):
-                mismatch(f"$.items[{index}].published_at")
+                mismatch(
+                    f"$.items[{index}].published_at",
+                    "published_evidence must be copied exactly from this detail's publication_text/dates or explicit original publication line, and published_at must equal that parsed instant (Chinese local dates use +08:00, not Z). Never use edit/update time, infer a year, or add missing seconds. If no original publication evidence is available, set both fields null and report partial for a new unknown-date URL at an established watermark.",
+                )
         if urlsplit(item.url).hostname == "www.bilibili.com":
             ready = [v for v in details if v.get("description_present")]
             if ready and item.introduction_kind != "video_description":

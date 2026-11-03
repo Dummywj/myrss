@@ -30,6 +30,8 @@ Use assigned URL to open_detail even if not present in visible listing. First co
 remain when a limit is reached, report partial/extraction_incomplete, never completed. Pinned old posts
 do not establish that the listing is exhausted. No updates is a valid succeeded result with zero items.
 Use title/link/author exactly observed.
+For untitled Zhihu pins, title is a short EXACT contiguous phrase from observed detail body;
+do not synthesize a headline, append ellipses, or treat the browser title as observed body text.
 Each item's author must exactly match its detail authors nodes, never title/body/footer or generic meta.
 For Bili joint uploads, prefer source_author when it is explicitly present among the detail authors.
 If author nodes have not rendered, wait/read again; if still unavailable use partial and author=null.

@@ -432,3 +432,30 @@ def test_institutional_profile_redirect_requires_same_slug():
     assert profile_identity(
         "https://www.zhihu.com/people/deepseek-75/activities"
     ) != profile_identity("https://www.zhihu.com/org/other")
+
+
+def test_untitled_pin_uses_real_body_phrase_and_original_china_time():
+    value, detail = sample()
+    item = value["items"][0]
+    item.update(
+        url="https://www.zhihu.com/pin/123",
+        title="模型对比：A &gt; B…",
+        published_at="2026-10-22T12:00:00Z",
+        published_evidence="发布于2026-10-22 12:00",
+    )
+    body = "模型对比：A > B，以下是实际测试得到的完整观察与个人判断。" * 4
+    item["blocks"] = [{"type": "text", "text": body}]
+    detail.update(
+        source_url=item["url"],
+        body=body,
+        title=item["title"],
+        text="真实作者",
+        publication_text=item["published_evidence"],
+        links=[{"url": item["url"], "text": item["published_evidence"]}],
+    )
+    report = audit_content(BrowserResult.model_validate(value), evidence(value, detail=detail))
+    assert {e["path"] for e in report["errors"]} >= {"$.items[0].title", "$.items[0].published_at"}
+    item.update(title="模型对比：A > B", published_at=publication_date(item["published_evidence"]))
+    assert audit_content(BrowserResult.model_validate(value), evidence(value, detail=detail))[
+        "matched"
+    ]
