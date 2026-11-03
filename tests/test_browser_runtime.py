@@ -485,6 +485,10 @@ def test_content_error_can_be_repaired_in_same_three_attempt_budget(runtime):
     assert report.validation["attempts_remaining"] == 1
     assert report.validation["content_audit"]["text_matches"] == 1
     assert report.result.items[0].plain_text() == "离线正文 <script>bad</script>"
+    history = report.summary()["validation_history"]
+    assert len(history) == 2 and not history[0]["valid"] and history[1]["valid"]
+    assert history[0]["errors"][0]["path"] == "$.items[0].blocks[0].text"
+    assert history[1]["attempts_remaining"] == 1
 
 
 def test_codex_fixed_model_and_browser_dynamic_tools():

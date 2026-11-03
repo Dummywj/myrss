@@ -358,6 +358,7 @@ class BrowserGateway:
         self.previous_tool_end = time.monotonic()
         self.content_observations = {} if content_observations is None else content_observations
         self.last_validation = None
+        self.validation_history = []
         self.submitted_result = None
         self.final_url = None
         self.opened = False
@@ -471,6 +472,18 @@ class BrowserGateway:
                     ],
                     candidate_sha256=None,
                 )
+            self.validation_history.append(
+                {
+                    key: self.last_validation.get(key)
+                    for key in (
+                        "candidate_sha256",
+                        "valid",
+                        "errors",
+                        "attempts_remaining",
+                        "content_audit",
+                    )
+                }
+            )
             return self.last_validation
         if name == "browser.submit_result":
             if not isinstance(args["candidate_ref"], str) or len(args["candidate_ref"]) != 64:

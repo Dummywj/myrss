@@ -40,6 +40,9 @@ read_page automatically returns the NEXT fixed body chunk while body_truncated=t
 body_truncated=false, do not re-read the completed final chunk or wait unnecessarily; cite ALL chunks, and only then synthesize the introduction. If the budget cannot
 cover the complete body, report partial with introduction=null, do not call a prefix the full article.
 blocks contain EXACT observed detail body excerpts (80-500 characters for generated Zhihu introductions),
+or the ENTIRE completely read body if it is only 20-79 characters. Never use a short prefix of a longer
+body as this exception. Bodies shorter than 20 characters cannot support the requested introduction;
+leave it null and explain the real short-body limitation without padding invented details.
 not generated prose. Zhihu: understand the actual article/answer body, synthesize a Chinese introduction
 of about 40-80 characters into introduction, introduction_kind=generated. Do not invent unread bodies;
 if blocked, leave introduction null and report extraction_incomplete. Bilibili: read actual video page
@@ -96,6 +99,7 @@ class RunReport:
     runtime_evidence: dict | None = None
     execution_metrics: dict | None = None
     execution_reason: str | None = None
+    validation_history: list[dict] | None = None
 
     def summary(self):
         # No model prose, page content or raw subprocess diagnostics. The manifest
@@ -109,6 +113,7 @@ class RunReport:
             "execution_error": self.execution_error,
             "execution_reason": self.execution_reason,
             "validation": self.validation,
+            "validation_history": self.validation_history,
             "observations": len(self.observations),
             "document_evidence": [
                 {"id": item["id"], "url": item["url"], **item["document"]}
@@ -269,4 +274,5 @@ def run_browser(
             "tools": gateway.metrics if gateway else [],
         },
         execution_reason,
+        gateway.validation_history if gateway else [],
     )

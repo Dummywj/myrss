@@ -50,13 +50,16 @@ def audit_content(result, observations, task=None):
     urls = titles = texts = text_matches = media = media_matches = 0
     errors = []
 
-    def mismatch(path):
+    def mismatch(path, message=None):
         errors.append(
             {
                 "path": path,
                 "code": "content_mismatch",
-                "message": "Copy an exact title/link/text excerpt from cited read_page data; "
-                "do not paraphrase or add ellipses. Use none and empty blocks for link-only items.",
+                "message": message
+                or (
+                    "Copy an exact title/link/text excerpt from cited read_page data; "
+                    "do not paraphrase or add ellipses. Use none and empty blocks for link-only items."
+                ),
             }
         )
 
@@ -206,24 +209,39 @@ def audit_content(result, observations, task=None):
             and any(v.get("body_truncated") is False for v in body_chunks)
         )
         if item.introduction_kind == "generated" and not body_complete:
-            mismatch(f"$.items[{index}].introduction")
+            mismatch(
+                f"$.items[{index}].introduction",
+                "Read and cite all contiguous body ranges from one document generation before generating an introduction.",
+            )
         if item.introduction_kind == "generated":
+
+            def supports_introduction(value, block):
+                if block.type != "text":
+                    return False
+                body, quote = normalized(value.get("body")), normalized(block.text)
+                if len(body) >= 80:
+                    return len(quote) >= 80 and quote in body
+                return (
+                    20 <= len(body) < 80
+                    and quote == body
+                    and value.get("body_offset") == 0
+                    and type(value.get("body_total")) is int
+                    and value.get("body_end") == value["body_total"]
+                    and value.get("body_truncated") is False
+                )
+
             if (
                 not (urlsplit(item.url).hostname or "").endswith("zhihu.com")
                 or not any(
-                    len(normalized(v.get("body"))) >= 80
-                    and any(
-                        block.type == "text"
-                        and len(normalized(block.text)) >= 80
-                        and normalized(block.text) in normalized(v.get("body"))
-                        for block in item.blocks
-                    )
-                    for v in details
+                    any(supports_introduction(v, block) for block in item.blocks) for v in details
                 )
                 or not item.introduction
                 or not 20 <= len(item.introduction) <= 160
             ):
-                mismatch(f"$.items[{index}].introduction")
+                mismatch(
+                    f"$.items[{index}].introduction",
+                    "A generated introduction must be 20..160 characters. Cite an exact detail BODY excerpt of at least 80 characters; for a complete 20..79-character body, quote the ENTIRE body with a confirmed complete range. A short prefix of a longer body is insufficient. Generated prose is not the evidence block.",
+                )
         elif item.introduction_kind == "video_description":
             if (
                 urlsplit(item.url).hostname != "www.bilibili.com"

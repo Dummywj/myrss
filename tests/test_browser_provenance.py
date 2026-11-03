@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from myrss.agent_contract import BrowserResult
 from myrss.browser_content import article_entries, audit_content
 from myrss.browser_dates import publication_date
@@ -282,3 +284,45 @@ def test_unknown_new_date_at_watermark_cannot_claim_completed_scan():
     assert audit_content(BrowserResult.model_validate(value), {"detail": observation}, task)[
         "matched"
     ]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "complete",
+        "short_prefix",
+        "long_body_prefix",
+        "truncated",
+        "missing_end",
+        "not_from_zero",
+        "too_short",
+    ],
+)
+def test_complete_short_body_exception_requires_whole_confirmed_body(case):
+    value, observation = sample()
+    body = "真实短正文包含完整观点，说明作者退出学术圈的三个阶段以及个人近况。"
+    observation.update(
+        body=body,
+        body_offset=0,
+        body_end=len(body),
+        body_total=len(body),
+        body_truncated=False,
+        document_time_origin=100,
+    )
+    value["items"][0]["blocks"] = [{"type": "text", "text": body}]
+    if case == "short_prefix":
+        value["items"][0]["blocks"][0]["text"] = body[:20]
+    elif case == "long_body_prefix":
+        observation.update(body=body * 4, body_end=len(body) * 4, body_total=len(body) * 4)
+    elif case == "truncated":
+        observation.update(body_total=len(body) + 10, body_truncated=True)
+    elif case == "missing_end":
+        observation.pop("body_end")
+    elif case == "not_from_zero":
+        observation.update(body_offset=1, body_end=len(body) + 1, body_total=len(body) + 1)
+    elif case == "too_short":
+        observation.update(body="真实仅有七个字", body_end=7, body_total=7)
+        value["items"][0]["blocks"][0]["text"] = observation["body"]
+    assert audit_content(BrowserResult.model_validate(value), {"detail": observation})[
+        "matched"
+    ] is (case == "complete")
