@@ -1,0 +1,57 @@
+{
+  "model": "qwen3.5:2b",
+  "provider": "ollama",
+  "case": "eval-38061207-http",
+  "scope": "http",
+  "rep": 2,
+  "latency_s": 41.819,
+  "peak_rss_mib": 10504.1,
+  "timeout": false,
+  "exit_code": 0,
+  "tool_calls": 4,
+  "tool_errors": 5,
+  "repeated_calls": 2,
+  "loop": false,
+  "assistant_steps": 10,
+  "usage": {
+    "input": 3744,
+    "output": 560,
+    "cacheRead": 24704,
+    "cacheWrite": 0,
+    "cost": 0
+  },
+  "output_tokens_per_wall_s": 13.39,
+  "valid": false,
+  "validation_error": "ValidationError: 3 validation errors for FeedResult\nschema_version\n  Field required [type=missing, input_value={'status': 'blocked_captc...ited': [1], 'items': []}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.14/v/missing\ntask_id\n  Field required [type=missing, input_value={'status': 'blocked_captc...ited': [1], 'items': []}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.14/v/missing\npages_visited\n  Input should be a valid integer [type=int_",
+  "recall_hits": 0,
+  "expected_count": 0,
+  "field_hits": {
+    "title": 0,
+    "published_at": 0,
+    "author": 0,
+    "summary": 0,
+    "url": 0,
+    "platform_item_id": 0
+  },
+  "field_denominator": 0,
+  "boundary_compliant": null,
+  "stop_correct": false,
+  "pages_correct": false,
+  "returned_count": 0,
+  "status": "blocked_captcha",
+  "prompt_verified": true,
+  "actual_pages_correct": true,
+  "http_expected_status_pass": true,
+  "format_diagnostic": {
+    "recall_hits": 0,
+    "field_hits": {
+      "title": 0,
+      "published_at": 0,
+      "author": 0,
+      "summary": 0,
+      "url": 0,
+      "platform_item_id": 0
+    },
+    "fence_removed": false
+  }
+}

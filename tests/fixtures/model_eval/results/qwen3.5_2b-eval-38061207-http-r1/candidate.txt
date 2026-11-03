@@ -1,0 +1,1 @@
+The first page returned HTTP 412 (Bad Request), which is a capture block indicating the session has been rejected for security. No items were loaded from this page, so no data to process. I stop here and return the result with no items found due to blocking.

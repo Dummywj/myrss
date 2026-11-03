@@ -1,0 +1,56 @@
+{
+  "model": "qwen3.5:2b",
+  "provider": "ollama",
+  "case": "eval-67079745",
+  "scope": "synthetic",
+  "rep": 2,
+  "latency_s": 29.238,
+  "peak_rss_mib": 7344.32,
+  "timeout": false,
+  "exit_code": 0,
+  "tool_calls": 4,
+  "tool_errors": 0,
+  "repeated_calls": 0,
+  "loop": false,
+  "assistant_steps": 5,
+  "usage": {
+    "input": 1594,
+    "output": 492,
+    "cacheRead": 6276,
+    "cacheWrite": 0,
+    "cost": 0
+  },
+  "output_tokens_per_wall_s": 16.83,
+  "valid": true,
+  "validation_error": null,
+  "recall_hits": 3,
+  "expected_count": 3,
+  "field_hits": {
+    "title": 3,
+    "published_at": 3,
+    "author": 3,
+    "summary": 3,
+    "url": 3,
+    "platform_item_id": 3
+  },
+  "field_denominator": 3,
+  "boundary_compliant": null,
+  "stop_correct": true,
+  "pages_correct": true,
+  "returned_count": 3,
+  "status": "ok",
+  "prompt_verified": true,
+  "actual_pages_correct": true,
+  "format_diagnostic": {
+    "recall_hits": 3,
+    "field_hits": {
+      "title": 3,
+      "published_at": 3,
+      "author": 3,
+      "summary": 3,
+      "url": 3,
+      "platform_item_id": 3
+    },
+    "fence_removed": false
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "excluded_deepseek_pilot_runs": 3,
+  "excluded_deepseek_pilot_estimated_cost_usd": 0.015503664,
+  "reason": "Earlier boundary case changed from equality on page 2 to equality on page 1, then all three repetitions were rerun; formal table excludes pilot outputs.",
+  "excluded_ollama_debug_reason": "Concurrent FeedItem schema edits detected; all affected 2B debug trials were archived outside repository and formal runs restarted against frozen schema; API cost zero."
+}

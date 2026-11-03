@@ -1,0 +1,11 @@
+```json
+{
+  "schema_version": "1.0",
+  "task_id": "eval-91-53-41-34-http",
+  "status": "ok",
+  "reason": "Empty response from source",
+  "stop_reason": "end_of_list",
+  "pages_visited": 1,
+  "items": []
+}
+```

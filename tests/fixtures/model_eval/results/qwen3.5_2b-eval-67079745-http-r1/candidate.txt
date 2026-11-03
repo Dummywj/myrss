@@ -1,0 +1,1 @@
+The initial request encountered HTTP 412 (Blocked). I need to return a blocked_captcha response since the API is blocking due to a security policy and I cannot extract content without navigating further pages. The task description indicates that if HTTP 412/403 is a challenge, I should return blocked_captcha with no items.

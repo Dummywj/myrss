@@ -1,0 +1,39 @@
+```json
+{
+  "schema_version": "1.0",
+  "task_id": "eval-67079745",
+  "status": "ok",
+  "reason": "",
+  "stop_reason": "end_of_list",
+  "pages_visited": 3,
+  "items": [
+    {
+      "title": "离线测试 1：模型与工具",
+      "published_at": "2026-10-30T08:00:00+00:00",
+      "author": "玄离199",
+      "summary": "受控夹具第 1 条，测试中文字段提取。",
+      "url": "https://www.bilibili.com/video/BV1Eval3000",
+      "platform_item_id": "eval-67079745-1",
+      "content_type": "video"
+    },
+    {
+      "title": "离线测试 2：模型与工具",
+      "published_at": "2026-10-29T08:00:00+00:00",
+      "author": "玄离199",
+      "summary": "受控夹具第 2 条，测试中文字段提取。",
+      "url": "https://www.bilibili.com/video/BV1Eval3001",
+      "platform_item_id": "eval-67079745-2",
+      "content_type": "video"
+    },
+    {
+      "title": "离线测试 3：模型与工具",
+      "published_at": "2026-10-28T08:00:00+00:00",
+      "author": "玄离199",
+      "summary": "受控夹具第 3 条，测试中文字段提取。",
+      "url": "https://www.bilibili.com/video/BV1Eval3002",
+      "platform_item_id": "eval-67079745-3",
+      "content_type": "video"
+    }
+  ]
+}
+```

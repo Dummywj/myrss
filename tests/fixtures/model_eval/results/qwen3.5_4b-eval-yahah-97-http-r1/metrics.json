@@ -1,0 +1,59 @@
+{
+  "fixture_sha256": "79e871d929425dfa14b67eac4294f9cc1f5753d5564d5feafe34a51309c57ced",
+  "contract_sha256": "ea9fb68b72fd4fba2856842045a1a95a850726b5cf49b9bb52d704c8633026b3",
+  "model": "qwen3.5:4b",
+  "provider": "ollama",
+  "case": "eval-yahah-97-http",
+  "scope": "http",
+  "rep": 1,
+  "latency_s": 16.243,
+  "peak_rss_mib": 12296.48,
+  "timeout": false,
+  "exit_code": 0,
+  "tool_calls": 3,
+  "tool_errors": 0,
+  "repeated_calls": 1,
+  "loop": false,
+  "assistant_steps": 4,
+  "usage": {
+    "input": 1189,
+    "output": 115,
+    "cacheRead": 4075,
+    "cacheWrite": 0,
+    "cost": 0
+  },
+  "output_tokens_per_wall_s": 7.08,
+  "valid": true,
+  "validation_error": null,
+  "recall_hits": 0,
+  "expected_count": 0,
+  "field_hits": {
+    "title": 0,
+    "published_at": 0,
+    "author": 0,
+    "summary": 0,
+    "url": 0,
+    "platform_item_id": 0
+  },
+  "field_denominator": 0,
+  "boundary_compliant": null,
+  "stop_correct": false,
+  "pages_correct": true,
+  "returned_count": 0,
+  "status": "ok",
+  "prompt_verified": true,
+  "format_diagnostic": {
+    "recall_hits": 0,
+    "field_hits": {
+      "title": 0,
+      "published_at": 0,
+      "author": 0,
+      "summary": 0,
+      "url": 0,
+      "platform_item_id": 0
+    },
+    "fence_removed": false
+  },
+  "actual_pages_correct": true,
+  "http_expected_status_pass": true
+}

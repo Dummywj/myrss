@@ -1,25 +1,108 @@
-# Pi 浏览器采集模型评估
+# Pi 浏览器采集模型离线评估
 
-日期：2026-11-04。工作目录 `/home/yuweijie/projects/myrss-rsshub`，分支 `feature/server-rsshub-browser-worker`。本报告记录当前可复核的评估结果；由于 live 浏览器前置条件失败，模型对比尚未完成。
+报告日期：2026-11-04；实际 HTTP 与模型运行的 UTC 时间见各 manifest、environment.json 和事件。目录 `/home/yuweijie/projects/myrss-rsshub`，分支 `feature/server-rsshub-browser-worker`。本次完全没有调用 Chrome、OpenCLI 或任何 live 浏览器；只用匿名 curl 录制响应和 Pi 模型端点。没有修改生产、数据库或服务端默认模型。
 
-## 结果
+本次完成 90 次正式离线运行；契约通过率：deepseek-v4-pro 21/30，qwen3.5:2b 2/30，qwen3.5:4b 2/30。真实 HTTP 作品列表均为空或阻断，因此没有真实创作者召回证据；下述召回与字段准确率明确限定于受控夹具。
 
-| 项目 | DeepSeek | Ollama 小模型 |
-| --- | --- | --- |
-| Pi | 1.4.0，已安装 | 1.4.0；尚未配置 Ollama provider |
-| 模型 | `deepseek-v4-pro`（现有 runner 默认值） | 本机有 `qwen3.5:2b`，1.9B、Q8_0；不是任务所指的 `qwen3:2b` |
-| OpenCLI live 尝试 | 知乎 `deepseek-75` 一次，`browser_unavailable`，0 actions、0 tools、0 observations、0 items；2.66 秒 | 未运行 |
-| 标题、发布时间、作者、摘要、URL、ID 完整度 | 无条目，无法评估 | 未评估 |
-| 工具错误、步骤、延迟、token/cost | 在 Pi 启动前被阻断；模型调用 0，token/cost 0 | 未评估 |
-| 内存与 tokens/s | 不适用 | 仅记录主机总内存：28 GiB，available 18 GiB；模型推理未运行，因此无峰值内存或 tokens/s 数据 |
-| Fixture 离线工具调用 | 未运行 | 未运行 |
+## 数据与可复核范围
 
-当前 OpenCLI 组状态没有通过 runner 的安全前置检查。根据仓库既有报告，`browser_unavailable` 可能表示缺少唯一的橙色 `OpenCLI Browser` 组及其唯一空白占位页；本次没有查询 Chrome 元数据、创建/整理标签组或尝试诊断修复。此前阶段报告中曾创建过该占位组，但不能假设其现在仍存在。本次没有触碰其他标签页，也没有数据库写入、部署或生产 Compose 操作。
+五源为知乎 `yahah-97`、`91-53-41-34`、`deepseek-75`，B站 `67079745`、`38061207`。每源匿名 HTTP 先请求公开 API，再低频请求列表页或另一公开 API，共 10 次，每次间隔至少 2 秒、超时 30 秒、不登录、不附带 Cookie。知乎 API 均 HTTP 200 / `{"data": []}`，知乎列表页 403，B站两种 API 都 412。录制原文、URL、状态、时间和 SHA256 保存在 `tests/fixtures/model_eval/raw/` 与 `pages/`。不能从空响应推断创作者没有内容。仓库既有验收报告只有聚合记录，找不到可重放的创作者列表页。
 
-任务要求的五个现有知乎/B站 browser-mode 源未能逐一运行。当前仓库检出中没有名为 `server-live-retry` 的提交历史（`git log --all --grep='server-live-retry'` 无匹配）；已读 `docs/browser-stage2-report.md`，其中最新的相关 live 验收也记录了 OpenCLI 组缺失以及后续一次单独授权的采集记录。
+**因此没有取得真实作品列表，真实创作者条目召回率与字段准确率为未知。** 为继续比较工具与契约能力，另外建立明确标记 SYNTHETIC 的受控 HTML：每源 3 张虚构卡片、2 页；yahah 在第一页第二张卡片恰等于 since，必须不翻第二页；DeepSeek 与 Git源宝在第二页命中等于 since；其他两源读取两页到列表末尾。每轮应输出 11 条，3 轮共 33 条；虚构内容不代表上述账号的真实作品，不得入库。
 
-## 结论
+评估契约固定于起始提交 c826703 的 `scripts/model_eval/feed_contract_snapshot.py`（包含原始 validate_feed_result），防止并行 worker 修改共享契约导致模型收到不同 Schema；发现受影响的早期 2B 调试输出后已移出比较结果，全部正式 Ollama 运行重新执行。每模型执行完全相同的 10 个单 creator FeedTask，各重复 3 次，共 30 次（15 次受控提取 + 15 次真实 HTTP 空/阻断响应），三模型合计 90 次。工具只有 `opencli_navigate`、`opencli_read_page`、`opencli_next_page`，由 `mock-opencli.ts` 在内存中确定性返回当前夹具，无浏览器依赖、无通用 shell、无任意 URL。模型只能接触 pages，expected_items 仅外部评分读取。每次独立 Pi 临时目录、无会话、thinking off、180 秒硬超时；没有自动修补输出、去围栏或重试淘汰失败。
 
-现有证据不足以判断小模型能否完成 OpenCLI 工作，也不足以给出“完全 / 仅备用 / 完全不能”的模型能力结论。现在只能确认本机 Ollama 服务可访问且已安装 `qwen3.5:2b`；不能将它误报为 `qwen3:2b`，也没有依据拉取 4B 或评价 2B 是否不足。由于没有取得任何真实或 fixture 模型输出，严格输出模板（`title`、`published_at`、`author`、`summary`、`url`、`id`）的字段通过率为未知。
+## 模型与配置
 
-完成比较仍需先在获准的橙色 OpenCLI 标签组中恢复安全要求的唯一空白占位页，然后按每站每模型最多三次、顺序执行五个源；另需对录制页面 fixture 分别完成离线工具调用，并对齐同一输入契约与输出模板。此报告没有模型对比结论，未修改 DeepSeek 默认配置。
+Pi 1.4.0，ollama version is 0.40.13；AMD Ryzen 7 8845HS w/ Radeon 780M Graphics，16 逻辑 CPU，RAM 约 28 GiB。Ollama 原有 `qwen3.5:2b` 为 1.9B Q8_0；本次拉取 `qwen3.5:4b`，4B 为 Q4_K_M，具体 digest、大小见 environment.json。两个 Ollama 模型通过已有 provider 的 OpenAI-compatible `/v1` 运行，配置副本 `scripts/model_eval/ollama-models.json`，contextWindow=16384、maxTokens=4096、reasoning_effort=none；这是 Pi 的上下文声明，Ollama 实际加载 context_length 以 `ollama-runtime-*.json` 的本机服务记录为准（2B 为 8192）。
+
+用户级 `~/.pi/agent/models.json` 只更新 Ollama 两模型；没有改 Pi settings.json（本机原默认为 codex-relay）。本评估显式选择 `deepseek/deepseek-v4-pro`，服务端 runner 的 DeepSeek 默认保持原样。API key、认证文件与环境变量未进入仓库或日志。
+
+## 契约、召回与字段
+
+结构通过率直接对原始最终文本调用 `validate_feed_result`，因此代码围栏、额外字段、错误 task_id、越界/重复条目均失败。召回和字段按可解析 JSON 的 items 对照 ground truth，以 ID 或 canonical URL 匹配条目；输出即使有额外字段或被任务边界拒绝，其中正确匹配的条目仍可计入召回，因此召回并不等于可入库比例。字段分母为所有预期条目，缺失或不可解析项计错；时间按带时区 datetime 等值比较，其余字段逐字比较。真实 HTTP 夹具没有作品 ground truth，不计入字段分母。
+
+| 模型 | 全部契约通过 | 受控提取通过 | HTTP 夹具通过 | 受控召回 | since 合规 |
+| --- | --- | --- | --- | --- | --- |
+| deepseek-v4-pro | 21/30 (70.0%) | 10/15 (66.7%) | 11/15 (73.3%) | 26/33 (78.8%) | 3/9 (33.3%) |
+| qwen3.5:2b | 2/30 (6.7%) | 2/15 (13.3%) | 0/15 (0.0%) | 17/33 (51.5%) | 0/9 (0.0%) |
+| qwen3.5:4b | 2/30 (6.7%) | 0/15 (0.0%) | 2/15 (13.3%) | 0/33 (0.0%) | 0/9 (0.0%) |
+
+since 合规同时要求所有输出严格新于 since、stop_reason 正确，且工具实际读取页集合不越过边界；不可解析响应计不合规。
+
+| 模型 | title | published_at | author | summary | url | platform_item_id |
+| --- | --- | --- | --- | --- | --- | --- |
+| deepseek-v4-pro | 26/33 (78.8%) | 26/33 (78.8%) | 26/33 (78.8%) | 26/33 (78.8%) | 26/33 (78.8%) | 26/33 (78.8%) |
+| qwen3.5:2b | 17/33 (51.5%) | 15/33 (45.5%) | 17/33 (51.5%) | 17/33 (51.5%) | 17/33 (51.5%) | 17/33 (51.5%) |
+| qwen3.5:4b | 0/33 (0.0%) | 0/33 (0.0%) | 0/33 (0.0%) | 0/33 (0.0%) | 0/33 (0.0%) | 0/33 (0.0%) |
+
+另列格式诊断：只在整个响应恰为一个 Markdown JSON 围栏时移除围栏，再对 JSON 条目独立评分；原始契约通过率、主表召回和最终判定完全保留。此表帮助区分提取内容与输出格式，不能作为服务端接收凭据。
+
+| 模型（去单层围栏诊断） | 召回 | title | published_at | author | summary | url | platform_item_id |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| deepseek-v4-pro | 30/33 (90.9%) | 30/33 (90.9%) | 30/33 (90.9%) | 30/33 (90.9%) | 30/33 (90.9%) | 30/33 (90.9%) | 30/33 (90.9%) |
+| qwen3.5:2b | 23/33 (69.7%) | 23/33 (69.7%) | 21/33 (63.6%) | 23/33 (69.7%) | 23/33 (69.7%) | 23/33 (69.7%) | 23/33 (69.7%) |
+| qwen3.5:4b | 31/33 (93.9%) | 31/33 (93.9%) | 29/33 (87.9%) | 31/33 (93.9%) | 31/33 (93.9%) | 31/33 (93.9%) | 31/33 (93.9%) |
+
+## 工具、耗时、资源与成本
+
+| 模型 | 工具错误 / 总调用 | 重复调用 / 循环任务 | 平均 assistant 步数 / 工具步数 | 平均 / P50 / 最大延迟(s) | 输出 tokens/s | 峰值 RSS(MiB) | 估计 USD |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| deepseek-v4-pro | 13/110 | 11/0 | 4.70/3.67 | 7.19/6.93/10.64 | 50.33 | 198 | 0.138106 |
+| qwen3.5:2b | 19/121 | 31/1 | 5.20/4.03 | 24.47/24.39/56.27 | 14.99 | 10812 | 0.000000 |
+| qwen3.5:4b | 9/134 | 44/2 | 5.47/4.47 | 38.41/38.71/98.26 | 9.99 | 12860 | 0.000000 |
+
+以上资源与延迟涵盖每模型全部 30 次。步骤为 assistant 完成轮数与 mock 工具调用数；重复指同工具同页额外调用，循环指同工具同页超过 3 次或调用总数超过 12。错误包括未导航读页、超出末页和工具预算拒绝；这类错误没有触发真实浏览器。tokens/s 是所有已完成 assistant 输出 token / 进程端到端总墙钟时间，包含启动、工具与网络等待，**不是纯解码速度**；流中未完成消息的 token 不计，超时运行的吞吐可能低估。费用来自 Pi usage.cost 的目录估算，不是账单，表内只计 30 次正式运行；另有 3 次早期 DeepSeek 边界夹具调整前的 pilot 被排除，估计费用见 excluded-trials.json（约 $0.0155）；Ollama 0 仅指没有 API 账单，不含电费。
+
+RSS 每 250ms 采样，合计本次 Pi 进程树、Ollama server 与全部推理子进程（含 llama-server），不是整机 RAM，也不是独占内存/PSS；DeepSeek 不包含远端推理内存。本地模型顺序运行，切换前卸载本次评估的 2B 模型，未同时执行两种本地推理。2B 首次有效实验开始前模型已在被排除的调试轮中加载，故首轮不代表冷启动。
+
+| 模型 | input / cached input / output tokens | 超时 | HTTP 预期状态/空 items（空 API=ok，412=blocked_captcha） |
+| --- | --- | --- | --- |
+| deepseek-v4-pro | 66746/159616/10853 | 0 | 11/15 (73.3%) |
+| qwen3.5:2b | 52406/216825/11002 | 0 | 3/15 (20.0%) |
+| qwen3.5:4b | 59770/221929/11516 | 0 | 2/15 (13.3%) |
+
+## 每源受控结果（三次）
+
+| creator | DeepSeek 契约/召回 | 2B 契约/召回 | 4B 契约/召回 |
+| --- | --- | --- | --- |
+| yahah-97 | 1/3；2/3 (66.7%) | 0/3；0/3 (0.0%) | 0/3；0/3 (0.0%) |
+| 91-53-41-34 | 3/3；9/9 (100.0%) | 1/3；5/9 (55.6%) | 0/3；0/9 (0.0%) |
+| deepseek-75 | 2/3；4/6 (66.7%) | 0/3；6/6 (100.0%) | 0/3；0/6 (0.0%) |
+| 67079745 | 3/3；9/9 (100.0%) | 1/3；6/9 (66.7%) | 0/3；0/9 (0.0%) |
+| 38061207 | 1/3；2/6 (33.3%) | 0/3；0/6 (0.0%) | 0/3；0/6 (0.0%) |
+
+## 判定与限制
+
+采用保守的本次离线判定口径：受控契约与召回至少 95%、边界 100%、无循环为 fully capable；契约与召回至少 50% 且至少有一次边界成功为 fallback only；其余为 not capable。该口径只评价此提示词、此工具集与此夹具，样本很小，不能外推为一般模型能力。
+
+- **deepseek-v4-pro：fallback only（仅备用）**。受控契约 66.7%、召回 78.8%、边界 33.3%；30 次中 2 次返回代码围栏，4 次受控输出未覆盖全部预期条目。集成必须保留独立契约校验与内容核对。
+
+- **qwen3.5:2b：not capable（当前配置不能胜任）**。受控契约 13.3%、召回 51.5%、边界 0.0%；30 次中 12 次返回代码围栏，9 次受控输出未覆盖全部预期条目。集成必须保留独立契约校验与内容核对。
+
+- **qwen3.5:4b：not capable（当前配置不能胜任）**。受控契约 0.0%、召回 0.0%、边界 0.0%；30 次中 25 次返回代码围栏，15 次受控输出未覆盖全部预期条目。集成必须保留独立契约校验与内容核对。
+
+这次没有真实公开列表的可用作品内容，也没有登录态、复杂 DOM、懒加载、详情页补字段或 live Chrome 验证，因此不能得出任何模型完全胜任生产浏览器采集的结论。失败文本、工具轨迹、usage 和错误保留在每个结果目录；没有把单模型失败当作终止其他模型的理由。后续真实页面录制与现场浏览器验收仍需由协调者处理独立的 live 阻断；这不影响复现本次离线实验。
+
+## 复现与验证
+
+```sh
+# HTTP 录制（可选，改变夹具会改变比较基线）
+python3 scripts/model_eval/capture.py
+python3 scripts/model_eval/capture.py --kind pages
+python3 scripts/model_eval/build_fixtures.py
+# 保持 DeepSeek 与现有凭据；将公开 Ollama provider 配置合并到用户 models.json
+ollama pull qwen3.5:4b
+.venv/bin/python scripts/model_eval/run.py
+.venv/bin/python scripts/model_eval/run.py --provider ollama --model qwen3.5:2b
+.venv/bin/python scripts/model_eval/run.py --provider ollama --model qwen3.5:4b
+.venv/bin/python scripts/model_eval/summarize.py
+.venv/bin/python scripts/model_eval/current_compat.py
+.venv/bin/python scripts/model_eval/report.py
+.venv/bin/pytest -q tests/test_model_eval.py tests/test_feed_contract.py
+.venv/bin/ruff check scripts/model_eval tests/test_model_eval.py
+```
+
+已完成评分器与 FeedTask 校验相关测试（9 passed），覆盖字段错误与结构校验分离、缺项扣分、since 相等拒绝、task_id 绑定、五源与两页覆盖；ruff 通过。已有结果目录会跳过完成的 run；重新实验应指定新的 `--out` 路径或移走旧结果，不能把旧结果当新运行。事件日志只保留 session、完整 assistant/工具消息及结束事件，删除逐 token 增量以控制体积，原始最终候选单独保留。
+
+当前共享工作树也已用实际 `myrss.agent_contract.validate_feed_result` 对全部 90 份原始候选复验：deepseek-v4-pro 21/30，qwen3.5:2b 2/30，qwen3.5:4b 2/30；与冻结契约差异 0 次。受检 HEAD 为 `223b5af37eea63b4ff8551f9092b537af65f54fa`，代码 SHA256、逐模型计数见 current-compatibility.json。新增可选显示字段未改变本批候选的通过情况，但模型输入仍是起始契约。

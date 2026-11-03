@@ -1,0 +1,22 @@
+{
+  "checked_head": "223b5af37eea63b4ff8551f9092b537af65f54fa",
+  "current_contract_sha256": "0000cb235f832d140122f5bb69b3caac8d823a08e72d916201e4c5f0dec89fb8",
+  "counts": {
+    "deepseek-v4-pro": {
+      "runs": 30,
+      "current_pass": 21,
+      "frozen_pass": 21
+    },
+    "qwen3.5:2b": {
+      "runs": 30,
+      "current_pass": 2,
+      "frozen_pass": 2
+    },
+    "qwen3.5:4b": {
+      "runs": 30,
+      "current_pass": 2,
+      "frozen_pass": 2
+    }
+  },
+  "differences": []
+}

@@ -1,0 +1,54 @@
+{
+  "model": "qwen3.5:2b",
+  "provider": "ollama",
+  "case": "eval-38061207",
+  "scope": "synthetic",
+  "rep": 1,
+  "latency_s": 20.872,
+  "peak_rss_mib": 7751.34,
+  "timeout": false,
+  "exit_code": 0,
+  "tool_calls": 6,
+  "tool_errors": 3,
+  "repeated_calls": 2,
+  "loop": false,
+  "assistant_steps": 7,
+  "usage": {
+    "input": 1715,
+    "output": 306,
+    "cacheRead": 10461,
+    "cacheWrite": 0,
+    "cost": 0
+  },
+  "output_tokens_per_wall_s": 14.66,
+  "valid": false,
+  "validation_error": "ValidationError: 1 validation error for FeedResult\n  Invalid JSON: expected value at line 1 column 1 [type=json_invalid, input_value=b'Based on the pages visi...e the filter timestamp.', input_type=bytes]\n    For further information visit https://errors.pydantic.dev/2.14/v/json_invalid",
+  "recall_hits": 0,
+  "expected_count": 2,
+  "field_hits": {
+    "title": 0,
+    "published_at": 0,
+    "author": 0,
+    "summary": 0,
+    "url": 0,
+    "platform_item_id": 0
+  },
+  "field_denominator": 2,
+  "boundary_compliant": false,
+  "stop_correct": false,
+  "pages_correct": false,
+  "prompt_verified": true,
+  "actual_pages_correct": true,
+  "format_diagnostic": {
+    "recall_hits": 0,
+    "field_hits": {
+      "title": 0,
+      "published_at": 0,
+      "author": 0,
+      "summary": 0,
+      "url": 0,
+      "platform_item_id": 0
+    },
+    "fence_removed": false
+  }
+}

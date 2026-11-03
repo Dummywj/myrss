@@ -1,0 +1,9 @@
+# Offline model evaluation fixtures
+
+`raw/` contains five anonymous curl API responses; `pages/` contains a second low-frequency attempt at public list pages / alternative public APIs. Manifests record URLs, HTTP status and SHA256; no cookies or login headers were used. The Zhihu APIs returned empty data, the public pages returned 403, and Bilibili returned 412. These responses do not establish that creators have no posts.
+
+`cases.json` includes five explicitly SYNTHETIC extraction cases, each with two pages and three fictional cards. Three cases stop at an exact since equality: one on page one (page two must remain unread), two on page two; the other two exhaust both pages. The five recorded HTTP cases measure empty/blocked handling separately. Synthetic card titles, dates and identifiers are invented and must never be published or counted as real creator recall. There are no saved creator HTML pages in the checked-in repository; previous acceptance reports contain aggregate metrics, not replayable page content.
+
+The mock Pi extension reads only the selected case's pages, never its expected items. It implements navigate/read/next entirely in memory and has no HTTP or OpenCLI backend. Ground truth is used only by the external scorer after Pi exits. Run `python scripts/model_eval/capture.py` to refresh API recordings (network), `python scripts/model_eval/build_fixtures.py`, then `.venv/bin/python scripts/model_eval/run.py` (model endpoints only). The report identifies scenario scope and cannot certify live browser capability.
+
+Captured `.body` files deliberately retain upstream whitespace byte for byte; local `.gitattributes` exempts these recordings from Git whitespace diagnostics. Their SHA256 values are tested. `protocol.json` pins the starting contract and input schema; `current-compatibility.json` additionally verifies the raw candidates with the shared working tree validator after the experiment.

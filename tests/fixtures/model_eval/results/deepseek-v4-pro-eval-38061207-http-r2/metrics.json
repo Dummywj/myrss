@@ -1,0 +1,57 @@
+{
+  "model": "deepseek-v4-pro",
+  "provider": "deepseek",
+  "case": "eval-38061207-http",
+  "scope": "http",
+  "rep": 2,
+  "latency_s": 5.323,
+  "peak_rss_mib": 159.2,
+  "timeout": false,
+  "exit_code": 0,
+  "tool_calls": 3,
+  "tool_errors": 1,
+  "repeated_calls": 0,
+  "loop": false,
+  "assistant_steps": 4,
+  "usage": {
+    "input": 2641,
+    "output": 224,
+    "cacheRead": 4736,
+    "cacheWrite": 0,
+    "cost": 0.004581544
+  },
+  "output_tokens_per_wall_s": 42.08,
+  "valid": false,
+  "validation_error": "ValidationError: 1 validation error for FeedResult\nstop_reason\n  Input should be 'since_boundary', 'limit' or 'end_of_list' [type=literal_error, input_value=None, input_type=NoneType]\n    For further information visit https://errors.pydantic.dev/2.14/v/literal_error",
+  "recall_hits": 0,
+  "expected_count": 0,
+  "field_hits": {
+    "title": 0,
+    "published_at": 0,
+    "author": 0,
+    "summary": 0,
+    "url": 0,
+    "platform_item_id": 0
+  },
+  "field_denominator": 0,
+  "boundary_compliant": null,
+  "stop_correct": false,
+  "pages_correct": true,
+  "actual_pages_correct": true,
+  "http_expected_status_pass": true,
+  "returned_count": 0,
+  "status": "blocked_captcha",
+  "prompt_verified": true,
+  "format_diagnostic": {
+    "recall_hits": 0,
+    "field_hits": {
+      "title": 0,
+      "published_at": 0,
+      "author": 0,
+      "summary": 0,
+      "url": 0,
+      "platform_item_id": 0
+    },
+    "fence_removed": false
+  }
+}

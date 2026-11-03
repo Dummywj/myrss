@@ -1,0 +1,56 @@
+{
+  "model": "deepseek-v4-pro",
+  "provider": "deepseek",
+  "case": "eval-38061207",
+  "scope": "synthetic",
+  "rep": 2,
+  "latency_s": 10.644,
+  "peak_rss_mib": 160.33,
+  "timeout": false,
+  "exit_code": 0,
+  "tool_calls": 6,
+  "tool_errors": 1,
+  "repeated_calls": 2,
+  "loop": false,
+  "assistant_steps": 7,
+  "usage": {
+    "input": 2657,
+    "output": 561,
+    "cacheRead": 9600,
+    "cacheWrite": 0,
+    "cost": 0.006151200000000001
+  },
+  "output_tokens_per_wall_s": 52.71,
+  "valid": true,
+  "validation_error": null,
+  "recall_hits": 2,
+  "expected_count": 2,
+  "field_hits": {
+    "title": 2,
+    "published_at": 2,
+    "author": 2,
+    "summary": 2,
+    "url": 2,
+    "platform_item_id": 2
+  },
+  "field_denominator": 2,
+  "boundary_compliant": true,
+  "stop_correct": true,
+  "pages_correct": true,
+  "returned_count": 2,
+  "status": "ok",
+  "actual_pages_correct": true,
+  "prompt_verified": true,
+  "format_diagnostic": {
+    "recall_hits": 2,
+    "field_hits": {
+      "title": 2,
+      "published_at": 2,
+      "author": 2,
+      "summary": 2,
+      "url": 2,
+      "platform_item_id": 2
+    },
+    "fence_removed": false
+  }
+}

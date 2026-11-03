@@ -1,0 +1,3 @@
+# Preserve captured HTTP bytes, including upstream trailing spaces and blank lines.
+raw/*.body -whitespace
+pages/*.body -whitespace

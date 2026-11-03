@@ -1,0 +1,1 @@
+{"schema_version": "1.0", "task_id": "eval-38061207-http", "status": "blocked_captcha", "reason": "HTTP 412 - rejected due to bilibili security control policy", "stop_reason": "limit", "pages_visited": 1, "items": []}

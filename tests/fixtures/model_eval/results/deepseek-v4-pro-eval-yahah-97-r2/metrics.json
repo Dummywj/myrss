@@ -1,0 +1,56 @@
+{
+  "model": "deepseek-v4-pro",
+  "provider": "deepseek",
+  "case": "eval-yahah-97",
+  "scope": "synthetic",
+  "rep": 2,
+  "latency_s": 7.453,
+  "peak_rss_mib": 159.95,
+  "timeout": false,
+  "exit_code": 0,
+  "tool_calls": 4,
+  "tool_errors": 0,
+  "repeated_calls": 0,
+  "loop": false,
+  "assistant_steps": 5,
+  "usage": {
+    "input": 2138,
+    "output": 366,
+    "cacheRead": 5632,
+    "cacheWrite": 0,
+    "cost": 0.004519328
+  },
+  "output_tokens_per_wall_s": 49.11,
+  "valid": false,
+  "validation_error": "ContractViolation: Item is not newer than since",
+  "recall_hits": 1,
+  "expected_count": 1,
+  "field_hits": {
+    "title": 1,
+    "published_at": 1,
+    "author": 1,
+    "summary": 1,
+    "url": 1,
+    "platform_item_id": 1
+  },
+  "field_denominator": 1,
+  "boundary_compliant": false,
+  "stop_correct": true,
+  "pages_correct": false,
+  "returned_count": 2,
+  "status": "ok",
+  "actual_pages_correct": false,
+  "prompt_verified": true,
+  "format_diagnostic": {
+    "recall_hits": 1,
+    "field_hits": {
+      "title": 1,
+      "published_at": 1,
+      "author": 1,
+      "summary": 1,
+      "url": 1,
+      "platform_item_id": 1
+    },
+    "fence_removed": false
+  }
+}

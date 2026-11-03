@@ -1,0 +1,11 @@
+```json
+{
+  "schema_version": "1.0",
+  "task_id": "eval-38061207-http",
+  "status": "blocked_captcha",
+  "reason": "",
+  "stop_reason": "",
+  "pages_visited": 1,
+  "items": []
+}
+```

@@ -1,0 +1,11 @@
+```json
+{
+  "schema_version": "1.0",
+  "task_id": "eval-67079745-http",
+  "status": "blocked_captcha",
+  "reason": "Bilibili security control policy rejected the request with HTTP 412 error.",
+  "stop_reason": "limit",
+  "pages_visited": 1,
+  "items": []
+}
+```
