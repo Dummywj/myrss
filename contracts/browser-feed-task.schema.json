@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "FeedLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "max_items": {
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "max_pages": {
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Max Pages",
+          "type": "integer"
+        },
+        "timeout_seconds": {
+          "maximum": 3600,
+          "minimum": 10,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_items",
+        "max_pages",
+        "timeout_seconds"
+      ],
+      "title": "FeedLimits",
+      "type": "object"
+    },
+    "FeedTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "platform": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Platform",
+          "type": "string"
+        },
+        "creator_id": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Creator Id",
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 4096,
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "platform",
+        "creator_id",
+        "url"
+      ],
+      "title": "FeedTarget",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "task_id": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Task Id",
+      "type": "string"
+    },
+    "target": {
+      "$ref": "#/$defs/FeedTarget"
+    },
+    "since": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Since"
+    },
+    "known_urls": {
+      "default": [],
+      "items": {
+        "maxLength": 100000,
+        "type": "string"
+      },
+      "maxItems": 10000,
+      "title": "Known Urls",
+      "type": "array"
+    },
+    "known_item_ids": {
+      "default": [],
+      "items": {
+        "maxLength": 100000,
+        "type": "string"
+      },
+      "maxItems": 10000,
+      "title": "Known Item Ids",
+      "type": "array"
+    },
+    "content_types": {
+      "items": {
+        "enum": [
+          "article",
+          "video",
+          "post",
+          "audio",
+          "other"
+        ],
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Content Types",
+      "type": "array"
+    },
+    "limits": {
+      "$ref": "#/$defs/FeedLimits"
+    }
+  },
+  "required": [
+    "schema_version",
+    "task_id",
+    "target",
+    "since",
+    "content_types",
+    "limits"
+  ],
+  "title": "FeedTask",
+  "type": "object"
+}
