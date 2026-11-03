@@ -1,5 +1,7 @@
 # myrss Apple 客户端
 
+日常安装、iPhone 连接配置与免费 Apple ID 每 7 天续签见 [INSTALL.md](INSTALL.md)，本次安装证据与限制见 [DAILY-VALIDATION.md](DAILY-VALIDATION.md)。
+
 阶段 4 包含 macOS 14+ / iOS 17+ 工程、HTTP 网络层、连接设置、订阅分组、OPML、任务进度、文章阅读与状态同步、每日调度和前台 / 网络恢复。凭据存储按当前用户要求区分平台：Mac 默认使用当前用户私有文件（目录 `0700`、文件 `0600`、原子写入，不读取或迁移旧钥匙串），iOS 保留原生 Keychain；Mac 文件不提供钥匙串加密保护，具体位置与恢复方式见运行说明。
 
 打开工程、Xcode 目标选择、命令行构建测试、令牌管理、Mac SSH 隧道与 iPhone 真机说明统一见 [Apple 客户端运行说明](../../docs/apple-client-running.md)。本机使用 Xcode 27.2 验证；本地 package 的核心库在 `Sources/MyRSSKit/`，共享界面在 `Sources/MyRSSUI/`，App 入口在 `App/`。
