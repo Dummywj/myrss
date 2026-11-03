@@ -4,6 +4,37 @@ import Testing
 
 @Suite("Summary-only display hint")
 struct ArticleContentTests {
+    @Test func platformPresentationUsesCoversBadgesAndLegacyFallbacks() throws {
+        func decode(_ extras: String = "") throws -> Article {
+            try JSONCoding.decoder().decode(Article.self, from: Data((String(articleJSON().dropLast()) + extras + "}").utf8))
+        }
+        let video = try decode(#", "media_kind":"video", "platform":"bilibili", "cover_image_url":"https://img.test/cover.jpg""#)
+        #expect(ArticlePresentation.coverURL(for: video) == "https://img.test/cover.jpg")
+        let zhihu = try decode(#", "platform":"zhihu", "content_type":"answer", "content_html":"<p>x</p><img src='https://img.test/first.jpg'>""#)
+        #expect(ArticlePresentation.typeBadge(for: zhihu) == "回答")
+        #expect(ArticlePresentation.coverURL(for: zhihu) == "https://img.test/first.jpg")
+        let legacy = try decode()
+        #expect(ArticlePresentation.coverURL(for: legacy) == nil)
+        #expect(ArticlePresentation.typeBadge(for: legacy) == nil)
+        let future = try decode(#", "platform":"zhihu", "content_type":"future_type""#)
+        #expect(ArticlePresentation.typeBadge(for: future) == "future_type")
+        let unspecified = try decode(#", "platform":"zhihu""#)
+        #expect(ArticlePresentation.typeBadge(for: unspecified) == "动态")
+        let text = try decode(#", "platform":"bilibili", "media_kind":"text""#)
+        #expect(!ArticlePresentation.isVideo(text))
+    }
+
+    @Test func readerImagesUseLazyProxyAndResolveRelativeSources() throws {
+        let rewritten = ArticleHTML.proxyImages(in: #"<p>正文</p><img src="/cover.jpg?a=1&amp;b=2" srcset="https://other.test/a 2x"><img data-src='https://img.test/full.png' src='placeholder.png'>"#, baseURL: URL(string: "https://news.test/post"))
+        #expect(rewritten.contains("loading=\"lazy\""))
+        #expect(!rewritten.contains("srcset="))
+        #expect(rewritten.contains("myrss-image://proxy?url="))
+        #expect(rewritten.contains("https://news.test/cover.jpg"))
+        #expect(!rewritten.contains("placeholder.png"))
+        #expect(ArticleHTML.proxyImages(in: "<p>No images</p>") == "<p>No images</p>")
+        #expect(ArticleHTML.firstImageURL(in: "<img src='data:image/png,x'><img src='https://img.test/valid?a=1&amp;b=2'>") == "https://img.test/valid?a=1&b=2")
+    }
+
     @Test func introductionKindsUseExactSiteHosts() {
         #expect(ArticleContent.introduction(for: "https://www.bilibili.com/video/BV123")?.title == "视频简介")
         #expect(ArticleContent.introduction(for: "https://zhuanlan.zhihu.com/p/123")?.title == "文章简介")

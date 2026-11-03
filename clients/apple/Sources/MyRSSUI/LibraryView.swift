@@ -8,7 +8,6 @@ enum LibrarySelection: Hashable {
     case group(String)
     case subscription(String)
 }
-
 enum LibraryEditor: Identifiable {
     case newSubscription
     case subscription(Subscription)
@@ -116,10 +115,10 @@ struct MainView: View {
         #if os(macOS)
         NavigationSplitView {
             libraryList
-                .navigationSplitViewColumnWidth(min: 240, ideal: 300)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 360)
         } content: {
             scope(selection ?? .all)
-                .navigationSplitViewColumnWidth(min: 280, ideal: 380)
+                .navigationSplitViewColumnWidth(min: 320, ideal: 400, max: 640)
         } detail: {
             // The native split controller otherwise measures the loaded reader's
             // ideal size as a column minimum, expanding every column vertically.
@@ -135,6 +134,7 @@ struct MainView: View {
                 .clipped()
             }
         }
+        .background(SplitViewPersistence())
         #else
         NavigationStack {
             libraryList
@@ -302,16 +302,12 @@ struct SubscriptionRow: View {
 
     var body: some View {
         HStack(alignment: .top) {
-            Image(systemName: subscription.paused ? "pause.circle" : (subscription.lastError == nil ? "dot.radiowaves.left.and.right" : "exclamationmark.triangle"))
-                .foregroundStyle(subscription.lastError == nil ? Color.secondary : .orange)
+            Image(systemName: subscription.paused ? "pause.circle" : "dot.radiowaves.left.and.right")
+                .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(subscription.displayTitle)
-                Text(subscription.paused ? "已暂停 · \(subscription.refreshStatus.displayName)" : subscription.refreshStatus.displayName)
-                    .font(.caption).foregroundStyle(.secondary)
-                if let error = subscription.lastError {
-                    Text(error.message).font(.caption).foregroundStyle(.orange).lineLimit(2)
-                }
+                if subscription.paused { Text("已暂停").font(.caption).foregroundStyle(.secondary) }
             }
             Spacer()
             Text(subscription.unreadCount, format: .number).foregroundStyle(.secondary)
@@ -328,7 +324,7 @@ struct ErrorBanner: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             HStack(alignment: .top) {
-                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
                 Spacer()
                 if let retry {
                     Button(connection.requests.remainingSeconds > 0 ? "重试（\(connection.requests.remainingSeconds) 秒）" : "重试", action: retry)
@@ -336,20 +332,9 @@ struct ErrorBanner: View {
                 }
             }
         }
-        .font(.callout)
+        .font(.caption)
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
         .accessibilityElement(children: .contain)
-    }
-}
-
-private extension RefreshStatus {
-    var displayName: String {
-        switch self {
-        case .neverFetched: return "尚未刷新"
-        case .ok: return "刷新正常"
-        case .error: return "刷新失败"
-        case .requiresLogin: return "需要登录"
-        case .requiresAttention: return "需要处理"
-        default: return "未知更新状态"
-        }
     }
 }

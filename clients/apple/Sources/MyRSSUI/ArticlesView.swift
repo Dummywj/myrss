@@ -28,8 +28,6 @@ struct ArticleListView: View {
             }
             if let message = model.message {
                 ErrorBanner(message: message, retry: { Task { await model.retryLoading() } })
-            } else if model.isLoading {
-                ProgressView(model.isRefreshing ? "正在同步文章…" : (model.articles.isEmpty ? "正在加载文章…" : "正在加载更多…"))
             } else if model.hasMore {
                 Button("加载更多") { Task { await model.loadMore() } }
                     .frame(maxWidth: .infinity)
@@ -101,8 +99,39 @@ private struct ArticleRoute: Hashable { let id: String }
 private struct ArticleRow: View {
     let article: Article
     let source: String
+    @Environment(ConnectionModel.self) private var connection
+    @State private var coverData: Data?
 
     var body: some View {
+        #if os(macOS)
+        Group {
+            if ArticlePresentation.isVideo(article), ArticlePresentation.coverURL(for: article) != nil {
+                GeometryReader { viewport in
+                    HStack(spacing: 14) {
+                        cover.frame(width: max(80, (viewport.size.width - 14) / 2), height: 112)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                        rowText.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .frame(height: 112)
+            } else {
+                HStack(spacing: 14) {
+                    if ArticlePresentation.coverURL(for: article) != nil {
+                        cover.frame(width: 104, height: 92)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                    rowText
+                }
+            }
+        }
+        .padding(.vertical, 10)
+        .accessibilityElement(children: .combine)
+        #else
+        rowText.padding(.vertical, 10).accessibilityElement(children: .combine)
+        #endif
+    }
+
+    private var rowText: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 Image(systemName: article.isRead ? "checkmark.circle" : "circle.fill")
@@ -110,16 +139,34 @@ private struct ArticleRow: View {
                     .accessibilityLabel(article.isRead ? "已读" : "未读")
                 Text(article.title.isEmpty ? "无标题" : article.title)
                     .font(.headline).fontWeight(article.isRead ? .regular : .semibold).lineLimit(3)
+                if let badge = ArticlePresentation.typeBadge(for: article) {
+                    Text(badge).font(.caption2).padding(.horizontal, 5).padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                }
                 if article.isStarred { Image(systemName: "star.fill").foregroundStyle(.orange).accessibilityLabel("已收藏") }
             }
             Text(author)
                 .font(.subheadline).foregroundStyle(.secondary)
-            if !article.summary.isEmpty { Text(article.summary).font(.body).foregroundStyle(.secondary).lineLimit(3) }
+            if !ArticlePresentation.isVideo(article), !article.summary.isEmpty { Text(article.summary).font(.body).foregroundStyle(.secondary).lineLimit(3) }
             ArticleDate(article: article).font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .padding(.vertical, 5)
-        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var cover: some View {
+        if let raw = ArticlePresentation.coverURL(for: article), let url = URL(string: raw) {
+            Group {
+                #if os(macOS)
+                if let coverData, let image = NSImage(data: coverData) { Image(nsImage: image).resizable().scaledToFill() }
+                else { Color.secondary.opacity(0.07) }
+                #else
+                if let coverData, let image = UIImage(data: coverData) { Image(uiImage: image).resizable().scaledToFill() }
+                else { Color.secondary.opacity(0.07) }
+                #endif
+            }
+            .task(id: url) { coverData = try? await connection.client?.imageData(for: raw).0 }
+            .accessibilityHidden(true)
+        } else { Color.clear }
     }
 
     private var author: String {

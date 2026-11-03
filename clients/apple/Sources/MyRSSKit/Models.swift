@@ -307,6 +307,13 @@ public struct Article: Codable, Sendable, Equatable, Hashable, Identifiable {
     public let summary: String
     public var isRead: Bool
     public var isStarred: Bool
+    public let coverImageURL: String?
+    public let contentHtml: String?
+    public let mediaKind: String?
+    public let platform: String?
+    public let contentType: String?
+    public let contentTypeLabel: String?
+    public let contentExtent: String?
 
     enum CodingKeys: String, CodingKey {
         case id, title, url, author, summary
@@ -316,6 +323,52 @@ public struct Article: Codable, Sendable, Equatable, Hashable, Identifiable {
         case firstSeenAt = "first_seen_at"
         case isRead = "is_read"
         case isStarred = "is_starred"
+        case coverImageURL = "cover_image_url"
+        case contentHtml = "content_html"
+        case mediaKind = "media_kind"
+        case platform
+        case contentType = "content_type"
+        case contentTypeLabel = "content_type_label"
+        case contentExtent = "content_extent"
+    }
+}
+
+public enum ArticlePresentation {
+    public static func isVideo(_ article: Article) -> Bool {
+        if let kind = article.mediaKind { return kind == "video" }
+        return ["bilibili", "youtube", "tiktok", "douyin"].contains(article.platform?.lowercased() ?? "")
+    }
+
+    public static func coverURL(for article: Article) -> String? {
+        if isVideo(article) { return valid(article.coverImageURL) }
+        return valid(article.coverImageURL) ?? ArticleHTML.firstImageURL(in: article.contentHtml)
+    }
+
+    public static func typeBadge(for article: Article) -> String? {
+        let host = ArticleHTML.browserURL(article.url)?.host?.lowercased() ?? ""
+        guard article.platform?.lowercased() == "zhihu" || host == "zhihu.com" || host.hasSuffix(".zhihu.com") else { return nil }
+        if let label = article.contentTypeLabel, !label.isEmpty { return label }
+        let type = (article.contentType ?? "").lowercased()
+        let map = ["pin": "想法", "idea": "想法", "moment": "动态", "activity": "动态", "answer": "回答", "article": "文章", "question": "问题", "video": "视频", "column": "专栏", "post": "动态", "audio": "音频", "other": "其他"]
+        if let mapped = map[type] { return mapped }
+        if let type = article.contentType, !type.isEmpty { return type }
+        let path = ArticleHTML.browserURL(article.url)?.path ?? ""
+        if path.contains("/answer/") { return "回答" }
+        if path.contains("/pin/") { return "想法" }
+        if path.contains("/zvideo/") { return "视频" }
+        if host == "zhuanlan.zhihu.com", path.hasPrefix("/p/") { return "文章" }
+        return "动态"
+    }
+
+    public static func readerHTML(detail: ArticleDetail) -> String? {
+        if let html = detail.contentHtml, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return html }
+        if let html = detail.article.contentHtml, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return html }
+        return nil
+    }
+
+    private static func valid(_ value: String?) -> String? {
+        guard let value, ArticleHTML.browserURL(value) != nil else { return nil }
+        return value
     }
 }
 

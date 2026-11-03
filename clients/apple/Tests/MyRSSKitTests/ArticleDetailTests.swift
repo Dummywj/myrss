@@ -92,7 +92,7 @@ struct ArticleDetailTests {
     @Test func htmlHasRestrictivePolicyAndAdaptiveStyle() {
         let body = "<p>正文</p><img src=\"https://images.test/a.png\">"
         let html = ArticleHTML.document(body: body, fontSize: 23, dark: true)
-        #expect(html.contains("default-src 'none'; img-src https: data:; style-src 'unsafe-inline'"))
+        #expect(html.contains("default-src 'none'; img-src myrss-image: data:; style-src 'unsafe-inline'"))
         #expect(html.range(of: "Content-Security-Policy")!.lowerBound < html.range(of: body)!.lowerBound)
         #expect(html.contains("font-size: 23.0px") && html.contains("color-scheme: dark"))
         #expect(html.contains("max-width: 100%") && html.contains("max-width: 736px"))

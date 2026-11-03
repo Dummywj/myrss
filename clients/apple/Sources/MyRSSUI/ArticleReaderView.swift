@@ -13,7 +13,9 @@ struct ArticleReaderView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let introduction = ArticleContent.introduction(for: model.article?.url) {
+            if let introduction = ArticleContent.introduction(for: model.article?.url),
+               model.article.map(ArticlePresentation.isVideo) == true,
+               model.detail.flatMap({ ArticlePresentation.readerHTML(detail: $0) }) == nil {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
                         headerContent
@@ -33,7 +35,7 @@ struct ArticleReaderView: View {
                     .padding(20)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
-            } else if let detail = model.detail, let html = detail.contentHtml,
+            } else if let detail = model.detail, let html = ArticlePresentation.readerHTML(detail: detail),
                !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 // WebKit owns the HTML scroll area, preserving feed links, lists, tables and images.
                 header
@@ -47,12 +49,15 @@ struct ArticleReaderView: View {
                 // A representable's ideal/native size must never become the
                 // viewport's minimum. Allocate the remaining height explicitly.
                 GeometryReader { viewport in
-                    ArticleWebView(html: html)
+                    ArticleWebView(html: html, baseURL: ArticleHTML.browserURL(model.article?.url))
                         .frame(width: viewport.size.width, height: viewport.size.height)
                         .clipped()
                 }
                 .frame(minHeight: 0)
                 if summaryOnly(detail) { summaryNotice }
+                else if detail.article.contentExtent == nil || detail.article.contentExtent == "unknown" {
+                    Text("来源未声明正文完整度").font(.caption).foregroundStyle(.tertiary).padding(8)
+                }
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
@@ -107,6 +112,9 @@ struct ArticleReaderView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 6) {
                     if let author = article.author, !author.isEmpty { Text(author) }
+                    Text(library.subscriptions.first { $0.id == article.subscriptionId }?.displayTitle
+                         ?? ArticleHTML.browserURL(article.url)?.host ?? "")
+                    if let badge = ArticlePresentation.typeBadge(for: article) { Text(badge).foregroundStyle(.tint) }
                 }
                 .font(.subheadline).foregroundStyle(.secondary)
                 ViewThatFits(in: .horizontal) {
@@ -138,7 +146,9 @@ struct ArticleReaderView: View {
     }
 
     private func summaryOnly(_ detail: ArticleDetail) -> Bool {
-        ArticleContent.isSummaryOnly(contentHtml: detail.contentHtml, contentText: detail.contentText,
+        if detail.article.contentExtent == "full" { return false }
+        if detail.article.contentExtent == "summary" { return true }
+        return ArticleContent.isSummaryOnly(contentHtml: detail.contentHtml, contentText: detail.contentText,
                                      summary: detail.article.summary)
     }
 

@@ -4,13 +4,15 @@ import WebKit
 
 struct ArticleWebView: View {
     let html: String
+    let baseURL: URL?
+    @Environment(ConnectionModel.self) private var connection
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @ScaledMetric(relativeTo: .body) private var fontSize = 17.0
 
     var body: some View {
-        HTMLWebView(document: ArticleHTML.document(body: html, fontSize: fontSize, dark: colorScheme == .dark),
-                    open: { openURL($0) })
+        HTMLWebView(document: ArticleHTML.document(body: ArticleHTML.proxyImages(in: html, baseURL: baseURL), fontSize: fontSize, dark: colorScheme == .dark),
+                    client: connection.client, open: { openURL($0) })
             .accessibilityLabel("文章正文")
     }
 }
@@ -18,12 +20,14 @@ struct ArticleWebView: View {
 @MainActor
 private struct HTMLWebView {
     let document: String
+    let client: APIClient?
     let open: (URL) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(open: open) }
+    func makeCoordinator() -> Coordinator { Coordinator(client: client, open: open) }
 
     func makeWebView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
+        configuration.setURLSchemeHandler(context.coordinator, forURLScheme: "myrss-image")
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         configuration.websiteDataStore = .nonPersistent()
         let view = WKWebView(frame: .zero, configuration: configuration)
@@ -40,12 +44,39 @@ private struct HTMLWebView {
         view.loadHTMLString(document, baseURL: nil)
     }
 
-    @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKURLSchemeHandler {
+        let client: APIClient?
+        var imageTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
         var open: (URL) -> Void
         var document: String?
         var initialDocument = true
 
-        init(open: @escaping (URL) -> Void) { self.open = open }
+        init(client: APIClient?, open: @escaping (URL) -> Void) { self.client = client; self.open = open }
+
+        func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+            let key = ObjectIdentifier(urlSchemeTask)
+            imageTasks[key] = Task { [weak self] in
+                defer { self?.imageTasks[key] = nil }
+                do {
+                    guard let client = self?.client, let url = urlSchemeTask.request.url,
+                          let source = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value else {
+                        throw URLError(.badURL)
+                    }
+                    let (data, mime) = try await client.imageData(for: source)
+                    guard !Task.isCancelled else { return }
+                    urlSchemeTask.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil))
+                    urlSchemeTask.didReceive(data)
+                    urlSchemeTask.didFinish()
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    urlSchemeTask.didFailWithError(error)
+                }
+            }
+        }
+
+        func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
+            imageTasks.removeValue(forKey: ObjectIdentifier(urlSchemeTask))?.cancel()
+        }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             let decision = ArticleHTML.navigation(url: action.request.url,

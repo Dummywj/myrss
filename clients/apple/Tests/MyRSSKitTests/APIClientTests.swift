@@ -4,6 +4,34 @@ import Testing
 
 @Suite("URLSession API behavior")
 struct APIClientTests {
+    @Test func imagesUseAuthenticatedProxyAndConnectionCache() async throws {
+        let fixture = HTTPFixture { request in
+            #expect(request.url?.path == "/api/v1/images/proxy")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-token")
+            #expect(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "https://pic.zhimg.com/a.png?x=1&y=2")
+            return (200, ["Content-Type": "image/png"], Data([1, 2, 3]))
+        }
+        defer { fixture.close() }
+        let first = try await fixture.client.imageData(for: "https://pic.zhimg.com/a.png?x=1&y=2")
+        let cached = try await fixture.client.imageData(for: "https://pic.zhimg.com/a.png?x=1&y=2")
+        #expect(first.0 == cached.0)
+        #expect(first.1 == "image/png")
+        #expect(fixture.requests.count == 1)
+    }
+
+    @Test func ordinaryImagesNeverReceiveTokenAndProxyHostMatchingIsExact() async throws {
+        let fixture = HTTPFixture { request in
+            #expect(request.url?.host == "news.test")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+            return (200, ["Content-Type": "image/jpeg"], Data([1]))
+        }
+        defer { fixture.close() }
+        _ = try await fixture.client.imageData(for: "https://news.test/cover.jpg")
+        #expect(APIClient.needsImageProxy(URL(string: "https://i0.hdslb.com/a")!))
+        #expect(!APIClient.needsImageProxy(URL(string: "https://zhimg.com.evil.test/a")!))
+        #expect(!APIClient.needsImageProxy(URL(string: "http://pic.zhimg.com/a")!))
+    }
+
     @Test func authenticatedAndHealthRequests() async throws {
         let fixture = HTTPFixture { request in
             switch request.url?.path {

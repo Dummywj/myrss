@@ -55,6 +55,7 @@ public struct APIResponse: Sendable {
 public final class APIClient: Sendable {
     public let endpoint: ServerEndpoint
     public let requests: RequestControl
+    private let images = ImageCache()
     private let token: String
     private let session: URLSession
     private let maxNetworkRetries: Int
@@ -71,6 +72,34 @@ public final class APIClient: Sendable {
         self.maxNetworkRetries = maxNetworkRetries
         self.retryBaseDelay = retryBaseDelay
         self.requests = requests
+    }
+
+    public static func needsImageProxy(_ url: URL) -> Bool {
+        let host = url.host?.lowercased() ?? ""
+        return url.scheme?.lowercased() == "https" && ["hdslb.com", "zhimg.com"].contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    /// CDN images use the authenticated proxy; ordinary images never receive credentials.
+    public func imageData(for source: String) async throws -> (Data, String) {
+        guard let sourceURL = ArticleHTML.browserURL(source) else { throw APIError.transport("无效图片地址") }
+        if let cached = await images.value(for: source) { return cached }
+        let proxied = Self.needsImageProxy(sourceURL)
+        var request = proxied
+            ? urlRequest(for: APIRequest(.get, "/api/v1/images/proxy", query: [URLQueryItem(name: "url", value: source)]))
+            : URLRequest(url: sourceURL)
+        request.setValue("image/*", forHTTPHeaderField: "Accept")
+        try await requests.check(authenticated: proxied)
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw APIError.transport("非 HTTP 响应") }
+        guard (200..<300).contains(http.statusCode) else {
+            let error = Self.error(status: http.statusCode, data: data, response: http)
+            if proxied { await requests.receive(error) }
+            throw error
+        }
+        let mime = http.mimeType ?? ""
+        guard mime.hasPrefix("image/"), data.count <= 20 * 1024 * 1024 else { throw APIError.transport("无效图片响应") }
+        await images.insert(data, mime: mime, for: source)
+        return (data, mime)
     }
 
     public static func defaultSession() -> URLSession {
@@ -174,4 +203,22 @@ public final class APIClient: Sendable {
 public enum IdempotencyKey {
     /// A new key per user-initiated operation; the client reuses it for that operation's retries.
     public static func make() -> String { UUID().uuidString.lowercased() }
+}
+
+/// Per-connection, bounded memory cache so signing out discards authenticated image data.
+private actor ImageCache {
+    private let cache = NSCache<NSString, CachedImage>()
+    init() { cache.totalCostLimit = 48 * 1024 * 1024 }
+    func value(for key: String) -> (Data, String)? {
+        guard let value = cache.object(forKey: key as NSString) else { return nil }
+        return (value.data, value.mime)
+    }
+    func insert(_ data: Data, mime: String, for key: String) {
+        cache.setObject(CachedImage(data: data, mime: mime), forKey: key as NSString, cost: data.count)
+    }
+}
+private final class CachedImage {
+    let data: Data
+    let mime: String
+    init(data: Data, mime: String) { self.data = data; self.mime = mime }
 }

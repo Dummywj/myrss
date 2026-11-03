@@ -30,3 +30,28 @@ struct ResizableWindow: NSViewRepresentable {
     }
 }
 #endif
+
+#if os(macOS)
+/// Use AppKit's divider autosave so all three native column widths survive window recreation.
+struct SplitViewPersistence: NSViewRepresentable {
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) { view.schedule() }
+
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); schedule() }
+        func schedule() {
+            DispatchQueue.main.async { [weak self] in
+                guard let root = self?.window?.contentView else { return }
+                self?.configure(root)
+            }
+        }
+        private func configure(_ view: NSView) {
+            if let split = view as? NSSplitView, split.isVertical, split.arrangedSubviews.count == 3 {
+                if split.autosaveName == nil { split.autosaveName = "MyRSS.MainColumns.v1" }
+                return
+            }
+            for child in view.subviews { configure(child) }
+        }
+    }
+}
+#endif
