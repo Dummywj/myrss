@@ -97,7 +97,10 @@ public final class FileTokenStore: TokenStore, @unchecked Sendable {
 
     private func validateDestination(_ directory: Int32) throws {
         var info = stat()
-        if fstatat(directory, url.lastPathComponent, &info, AT_SYMLINK_NOFOLLOW) == 0 { try validate(info) }
+        // A concurrent rename can unlink the inode between name lookup and the
+        // stat copy. It is the same safe regular-file replacement as a read of
+        // an already-open inode, not an extra hard link or public file.
+        if fstatat(directory, url.lastPathComponent, &info, AT_SYMLINK_NOFOLLOW) == 0 { try validate(info, allowUnlinked: true) }
         else if errno != ENOENT { throw StorageError.inaccessible }
     }
 
