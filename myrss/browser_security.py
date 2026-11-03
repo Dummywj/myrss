@@ -10,7 +10,13 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from myrss.agent_contract import http_url
 from myrss.collector import FetchError, public_addresses
 
-DEFAULT_HOSTS = ("www.zhihu.com", "zhihu.com", "zhuanlan.zhihu.com", "space.bilibili.com", "www.bilibili.com")
+DEFAULT_HOSTS = (
+    "www.zhihu.com",
+    "zhihu.com",
+    "zhuanlan.zhihu.com",
+    "space.bilibili.com",
+    "www.bilibili.com",
+)
 SECRET_KEY = re.compile(
     r"cookie|authorization|password|passwd|secret|token|session|api.?key|signature|credential", re.I
 )
@@ -21,9 +27,10 @@ URL_TEXT = re.compile(r"https?://[^\s<>\"']+")
 
 
 class BrowserExecutionError(Exception):
-    def __init__(self, code, message):
+    def __init__(self, code, message, *, reason=None):
         super().__init__(message)
         self.code = code
+        self.reason = reason
 
 
 class NavigationPolicy:
@@ -49,20 +56,28 @@ class NavigationPolicy:
                 raise ValueError()
         except (ValueError, TypeError):
             raise BrowserExecutionError(
-                "navigation_blocked", "Target or navigation is outside the administrator policy"
+                "navigation_blocked",
+                "Target or navigation is outside the administrator policy",
+                reason="disallowed_url",
             ) from None
 
     def check(self, url, timeout=10, *, resolve=True):
         self._syntax(url)
         if self._origin(url) != self.origin:
-            raise BrowserExecutionError("navigation_blocked", "Navigation left the assigned origin")
+            raise BrowserExecutionError(
+                "navigation_blocked",
+                "Navigation left the assigned origin",
+                reason="origin_mismatch",
+            )
         if resolve:
             parts = urlsplit(url)
             try:
                 self.resolver(parts.hostname, self.origin[2], timeout)
-            except (FetchError, OSError, ValueError):
+            except (FetchError, OSError, ValueError) as exc:
                 raise BrowserExecutionError(
-                    "navigation_blocked", "Browser target did not resolve exclusively to public addresses"
+                    "navigation_blocked",
+                    "Browser target did not resolve exclusively to public addresses",
+                    reason=exc.code if isinstance(exc, FetchError) else "dns_lookup_failed",
                 ) from None
         return url
 

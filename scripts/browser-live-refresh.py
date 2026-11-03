@@ -13,6 +13,8 @@ from sqlalchemy import select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
+os.umask(0o077)
+
 source = make_url(os.getenv("MYRSS_DATABASE_URL") or dotenv_values(".env")["MYRSS_DATABASE_URL"])
 os.environ["MYRSS_DATABASE_URL"] = source.set(database="myrss_codex_live_test").render_as_string(
     hide_password=False

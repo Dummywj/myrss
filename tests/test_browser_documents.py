@@ -4,7 +4,8 @@ import pytest
 
 from myrss.agent_contract import Policy
 from myrss.browser_gateway import DOCUMENT_STATE_JS, OpenCLI
-from myrss.browser_security import BrowserExecutionError, Budget
+from myrss.browser_security import BrowserExecutionError, Budget, NavigationPolicy
+from myrss.collector import FetchError
 
 A = "https://www.bilibili.com/video/BVArticleA"
 B = "https://www.bilibili.com/video/BVArticleB"
@@ -94,3 +95,17 @@ def test_tracking_query_and_explicit_same_answer_alias_remain_valid():
     )
     value.document = state(url, 101)
     assert value.read_page()["body"] == "正文"
+
+
+def test_navigation_reasons_separate_dns_and_origin_without_raw_addresses():
+    def resolver(*args):
+        raise FetchError("dns_error", "private resolver diagnostics must not be logged")
+
+    policy = NavigationPolicy(B, resolver=resolver)
+    with pytest.raises(BrowserExecutionError) as caught:
+        policy.check(B)
+    assert caught.value.reason == "dns_error"
+    assert "private resolver" not in str(caught.value)
+    with pytest.raises(BrowserExecutionError) as caught:
+        policy.check("https://space.bilibili.com/123/video")
+    assert caught.value.reason == "origin_mismatch"

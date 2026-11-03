@@ -252,3 +252,33 @@ def test_sanitized_body_coverage_uses_trusted_original_ranges_and_rejects_gaps()
     assert not audit_content(
         BrowserResult.model_validate(value), {"detail": sanitized, "second": second}
     )["matched"]
+
+
+def test_unknown_new_date_at_watermark_cannot_claim_completed_scan():
+    from myrss.browser_runner import make_task
+
+    value, observation = sample()
+    item = value["items"][0]
+    item["published_at"] = item["published_evidence"] = None
+    task = make_task(value["target_url"], watermark=publication_date("2026-10-20 12:00:00"))
+    assert not audit_content(BrowserResult.model_validate(value), {"detail": observation}, task)[
+        "matched"
+    ]
+    task.known_urls = [item["url"]]
+    assert audit_content(BrowserResult.model_validate(value), {"detail": observation}, task)[
+        "matched"
+    ]
+    task.known_urls = []
+    value.update(
+        status="partial",
+        issues=[
+            {
+                "code": "extraction_incomplete",
+                "message": "Unknown publication date remains unresolved",
+                "item_id": None,
+            }
+        ],
+    )
+    assert audit_content(BrowserResult.model_validate(value), {"detail": observation}, task)[
+        "matched"
+    ]

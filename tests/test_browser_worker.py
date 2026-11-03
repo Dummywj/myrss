@@ -1,4 +1,5 @@
 import json
+import socket
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
@@ -17,6 +18,17 @@ from myrss.collector import public_addresses
 from myrss.config import settings
 from myrss.models import Article, Feed, FeedTask, Subscription, now
 from myrss.worker import claim_task, execute_task, schedule, summarize
+
+
+@pytest.fixture(autouse=True)
+def offline_browser_dns(monkeypatch):
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
+        ],
+    )
 
 
 @pytest.fixture

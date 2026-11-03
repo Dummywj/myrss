@@ -95,6 +95,7 @@ class RunReport:
 
     runtime_evidence: dict | None = None
     execution_metrics: dict | None = None
+    execution_reason: str | None = None
 
     def summary(self):
         # No model prose, page content or raw subprocess diagnostics. The manifest
@@ -106,6 +107,7 @@ class RunReport:
             "item_count": len(self.result.items),
             "issues": [issue.code for issue in self.result.issues],
             "execution_error": self.execution_error,
+            "execution_reason": self.execution_reason,
             "validation": self.validation,
             "observations": len(self.observations),
             "document_evidence": [
@@ -173,6 +175,7 @@ def run_browser(
     failure_message = "Browser execution stopped"
     content_audit = None
     runtime_evidence = None
+    execution_reason = None
     try:
         policy = NavigationPolicy(
             task.target_url, hosts, **({"resolver": resolver} if resolver else {})
@@ -243,6 +246,7 @@ def run_browser(
                         ) from None
     except BrowserExecutionError as exc:
         error = exc.code
+        execution_reason = exc.reason
         if str(exc) == "OpenCLI 窗口中存在非空白页，需要人工清理":
             failure_message = str(exc)
     except (OSError, ValueError, TypeError, KeyError):
@@ -264,4 +268,5 @@ def run_browser(
             "validations": budget.validations,
             "tools": gateway.metrics if gateway else [],
         },
+        execution_reason,
     )

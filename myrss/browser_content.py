@@ -72,6 +72,15 @@ def audit_content(result, observations, task=None):
         returned = {content_identity(item.url) for item in result.items}
         if not returned <= assigned or (result.status == "succeeded" and returned != assigned):
             mismatch("$.items")
+    if task and task.watermark and not task.backfill_urls and result.status == "succeeded":
+        known = {content_identity(url) for url in task.known_urls}
+        if any(
+            item.published_at is None and content_identity(item.url) not in known
+            for item in result.items
+        ):
+            # An unresolved new URL may be newer than the boundary. A completed
+            # scan must not promote other partial dates past this unresolved gap.
+            mismatch("$.status")
     if result.source_author and not any(
         normalized(result.source_author)
         in normalized(str(v.get("text", "")) + " " + " ".join(v.get("authors") or []))
