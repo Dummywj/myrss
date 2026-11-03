@@ -38,7 +38,7 @@ class SubscriptionOut(BaseModel):
 
 
 class SubscriptionCreated(SubscriptionOut):
-    initial_refresh_job_id: str
+    initial_refresh_job_id: str | None
 
 
 class JobRef(BaseModel):

@@ -4,14 +4,15 @@ import threading
 import time
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from myrss.config import settings
 from myrss.db import engine
-from myrss.models import Feed, Job, Subscription, User, WorkerHeartbeat, now
-from myrss.service import import_job, next_refresh, preferences, refresh_job
+from myrss.models import CollectionSchedule, Feed, Job, Subscription, User, WorkerHeartbeat, now
+from myrss.schedule import latest_slot
+from myrss.service import import_job, next_refresh, refresh_job
 
 log = logging.getLogger("myrss.worker")
 
@@ -55,13 +56,17 @@ def process_import():
 
 
 def schedule():
-    # Owner lock order matches API mutations and prevents settings / schedule races.
+    # Cursor and enqueue commit together: a crash rolls both back or preserves both.
     with Session(engine()) as db:
-        owners = list(db.scalars(select(User).order_by(User.id).with_for_update(skip_locked=True)))
+        if not db.scalar(text("SELECT pg_try_advisory_xact_lock(726202612)")):
+            return
+        slot = latest_slot(now())
+        cursor = db.get(CollectionSchedule, "beijing")
+        if cursor and cursor.last_slot_at >= slot:
+            return
+        # Never skip locked owners: the global cursor covers every owner atomically.
+        owners = list(db.scalars(select(User).order_by(User.id).with_for_update()))
         for user in owners:
-            config = preferences(db, user.id)
-            if not config.refresh_enabled:
-                continue
             due = list(
                 db.scalars(
                     select(Subscription)
@@ -69,7 +74,6 @@ def schedule():
                     .where(
                         Subscription.owner_id == user.id,
                         Subscription.paused.is_(False),
-                        Subscription.next_refresh_at <= now(),
                         Feed.collection_mode.in_(["rss", "browser"])
                         if settings().browser_worker_enabled
                         else Feed.collection_mode == "rss",
@@ -79,9 +83,12 @@ def schedule():
             )
             if due:
                 refresh_job(db, user.id, due, "scheduled")
-                next_time = next_refresh(config)
                 for sub in due:
-                    sub.next_refresh_at = next_time
+                    sub.next_refresh_at = next_refresh()
+        if cursor:
+            cursor.last_slot_at = slot
+        else:
+            db.add(CollectionSchedule(id="beijing", last_slot_at=slot))
         db.commit()
 
 

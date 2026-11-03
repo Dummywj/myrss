@@ -1,4 +1,4 @@
-"""Exercise a running API and independent worker with a real OPML file."""
+"""Administrator-only smoke check: explicitly collects after importing an OPML."""
 
 import argparse
 import json
@@ -40,8 +40,9 @@ def main():
             response = client.post("/api/v1/imports/opml", files={"file": source})
         response.raise_for_status()
         imported = wait(client, response.json()["id"])
-        if imported["result"]["refresh_job_id"]:
-            wait(client, imported["result"]["refresh_job_id"])
+        initial = client.post("/api/v1/refresh-jobs", json={})
+        initial.raise_for_status()
+        wait(client, initial.json()["id"])
         response = client.get("/api/v1/articles")
         response.raise_for_status()
         articles = response.json()["items"]

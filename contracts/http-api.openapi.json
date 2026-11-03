@@ -12780,7 +12780,14 @@
             ]
           },
           "initial_refresh_job_id": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Initial Refresh Job Id"
           }
         },

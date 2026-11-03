@@ -33,7 +33,11 @@ def result(content=None):
 def subscribe(client, auth, url="https://example.com/rss"):
     response = client.post("/api/v1/subscriptions", headers=auth, json={"feed_url": url})
     assert response.status_code == 201, response.text
-    return response.json()
+    sub = response.json()
+    assert sub["initial_refresh_job_id"] is None
+    # Collection tests explicitly enqueue through the administrator endpoint.
+    sub["initial_refresh_job_id"] = refresh(client, auth)
+    return sub
 
 
 def refresh(client, auth):

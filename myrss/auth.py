@@ -66,3 +66,22 @@ def owner(
 
 
 Owner = Annotated[str, Depends(owner)]
+
+
+def admin(
+    db: DB,
+    owner_id: Annotated[str, Depends(owner)],
+    credential: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+):
+    token = db.scalar(
+        select(ApiToken).where(
+            ApiToken.digest == digest(credential.credentials if credential else ""),
+            ApiToken.revoked_at.is_(None),
+        )
+    )
+    if not token or not token.is_admin:
+        raise Problem(403, "admin_required", "手动采集仅限管理员；客户端请读取已保存的文章")
+    return owner_id
+
+
+Admin = Annotated[str, Depends(admin)]

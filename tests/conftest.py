@@ -69,6 +69,6 @@ def auth(db):
     user = User(name="test")
     db.add(user)
     db.flush()
-    db.add(ApiToken(owner_id=user.id, digest=digest("test-token"), name="test"))
+    db.add(ApiToken(owner_id=user.id, digest=digest("test-token"), name="test", is_admin=True))
     db.commit()
     return {"Authorization": "Bearer test-token"}

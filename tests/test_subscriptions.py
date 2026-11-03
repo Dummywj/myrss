@@ -1,9 +1,8 @@
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 from sqlalchemy import func, select
 
-from myrss.models import FeedTask, Group, Job, Subscription, UserSettings, now
-from myrss.service import next_refresh
+from myrss.models import FeedTask, Group, Job, Subscription, now
 from myrss.worker import process_import, schedule
 
 OPML = b"""<opml version="2.0"><body><outline text="Tech"><outline text="Blog" xmlUrl="https://example.com/feed"/><outline text="Repeat" xmlUrl="https://EXAMPLE.com:443/feed#x"/><outline xmlUrl="file:///bad"/></outline></body></opml>"""
@@ -148,13 +147,3 @@ def test_scheduler_and_settings(client, auth, db):
     db.commit()
     schedule()
     assert db.scalar(select(func.count()).select_from(Job).where(Job.trigger == "scheduled")) == 1
-
-
-def test_dst_schedule():
-    config = UserSettings(timezone="America/Los_Angeles", daily_refresh_time="02:30")
-    assert next_refresh(config, datetime(2026, 3, 8, 8, tzinfo=UTC)) == datetime(
-        2026, 3, 8, 10, tzinfo=UTC
-    )
-    config.daily_refresh_time = "01:30"
-    # Repeated wall time is only used once in a day, even during the second fold.
-    assert next_refresh(config, datetime(2026, 11, 1, 9, 45, tzinfo=UTC)).date().day == 2

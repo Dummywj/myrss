@@ -91,13 +91,13 @@ CLI 校验浏览器目标为白名单内的公网 HTTP(S) 地址，切换时使�
 
 1. 打开 `/docs` 并认证；通过 `POST /api/v1/imports/opml` 上传 `examples/subscriptions.opml`。
 2. 将返回的 ID 填入 `GET /api/v1/jobs/{job_id}`，等待导入完成。
-3. 使用导入结果中的 `refresh_job_id` 查询首次采集，查看各子项结果。
+3. 导入结果 `refresh_job_id` 为空；等待北京时间 03:00 / 15:00 自动采集，或使用专用管理员令牌手动创建刷新任务并查询结果。
 4. 通过 `GET /api/v1/subscriptions` 和 `GET /api/v1/articles` 查看订阅与文章。
 5. 选择文章 ID，获取详情，修改已读和收藏，再查询验证状态。
-6. 发起 `POST /api/v1/refresh-jobs`，正文为 `{}`；没有新内容时新增数为零也是正常成功。
+6. 仅管理员发起 `POST /api/v1/refresh-jobs`，正文为 `{}`；没有新内容时新增数为零也是正常成功。
 7. 再次上传同一 OPML，确认没有重复订阅；暂停一个源后，确认全部手动刷新会跳过它，指定 ID 仍可刷新。
 
-也可用脚本检查运行中的 API 与 Worker。将令牌单独存入仅自己可读的文件后运行：
+也可用脚本检查运行中的 API 与 Worker。此脚本会主动采集，仅供管理员使用；先在服务端用 `myrss token-create --admin --name smoke` 创建专用令牌，将其单独存入仅自己可读的文件后运行：
 
 ```bash
 .venv/bin/python scripts/smoke.py --token-file data/development.token

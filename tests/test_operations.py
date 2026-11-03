@@ -1,12 +1,11 @@
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 from test_collection import refresh, subscribe
 
 from myrss.collector import FetchError
 from myrss.config import settings
 from myrss.maintenance import cleanup, status
-from myrss.models import Feed, FeedTask, Job, Subscription, UserSettings, WorkerHeartbeat, now
-from myrss.service import next_refresh
+from myrss.models import Feed, FeedTask, Job, Subscription, WorkerHeartbeat, now
 from myrss.worker import claim_task, execute_task, heartbeat, summarize
 
 
@@ -73,12 +72,6 @@ def test_browser_heartbeat_cannot_mask_missing_or_stale_rss_worker(db, client):
     # API readiness has always checked only DB/schema, independently of worker liveness.
     assert client.get("/health/ready").json() == {"status": "ok"}
 
-
-def test_daylight_saving_second_fold():
-    config = UserSettings(timezone="America/Los_Angeles", daily_refresh_time="01:30")
-    # 01:15 in the second fold: today's 01:30 in the first fold already ran.
-    expected = datetime(2026, 11, 2, 9, 30, tzinfo=UTC)
-    assert next_refresh(config, datetime(2026, 11, 1, 9, 15, tzinfo=UTC)) == expected
 
 
 def test_request_size_and_headers(client, auth):

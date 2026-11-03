@@ -39,6 +39,7 @@ class ApiToken(Base):
     owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     digest: Mapped[str] = mapped_column(String(64), unique=True)
     name: Mapped[str] = mapped_column(String(200))
+    is_admin: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -47,6 +48,12 @@ class WorkerHeartbeat(Base):
     __tablename__ = "worker_heartbeats"
     id: Mapped[str] = mapped_column(String(100), primary_key=True)
     seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class CollectionSchedule(Base):
+    __tablename__ = "collection_schedule"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    last_slot_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class RateLimit(Base):
