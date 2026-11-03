@@ -98,6 +98,10 @@ def test_rpc_success_argv_prompt_injection_and_cleanup(runtime, caplog):
     assert report.validation["valid"] and report.tab_closed
     assert report.validation["candidate_sha256"]
     assert len(report.observations) == 2
+    documents = report.summary()["document_evidence"]
+    assert len(documents) == 1 and documents[0]["url"] == URL
+    assert documents[0]["document_time_origin"] == 2
+    assert len(documents[0]["body_sha256"]) == 64
     assert commands(path)[-1] == ["close"]
     assert all(command[0] not in {"bind", "cookies", "network"} for command in commands(path))
     assert [command for command in commands(path) if command[:2] == ["tab", "new"]] == [
@@ -236,7 +240,7 @@ def test_navigation_denied_before_page_content(runtime, mode):
     assert report.execution_error == "navigation_blocked"
     assert report.result.status == "requires_attention"
     assert not any(
-        command[0] == "eval" and not command[1].startswith("setTimeout(() => location.replace(")
+        command[0] == "eval" and ("bodyText" in command[1] or "getEntriesByType" in command[1])
         for command in commands(path)
     )
     assert report.tab_closed
@@ -652,6 +656,9 @@ def test_collection_configuration_isolates_provider_and_tool_capabilities(tmp_pa
 def test_utf8_frame_bounds_long_chinese_and_link_image_overhead(runtime, monkeypatch):
     def huge(self):
         return {
+            "document_href": URL,
+            "document_time_origin": 2,
+            "document_ready_state": "complete",
             "title": "标题" * 100,
             "text": "中文" * 1000,
             "body": "正文" * 3000,
@@ -676,7 +683,16 @@ def test_utf8_frame_bounds_long_chinese_and_link_image_overhead(runtime, monkeyp
 
 def test_oversize_body_is_diagnosable_not_claimed_timeout(runtime, monkeypatch):
     monkeypatch.setattr(
-        FakeBackend, "read_page", lambda self: {"body": "中" * 30000, "links": [], "images": []}
+        FakeBackend,
+        "read_page",
+        lambda self: {
+            "document_href": URL,
+            "document_time_origin": 2,
+            "document_ready_state": "complete",
+            "body": "中" * 30000,
+            "links": [],
+            "images": [],
+        },
     )
     report = runtime[0]()
     assert report.execution_error == "observation_too_large"

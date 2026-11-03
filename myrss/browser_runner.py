@@ -97,7 +97,8 @@ class RunReport:
     execution_metrics: dict | None = None
 
     def summary(self):
-        # Do not print model prose, page content, URLs or raw subprocess diagnostics.
+        # No model prose, page content or raw subprocess diagnostics. The manifest
+        # retains only allowed actual page URLs, document generations/ranges/hashes.
         return {
             "task_id": self.result.task_id,
             "status": self.result.status,
@@ -107,6 +108,11 @@ class RunReport:
             "execution_error": self.execution_error,
             "validation": self.validation,
             "observations": len(self.observations),
+            "document_evidence": [
+                {"id": item["id"], "url": item["url"], **item["document"]}
+                for item in self.observations
+                if "document" in item
+            ],
             "tab_closed": self.tab_closed,
             "network_enforcement": "top_level_pre_post_only",
             "content_audit": self.content_audit,

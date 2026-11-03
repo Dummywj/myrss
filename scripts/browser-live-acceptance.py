@@ -72,7 +72,7 @@ with Session(test_engine) as db:
             db.add(user)
             db.commit()
         ids = []
-        for ident, item_url, title in (
+        for index, (ident, item_url, title) in enumerate(
             existing if os.getenv("MYRSS_LIVE_ALL") == "1" else existing[:2]
         ):
             if not db.get(Article, ident):
@@ -89,10 +89,23 @@ with Session(test_engine) as db:
                 )
                 db.flush()
                 db.add(
-                    ArticleState(owner_id=user.id, article_id=ident, is_read=True, is_starred=True)
+                    ArticleState(
+                        owner_id=user.id,
+                        article_id=ident,
+                        is_read=index % 2 == 0,
+                        is_starred=index % 3 == 0,
+                    )
                 )
             ids.append(ident)
         db.commit()
+        before_states = {
+            s.article_id: (s.id, s.is_read, s.is_starred, s.updated_at)
+            for s in db.scalars(
+                select(ArticleState).where(
+                    ArticleState.owner_id == user.id, ArticleState.article_id.in_(ids)
+                )
+            )
+        }
         batches = []
         for offset in range(0, len(ids), 4):
             batch = backfill_batch(db, feed_id, ids[offset : offset + 4])
@@ -130,6 +143,15 @@ with Session(test_engine) as db:
         }
         db.expire_all()
         rows = list(db.scalars(select(Article).where(Article.feed_id == feed_id)))
+        after_states = {
+            s.article_id: (s.id, s.is_read, s.is_starred, s.updated_at)
+            for s in db.scalars(
+                select(ArticleState).where(
+                    ArticleState.owner_id == user.id, ArticleState.article_id.in_(ids)
+                )
+            )
+        }
+        assert before_states == after_states
         value.update(
             target=target,
             articles=[
@@ -143,16 +165,7 @@ with Session(test_engine) as db:
                     "introduction": a.summary
                     if (a.browser_metadata or {}).get("introduction_verified")
                     else None,
-                    "original_state_preserved": bool(
-                        db.scalar(
-                            select(ArticleState.is_read).where(ArticleState.article_id == a.id)
-                        )
-                    )
-                    and bool(
-                        db.scalar(
-                            select(ArticleState.is_starred).where(ArticleState.article_id == a.id)
-                        )
-                    ),
+                    "original_state_preserved": before_states.get(a.id) == after_states.get(a.id),
                 }
                 for a in rows
             ],

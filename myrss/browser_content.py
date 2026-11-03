@@ -20,7 +20,13 @@ def normalized(text):
 
 def content_identity(url):
     parts = urlsplit(safe_url(url) or "")
-    return (parts.hostname, parts.path.rstrip("/"))
+    path = parts.path.rstrip("/")
+    if parts.hostname in {"www.zhihu.com", "zhihu.com"}:
+        answer = re.fullmatch(r"/(?:question/\d+/)?answer/(\d+)", path)
+        if answer:
+            # Answer IDs are global; only these two explicit paths are equivalent.
+            path = "/answer/" + answer[1]
+    return (parts.hostname, path)
 
 
 def content_url(url, target):
@@ -93,11 +99,21 @@ def audit_content(result, observations, task=None):
         if not matched_title:
             mismatch(f"$.items[{index}].title")
         details = [
-            v
-            for v in cited
-            if content_identity(v.get("source_url")) == content_identity(item.url)
-            or content_identity(v.get("requested_url")) == content_identity(item.url)
+            v for v in cited if content_identity(v.get("source_url")) == content_identity(item.url)
         ]
+        if result.status == "succeeded" and not details:
+            mismatch(f"$.items[{index}].evidence_ids")
+        detail_visible = [
+            normalized(" ".join(str(value.get(k) or "") for k in ("text", "body", "description")))
+            for value in details
+        ]
+        documents = {
+            v.get("document_time_origin")
+            for v in details
+            if v.get("document_time_origin") is not None
+        }
+        if len(documents) > 1:
+            mismatch(f"$.items[{index}].evidence_ids")
         if item.author and not any(
             normalized(item.author)
             in normalized(str(v.get("text", "")) + " " + " ".join(v.get("authors") or []))
@@ -158,11 +174,28 @@ def audit_content(result, observations, task=None):
             key=lambda v: v.get("body_offset") or 0,
         )
         body_end = 0
+        valid_ranges = True
         for chunk in body_chunks:
-            if (chunk.get("body_offset") or 0) > body_end:
+            start = chunk.get("body_offset") or 0
+            # DOM codepoint ranges are recorded before sanitization. Redaction and
+            # URL normalization may change the model-visible string length.
+            end = chunk.get("body_end", start + len(chunk.get("body") or ""))
+            if (
+                type(start) is not int
+                or type(end) is not int
+                or not 0 <= start <= end <= chunk["body_total"]
+            ):
+                valid_ranges = False
                 break
-            body_end = max(body_end, (chunk.get("body_offset") or 0) + len(chunk.get("body") or ""))
-        body_complete = not body_chunks or body_end >= max(v["body_total"] for v in body_chunks)
+            if start > body_end:
+                break
+            body_end = max(body_end, end)
+        body_complete = not body_chunks or (
+            valid_ranges
+            and len({v["body_total"] for v in body_chunks}) == 1
+            and body_end >= body_chunks[0]["body_total"]
+            and any(v.get("body_truncated") is False for v in body_chunks)
+        )
         if item.introduction_kind == "generated" and not body_complete:
             mismatch(f"$.items[{index}].introduction")
         if item.introduction_kind == "generated":
@@ -197,7 +230,7 @@ def audit_content(result, observations, task=None):
         for block_index, block in enumerate(item.blocks):
             if block.type == "text":
                 texts += 1
-                matched_text = any(normalized(block.text) in text for text in visible)
+                matched_text = any(normalized(block.text) in text for text in detail_visible)
                 text_matches += matched_text
                 if not matched_text:
                     mismatch(f"$.items[{index}].blocks[{block_index}].text")
@@ -206,7 +239,7 @@ def audit_content(result, observations, task=None):
                 asset = next(asset for asset in result.assets if asset.id == block.asset_id)
                 matched_media = any(
                     safe_url(asset.url) == safe_url(image["url"])
-                    for value in cited
+                    for value in details
                     for image in value.get("images", [])
                 )
                 media_matches += matched_media
@@ -253,8 +286,8 @@ def article_entries(result):
                 "dedupe_key": hashlib.sha256(
                     (
                         "https://"
-                        + (urlsplit(item.url).hostname or "")
-                        + urlsplit(item.url).path.rstrip("/")
+                        + (content_identity(item.url)[0] or "")
+                        + content_identity(item.url)[1]
                     ).encode()
                 ).hexdigest(),
                 "title": item.title or "无标题",

@@ -173,3 +173,82 @@ def test_fixed_footer_publication_can_supply_long_article_date_but_not_edit_time
     assert not audit_content(BrowserResult.model_validate(value), {"detail": observation})[
         "matched"
     ]
+
+
+def test_requested_b_cannot_borrow_a_body_date_author_or_description():
+    value, detail = sample("bili")
+    listing = {**detail, "source_url": value["target_url"], "body": "", "description": ""}
+    detail.update(
+        source_url="https://www.bilibili.com/video/BVDifferentArticle",
+        requested_url=value["items"][0]["url"],
+        links=[],
+    )
+    value["items"][0]["evidence_ids"] = ["listing", "wrong_detail"]
+    result = audit_content(
+        BrowserResult.model_validate(value), {"listing": listing, "wrong_detail": detail}
+    )
+    assert not result["matched"]
+    assert {e["path"] for e in result["errors"]} >= {
+        "$.items[0].published_at",
+        "$.items[0].author",
+        "$.items[0].introduction",
+    }
+
+
+def test_chunks_from_different_document_generations_cannot_form_one_body():
+    value, first = sample()
+    first.update(document_time_origin=100, body_total=280, body_offset=0, body_truncated=True)
+    second = {
+        **first,
+        "document_time_origin": 101,
+        "body_offset": len(first["body"]),
+        "body": "续文" * 50,
+        "body_truncated": False,
+    }
+    value["items"][0]["evidence_ids"].append("second")
+    assert not audit_content(
+        BrowserResult.model_validate(value), {"detail": first, "second": second}
+    )["matched"]
+
+
+def test_only_explicit_same_answer_alias_is_accepted():
+    from myrss.browser_content import content_identity
+
+    assert content_identity("https://www.zhihu.com/answer/456?x=1") == content_identity(
+        "https://www.zhihu.com/question/123/answer/456/"
+    )
+    assert content_identity("https://www.zhihu.com/answer/999") != content_identity(
+        "https://www.zhihu.com/question/123/answer/456"
+    )
+    assert content_identity("https://www.bilibili.com/video/BVone") != content_identity(
+        "https://www.bilibili.com/video/BVtwo"
+    )
+
+
+def test_sanitized_body_coverage_uses_trusted_original_ranges_and_rejects_gaps():
+    from myrss.browser_security import sanitize
+
+    value, first = sample()
+    first["body"] += " https://example.com/read#section\nCookie: x"
+    first.update(
+        body_offset=0,
+        body_end=len(first["body"]),
+        body_total=len(first["body"]),
+        body_truncated=False,
+    )
+    sanitized = sanitize(first)
+    assert len(sanitized["body"]) != first["body_total"]
+    assert audit_content(BrowserResult.model_validate(value), {"detail": sanitized})["matched"]
+    assert "#section" not in sanitized["body"] and "Cookie: x" not in sanitized["body"]
+    second = {
+        **sanitized,
+        "body_offset": first["body_total"] + 1,
+        "body_end": first["body_total"] + 10,
+        "body_total": first["body_total"] + 10,
+        "body": "续文",
+    }
+    sanitized.update(body_total=second["body_total"], body_truncated=True)
+    value["items"][0]["evidence_ids"].append("second")
+    assert not audit_content(
+        BrowserResult.model_validate(value), {"detail": sanitized, "second": second}
+    )["matched"]

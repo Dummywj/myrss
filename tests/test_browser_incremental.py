@@ -178,3 +178,33 @@ def test_partial_unreadable_metadata_preserves_verified_content(client, auth, db
     assert (
         a.browser_metadata["publication_verified"] and a.browser_metadata["introduction_verified"]
     )
+
+
+def test_partial_repair_clears_unverified_legacy_blurb_and_date(client, auth, db):
+    feed = subscribe(client, auth)["feed_id"]
+    article = Article(
+        feed_id=feed,
+        dedupe_key="legacy",
+        title="Old",
+        url="https://x.test/legacy",
+        summary="列表截断文字",
+        published_at=now() + timedelta(days=30),
+        content_source="web",
+    )
+    db.add(article)
+    db.flush()
+    ident = article.id
+    assert store_entries(db, feed, [entry(article.url, None, verified=False)], match_url=True) == 0
+    assert article.id == ident and article.published_at is None and article.summary == ""
+
+
+def test_partial_same_trusted_date_keeps_established_watermark(client, auth, db):
+    feed = subscribe(client, auth)["feed_id"]
+    stamp = now() - timedelta(days=1)
+    value = entry("https://x.test/same", stamp)
+    store_entries(db, feed, [value], match_url=True)
+    db.flush()
+    value["browser_metadata"]["watermark_eligible"] = False
+    store_entries(db, feed, [value], match_url=True)
+    db.flush()
+    assert browser_watermark(db, feed) == stamp

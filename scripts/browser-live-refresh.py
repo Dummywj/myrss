@@ -37,6 +37,12 @@ def save():
 
 
 with Session(engine()) as db:
+    # Dedicated test fixture exercises both values, including unread detail reads.
+    # Production state is never copied back or modified by this script.
+    for index, state in enumerate(db.scalars(select(ArticleState).order_by(ArticleState.id))):
+        state.is_read = index % 2 == 0
+        state.is_starred = index % 3 == 0
+    db.commit()
     feeds = [
         (f.id, f.browser_target_url)
         for f in db.scalars(select(Feed).where(Feed.collection_mode == "browser"))
@@ -159,7 +165,14 @@ try:
             "unread_publication_id_order": True,
             "detail_keeps_read_state": True,
             "original_ids_and_read_star_preserved": True,
+            "state_fixture": "mixed read/unread and starred/unstarred in dedicated test DB",
         }
+        with Session(engine()) as db:
+            assert original_states == {
+                s.id: (s.is_read, s.is_starred, s.updated_at)
+                for s in db.scalars(select(ArticleState))
+                if s.id in original_states
+            }
         save()
 finally:
     with Session(engine()) as db:

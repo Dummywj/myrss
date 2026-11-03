@@ -122,6 +122,11 @@ for line in sys.stdin.buffer:
     assert "secret-cookie" not in serialized and "secret-bearer" not in serialized
     assert '"Cookie"' not in serialized and '"Authorization"' not in serialized
     evidence = [opened["data"]["evidence_id"], observation["data"]["evidence_id"]]
+    if mode.startswith("snapshot") or mode in {"submitted_rewrite", "repair_content"}:
+        link = observation["data"]["data"]["links"][0]
+        call("browser.open_detail", {"url": link["url"]})
+        observation = call("browser.read_page")
+        evidence.append(observation["data"]["evidence_id"])
     candidate = {
         "schema_version": "1.0",
         "task_id": task["task_id"],

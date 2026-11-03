@@ -358,24 +358,43 @@ def store_entries(db, feed_id, entries, *, match_url=False):
             existing = known_articles.get(content_identity(entry["url"]))
             if existing:
                 # Preserve the original GUID identity, article ID and all user state.
+                old_metadata = existing.browser_metadata or {}
+                old_date = existing.published_at
                 for name, value in entry.items():
                     if name in {"dedupe_key", "browser_metadata"}:
                         continue
                     metadata = entry.get("browser_metadata") or {}
-                    if name == "published_at" and value is None:
+                    if (
+                        name == "published_at"
+                        and value is None
+                        and old_metadata.get("publication_verified")
+                    ):
                         continue
                     if name == "author" and value is None:
                         continue
-                    if name in {
-                        "summary",
-                        "content_text",
-                        "content_html",
-                        "content_source",
-                    } and not metadata.get("introduction_verified"):
+                    if (
+                        name
+                        in {
+                            "summary",
+                            "content_text",
+                            "content_html",
+                            "content_source",
+                        }
+                        and not metadata.get("introduction_verified")
+                        and old_metadata.get("introduction_verified")
+                    ):
                         continue
                     setattr(existing, name, value)
-                old_metadata = existing.browser_metadata or {}
                 metadata = entry.get("browser_metadata") or {}
+                if (
+                    old_metadata.get("publication_verified")
+                    and old_metadata.get("watermark_eligible", True)
+                    and metadata.get("publication_verified")
+                    and entry.get("published_at") == old_date
+                ):
+                    # Re-reading the same trusted timestamp in a partial repair must
+                    # not lower an already established incremental boundary.
+                    metadata = {**metadata, "watermark_eligible": True}
                 if not metadata.get("publication_verified") and old_metadata.get(
                     "publication_verified"
                 ):

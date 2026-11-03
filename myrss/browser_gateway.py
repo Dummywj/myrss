@@ -1,5 +1,6 @@
 """Runner-owned, read-only OpenCLI gateway. No arbitrary commands, JS, selectors or URLs."""
 
+import hashlib
 import json
 import os
 import secrets
@@ -57,6 +58,8 @@ READ_PAGE_JS = """(() => {
   const body = Array.from(bodyText);
   const offset = __BODY_OFFSET__;
   return ({
+  document_href: document.URL, document_time_origin: performance.timeOrigin,
+  document_ready_state: document.readyState,
   title: document.title,
   text: (document.querySelector('article, main') || document.body)?.innerText?.slice(0, 2000) || '',
   links: Array.from(document.querySelectorAll('a[href]')).slice(0,80).map(e =>
@@ -65,12 +68,14 @@ READ_PAGE_JS = """(() => {
   publication_text: document.querySelector('.pubdate-text, .video-pubdate, .ContentItem-time')?.innerText || '',
   description_present: !!document.querySelector('.basic-desc-info, .desc-info-text'),
   body: body.slice(offset, offset+6000).join(''), body_offset: offset,
+  body_end: Math.min(offset+6000, body.length),
   body_total: body.length, body_truncated: offset+6000 < body.length,
   authors: Array.from(document.querySelectorAll('.AuthorInfo-name, .up-name, .Nickname, .ProfileHeader-name, .username, h1')).slice(0,20).map(e => e.innerText || ''),
   dates: Array.from(document.querySelectorAll('time[datetime],meta[itemprop="datePublished"],meta[property="article:published_time"]')).slice(0,20).map(e => e.getAttribute('datetime') || e.content || ''),
   images: Array.from(document.images).slice(0,80).map(e =>
     ({url: e.currentSrc || e.src, alt: e.alt, width: e.naturalWidth, height: e.naturalHeight}))
 });})()"""
+DOCUMENT_STATE_JS = "(() => ({document_href: document.URL, document_time_origin: performance.timeOrigin, document_ready_state: document.readyState}))()"
 NETWORK_JS = """(() => ({available: true, requests:
   performance.getEntriesByType('resource').slice(-100).map(e =>
     ({url: e.name, initiator: e.initiatorType}))
@@ -92,6 +97,9 @@ class OpenCLI:
         self.session = "myrss_" + secrets.token_hex(16)
         self.page = self.group_id = self.window_id = self.tab_id = None
         self.body_offset = 0
+        self.document = None
+        self.detail_navigation = False
+        self.document_read_started = False
         self.started = False
         self.claim_attempted = False
         self.closed = False
@@ -225,22 +233,65 @@ class OpenCLI:
         # browser open automatically captures headers/bodies, and native tabs.update
         # rejects managed tabs. Only this fixed trusted navigation expression is used.
         # target is the runner's already checked URL, never a model-supplied argument.
-        self.command(
-            "eval", "setTimeout(() => location.replace(" + json.dumps(target) + "), 0); true"
-        )
-        while True:
-            current = self.current_url()
-            if current not in {"about:blank", "chrome://newtab", "chrome://newtab/"}:
-                return current
-            time.sleep(min(0.05, self.budget.remaining()))
+        return self.navigate_owned(target)
 
-    def navigate_owned(self, target):
-        self.body_offset = 0
+    def document_state(self):
         self._owned()
+        state = self.command("eval", DOCUMENT_STATE_JS)
+        if (
+            not isinstance(state, dict)
+            or not isinstance(state.get("document_href"), str)
+            or type(state.get("document_time_origin")) not in {int, float}
+        ):
+            raise BrowserExecutionError(
+                "document_unconfirmed", "Actual document identity unavailable"
+            )
+        return state
+
+    @staticmethod
+    def same_document(left, right):
+        from myrss.browser_content import content_identity
+
+        return (
+            left.get("document_time_origin") == right.get("document_time_origin")
+            and content_identity(left.get("document_href"))
+            == content_identity(right.get("document_href"))
+            and left.get("document_ready_state") in {"interactive", "complete"}
+            and right.get("document_ready_state") in {"interactive", "complete"}
+        )
+
+    def navigate_owned(self, target, *, detail=False):
+        from myrss.browser_content import content_identity
+
+        self.body_offset = 0
+        self.document_read_started = False
+        self.detail_navigation = detail
+        previous = self.document_state()
         self.command(
             "eval", "setTimeout(() => location.replace(" + json.dumps(target) + "), 0); true"
         )
-        return target
+        deadline = min(self.budget.deadline, time.monotonic() + 20)
+        while True:
+            self.budget.remaining()
+            state = self.document_state()
+            if (
+                state["document_time_origin"] != previous["document_time_origin"]
+                and state.get("document_ready_state") in {"interactive", "complete"}
+                and state["document_href"]
+                not in {"about:blank", "chrome://newtab", "chrome://newtab/"}
+                and (
+                    not detail
+                    or content_identity(state["document_href"]) == content_identity(target)
+                )
+            ):
+                self.document = state
+                return state["document_href"]
+            if time.monotonic() >= deadline:
+                raise BrowserExecutionError(
+                    "navigation_unconfirmed",
+                    "Target document did not replace the previous document",
+                )
+            time.sleep(min(0.05, self.budget.remaining()))
 
     def current_url(self):
         self._owned()
@@ -249,6 +300,23 @@ class OpenCLI:
     def read_page(self):
         self._owned()
         value = self.command("eval", READ_PAGE_JS.replace("__BODY_OFFSET__", str(self.body_offset)))
+        after = self.document_state()
+        expected = self.document
+        # Source profiles may redirect before their first read. Detail navigation
+        # and all subsequent chunks must remain the confirmed document generation.
+        if not self.detail_navigation and not self.document_read_started:
+            expected = after
+        if (
+            not isinstance(value, dict)
+            or expected is None
+            or not self.same_document(value, expected)
+            or not self.same_document(value, after)
+        ):
+            raise BrowserExecutionError(
+                "document_changed", "Page changed during extraction; discard this observation"
+            )
+        self.document = after
+        self.document_read_started = True
         if isinstance(value, dict) and value.get("body_truncated"):
             self.body_offset += 6000
         return value
@@ -293,7 +361,7 @@ class BrowserGateway:
         self.submitted_result = None
         self.final_url = None
         self.opened = False
-        self.requested_url = task.target_url
+        self.detail_url = None
 
     def _observe(self, action, value):
         value = sanitize(value)
@@ -307,12 +375,26 @@ class BrowserGateway:
                 "value": evidence_summary(value),
             }
         )
+        if action == "browser.read_page":
+            self.observations[-1]["document"] = {
+                key: value.get(key)
+                for key in (
+                    "document_time_origin",
+                    "document_ready_state",
+                    "body_offset",
+                    "body_end",
+                    "body_total",
+                    "body_truncated",
+                )
+            }
+            self.observations[-1]["document"]["body_sha256"] = hashlib.sha256(
+                (value.get("body") or "").encode()
+            ).hexdigest()
         self.review.append_observations({evidence_id}, authority=self.authority)
         if action == "browser.read_page":
             self.content_observations[evidence_id] = {
                 **value,
-                "source_url": safe_url(self.final_url),
-                "requested_url": safe_url(self.requested_url),
+                "source_url": safe_url(value["document_href"]),
             }
         response = {"evidence_id": evidence_id, "url": safe_url(self.final_url), "data": value}
         self.budget.output(json.dumps(response, ensure_ascii=False).encode(), 65_536)
@@ -434,11 +516,20 @@ class BrowserGateway:
                 self.budget.fail("tool_denied", "Detail URL was not observed or assigned")
             self.policy = NavigationPolicy(target, self.policy.hosts, resolver=self.policy.resolver)
             self.policy.check(target, timeout=min(10, self.budget.remaining()))
-            self.requested_url = target
-            self.backend.navigate_owned(target)
-            self.final_url = target
+            self.detail_url = target if name == "browser.open_detail" else None
+            self.final_url = self.backend.navigate_owned(target, detail=self.detail_url is not None)
+            self.policy.check(self.final_url, timeout=min(10, self.budget.remaining()))
             return self._observe(name, {"navigating": True})
         if name == "browser.read_page":
+            from myrss.browser_content import content_identity
+
+            before_url = self.final_url
+            if self.detail_url and content_identity(before_url) != content_identity(
+                self.detail_url
+            ):
+                self.budget.fail(
+                    "document_changed", "Actual detail identity differs from assigned content"
+                )
             raw = self.backend.read_page()
             if not isinstance(raw, dict):
                 self.budget.fail("tool_error", "Invalid page observation")
@@ -446,6 +537,9 @@ class BrowserGateway:
                 key: raw.get(key)
                 for key in (
                     "title",
+                    "document_href",
+                    "document_time_origin",
+                    "document_ready_state",
                     "text",
                     "body",
                     "description",
@@ -454,6 +548,7 @@ class BrowserGateway:
                     "description_present",
                     "publication_text",
                     "body_offset",
+                    "body_end",
                     "body_total",
                     "body_truncated",
                 )
@@ -485,6 +580,12 @@ class BrowserGateway:
             value = {"waited_seconds": seconds}
         self.budget.remaining()
         self.check_url()  # Drop observations when navigation occurred during extraction.
+        if name == "browser.read_page" and (
+            not isinstance(raw.get("document_href"), str)
+            or content_identity(raw["document_href"]) != content_identity(before_url)
+            or content_identity(raw["document_href"]) != content_identity(self.final_url)
+        ):
+            self.budget.fail("document_changed", "Document URL changed during extraction")
         # Network observation is metadata-only. Ignore every other field at this boundary.
         if name == "browser.network":
             requests = value.get("requests", []) if isinstance(value, dict) else []

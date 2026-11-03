@@ -5,6 +5,7 @@ import argparse
 import json
 from pathlib import Path
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from myrss.browser_backfill import backfill_batch
@@ -24,8 +25,9 @@ with Session(engine()) as db:
         if not feed or feed.browser_target_url != batch["target_url"]:
             raise SystemExit("Feed target changed; regenerate plan")
         for ident in batch["article_ids"]:
-            article = db.get(Article, ident)
-            if not article or article.feed_id != feed.id:
+            # Dry-run must also work before the additive metadata migration.
+            article_feed = db.scalar(select(Article.feed_id).where(Article.id == ident))
+            if article_feed != feed.id:
                 raise SystemExit("Article identity changed; regenerate plan")
         for ident, expected in batch.get("expected_titles", {}).items():
             sub = db.get(Subscription, ident)
