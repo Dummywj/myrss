@@ -15,7 +15,7 @@ public struct APIRequest: Sendable {
     public var query: [URLQueryItem]
     public var body: Data?
     public var contentType: String?
-    /// Set only for OPML import and refresh-job creation. Reused across network retries.
+    /// Set only for OPML import. Reused across network retries.
     public var idempotencyKey: String?
     public var authenticated: Bool
 

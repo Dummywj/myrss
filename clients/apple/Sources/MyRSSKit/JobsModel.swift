@@ -8,7 +8,6 @@ public final class JobsModel {
     public private(set) var jobIds: [String] = []
     public private(set) var isSubmitting = false
     public private(set) var message: String?
-    public private(set) var lastSubmissionWasImport = false
     public var hasPendingSubmission: Bool { pendingRequest != nil }
     public var canRetrySubmission: Bool { pendingRequest != nil && !isSubmitting && client.requests.canRequest }
     public var retryRemainingSeconds: Int { client.requests.remainingSeconds }
@@ -19,7 +18,6 @@ public final class JobsModel {
     @ObservationIgnored private let library: LibraryModel
     @ObservationIgnored private let errorMessage: (Error) -> String
     @ObservationIgnored private var pendingRequest: APIRequest?
-    @ObservationIgnored private var acceptedRequests: [String: APIRequest] = [:]
     @ObservationIgnored private var completed: Set<String> = []
     @ObservationIgnored private var loadedResults: Set<String> = []
     @ObservationIgnored private var pollingAllowed = true
@@ -38,19 +36,8 @@ public final class JobsModel {
     @discardableResult
     public func importOPML(data: Data, filename: String) async -> JobRef? {
         guard !isSubmitting else { return nil }
-        lastSubmissionWasImport = true
         do {
             let request = try APIRequest.importOPML(data: data, filename: filename, idempotencyKey: IdempotencyKey.make())
-            return await submit(request)
-        } catch { message = errorMessage(error); pendingRequest = nil; return nil }
-    }
-
-    @discardableResult
-    public func refresh(subscriptionIds: [String]? = nil) async -> JobRef? {
-        guard !isSubmitting else { return nil }
-        lastSubmissionWasImport = false
-        do {
-            let request = try APIRequest.refresh(subscriptions: subscriptionIds, idempotencyKey: IdempotencyKey.make())
             return await submit(request)
         } catch { message = errorMessage(error); pendingRequest = nil; return nil }
     }
@@ -59,23 +46,6 @@ public final class JobsModel {
     public func retrySubmission() async -> JobRef? {
         guard let pendingRequest, canRetrySubmission else { return nil }
         return await submit(pendingRequest)
-    }
-
-    /// A failed server-side job is a new operation, unlike retrying a lost submission response.
-    @discardableResult
-    public func restartJob(id: String) async -> JobRef? {
-        guard !isSubmitting, client.requests.canRequest else { return nil }
-        if var request = acceptedRequests[id] {
-            request.idempotencyKey = IdempotencyKey.make()
-            return await submit(request)
-        }
-        guard let state = poller.states[id], state.reference.type == .refresh else { return nil }
-        let ids = Array(Set(state.items.compactMap(\.subscriptionId))).sorted()
-        return await refresh(subscriptionIds: ids.isEmpty ? nil : ids)
-    }
-
-    public func restartLabel(id: String) -> String {
-        acceptedRequests[id] == nil && poller.states[id]?.items.isEmpty != false ? "刷新全部重试" : "重新执行任务"
     }
 
     @discardableResult
@@ -93,7 +63,8 @@ public final class JobsModel {
         })
     }
 
-    public func trackInitialRefresh(id: String) {
+    public func trackInitialRefresh(id: String?) {
+        guard let id else { return }
         track(JobRef(id: id, type: .refresh))
     }
 
@@ -154,13 +125,11 @@ public final class JobsModel {
     private func submit(_ request: APIRequest) async -> JobRef? {
         guard client.requests.canRequest else { return nil }
         isSubmitting = true
-        lastSubmissionWasImport = request.path == "/api/v1/imports/opml"
         message = nil
         pendingRequest = request
         defer { isSubmitting = false }
         do {
             let reference: JobRef = try await client.send(request)
-            acceptedRequests[reference.id] = request
             pendingRequest = nil
             track(reference)
             return reference

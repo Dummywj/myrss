@@ -64,15 +64,11 @@ public enum ArticleContent {
 }
 
 extension Article {
-    /// Matches the server's unread-first publication order. Unknown publication
-    /// dates remain unknown and sort after dated items in the same read group.
+    /// Orders by publication time, falling back to the server's first-seen time.
     public static func readingOrder(_ lhs: Article, _ rhs: Article) -> Bool {
-        if lhs.isRead != rhs.isRead { return !lhs.isRead }
-        if lhs.publishedAt != rhs.publishedAt {
-            guard let left = lhs.publishedAt else { return false }
-            guard let right = rhs.publishedAt else { return true }
-            return left > right
-        }
+        let left = lhs.publishedAt ?? lhs.firstSeenAt
+        let right = rhs.publishedAt ?? rhs.firstSeenAt
+        if left != right { return left > right }
         return lhs.id < rhs.id
     }
 }

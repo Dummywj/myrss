@@ -24,11 +24,11 @@ struct APIClientTests {
         let attempts = RequestCounter()
         let fixture = HTTPFixture { _ in
             if attempts.next() == 1 { throw URLError(.networkConnectionLost) }
-            return json(202, #"{"id":"job-test","type":"refresh","status":"queued","poll_after_seconds":2}"#)
+            return json(202, #"{"id":"job-test","type":"opml_import","status":"queued","poll_after_seconds":2}"#)
         }
         defer { fixture.close() }
         let key = IdempotencyKey.make()
-        let request = APIRequest(.post, "/api/v1/refresh-jobs", body: Data("{}".utf8),
+        let request = APIRequest(.post, "/api/v1/imports/opml", body: Data("{}".utf8),
                                  contentType: "application/json", idempotencyKey: key)
         let job: JobRef = try await fixture.client.send(request)
         #expect(job.id == "job-test")
@@ -43,7 +43,7 @@ struct APIClientTests {
         let fixture = HTTPFixture { _ in throw URLError(.networkConnectionLost) }
         defer { fixture.close() }
         await #expect(throws: APIError.offline) {
-            let _: APIResponse = try await fixture.client.send(APIRequest(.post, "/api/v1/refresh-jobs"))
+            let _: APIResponse = try await fixture.client.send(APIRequest(.post, "/api/v1/imports/opml"))
         }
         #expect(fixture.requests.count == 1)
         #expect(fixture.requests.first?.value(forHTTPHeaderField: "Idempotency-Key") == nil)

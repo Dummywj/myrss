@@ -5,7 +5,8 @@ import Testing
 @Suite("Articles: filters, pagination and optimistic state")
 @MainActor
 struct ArticlesTests {
-    @Test func unreadThenPublicationSortUpdatesImmediatelyAfterExplicitRead() async {
+    @Test(arguments: [ArticleScope.all, .subscription("sub-1"), .group("group-1"), .starred])
+    func publicationSortUsesFirstSeenFallbackAndIgnoresReadState(scope: ArticleScope) async {
         let fixture = HTTPFixture { request in
             if request.httpMethod == "PATCH" { return json(200, articleStateJSON(read: true)) }
             return json(200, articlePage([
@@ -17,10 +18,10 @@ struct ArticlesTests {
         }
         defer { fixture.close() }
         let model = ArticlesModel(client: fixture.client)
-        await model.reload()
-        #expect(model.articles.map(\.id) == ["a1", "unread-older", "unknown", "read-newest"])
+        await model.setFilter(ArticleFilter(scope: scope))
+        #expect(model.articles.map(\.id) == ["read-newest", "a1", "unknown", "unread-older"])
         #expect(await model.setRead(id: "a1", isRead: true))
-        #expect(model.articles.map(\.id) == ["unread-older", "unknown", "read-newest", "a1"])
+        #expect(model.articles.map(\.id) == ["read-newest", "a1", "unknown", "unread-older"])
     }
 
     @Test func explicitReadDiscardsOldCursorBeforeLoadingMore() async {

@@ -130,6 +130,26 @@ struct LibraryTests {
         #expect(model.message?.contains("自身或其子分组") == true)
     }
 
+    @Test(arguments: [true, false])
+    func absentInitialRefreshDoesNotPoll(explicitNull: Bool) async throws {
+        let fixture = HTTPFixture { request in
+            #expect(request.httpMethod == "POST")
+            #expect(request.url?.path == "/api/v1/subscriptions")
+            let base = subscriptionJSON(group: nil)
+            return json(201, explicitNull ? String(base.dropLast()) + #","initial_refresh_job_id":null}"# : base)
+        }
+        defer { fixture.close() }
+        let library = LibraryModel(client: fixture.client)
+        let jobs = JobsModel(client: fixture.client, library: library)
+        defer { jobs.stopAll() }
+        let created = try #require(await library.addSubscription(feedURL: "https://feed.test/rss", title: "", groupId: nil))
+        #expect(created.initialRefreshJobId == nil)
+        jobs.trackInitialRefresh(id: created.initialRefreshJobId)
+        await Task.yield()
+        #expect(jobs.jobIds.isEmpty && jobs.poller.states.isEmpty)
+        #expect(fixture.requests.count == 1)
+    }
+
     @Test func createsAndDeletesUseReturnedResources() async {
         let fixture = HTTPFixture { request in
             if request.httpMethod == "DELETE" { return (204, [:], Data()) }

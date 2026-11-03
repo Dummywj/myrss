@@ -29,14 +29,14 @@ struct ArticleListView: View {
             if let message = model.message {
                 ErrorBanner(message: message, retry: { Task { await model.retryLoading() } })
             } else if model.isLoading {
-                ProgressView(model.isRefreshing ? "正在更新文章…" : (model.articles.isEmpty ? "正在加载文章…" : "正在加载更多…"))
+                ProgressView(model.isRefreshing ? "正在同步文章…" : (model.articles.isEmpty ? "正在加载文章…" : "正在加载更多…"))
             } else if model.hasMore {
                 Button("加载更多") { Task { await model.loadMore() } }
                     .frame(maxWidth: .infinity)
                     .onAppear { Task { await model.loadMore() } }
             } else if model.articles.isEmpty && model.hasLoaded {
                 ContentUnavailableView(model.emptyMessage, systemImage: "doc.text",
-                    description: Text("可以切换筛选，或刷新订阅后重新查询。"))
+                    description: Text("可以切换筛选，或同步服务端已有的文章。"))
             }
         }
         .navigationTitle(title)
@@ -48,7 +48,7 @@ struct ArticleListView: View {
                 .accessibilityLabel("仅显示未读文章")
             }
             ToolbarItem {
-                Button { Task { await model.reload() } } label: { Label("重新查询文章", systemImage: "arrow.triangle.2.circlepath") }
+                Button { Task { await model.reload() } } label: { Label("同步文章", systemImage: "arrow.triangle.2.circlepath") }
             }
         }
         .refreshable { await model.reload() }

@@ -87,6 +87,7 @@ struct RecoveryTests {
         #expect(online.contains { $0.url?.path == "/api/v1/subscriptions" })
         #expect(online.contains { $0.url?.path == "/api/v1/articles" })
         #expect(!recovery.isRecovering && articles.message == nil)
+        #expect(fixture.http.requests.allSatisfy { $0.httpMethod == "GET" })
     }
 
     @Test func backgroundAndOfflineSuspendPollingAndResumeUnfinishedJobs() async {
@@ -153,7 +154,7 @@ struct RecoveryTests {
         case "library": await library.load()
         case "articles": await articles.reload()
         case "detail": await ArticleDetailModel(id: "a1", articles: articles).load()
-        case "submission": _ = await jobs.refresh()
+        case "submission": _ = await jobs.importOPML(data: Data("<opml/>".utf8), filename: "test.opml")
         case "poll": await jobs.track(JobRef(id: "job-1", type: .refresh)).value
         default:
             poller.retain(JobRef(id: "job-1", type: .refresh))

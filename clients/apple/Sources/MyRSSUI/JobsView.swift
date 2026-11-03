@@ -12,7 +12,7 @@ struct JobsView: View {
             List {
                 if jobs.trackedJobs.isEmpty {
                     ContentUnavailableView("暂无任务", systemImage: "list.bullet.rectangle",
-                                           description: Text("导入 OPML 或刷新订阅后，可在这里查看进度。"))
+                                           description: Text("导入 OPML 后，可在这里查看进度。"))
                 }
                 ForEach(jobs.trackedJobs) { state in
                     Section {
@@ -71,7 +71,7 @@ private struct JobProgressCard: View {
                     }
                 }
                 if let error = job.error {
-                    ErrorBanner(message: error.message, retry: { Task { await jobs.restartJob(id: state.id) } })
+                    Text(error.message).foregroundStyle(.orange)
                 }
             } else if state.isPolling {
                 ProgressView("正在等待任务进度…")
@@ -93,12 +93,6 @@ private struct JobProgressCard: View {
                         if let error = item.error { Text(error.code).font(.caption).foregroundStyle(.secondary) }
                     }
                     .accessibilityElement(children: .combine)
-                }
-            }
-            if state.isTerminal, state.job?.status == .failed || state.job?.status == .partialFailed || !state.failedItems.isEmpty {
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    Button(jobs.restartLabel(id: state.id)) { Task { await jobs.restartJob(id: state.id) } }
-                        .disabled(jobs.isSubmitting || !connection.requests.canRequest)
                 }
             }
             if !state.isTerminal {

@@ -63,7 +63,7 @@ private struct ScheduleSettingsView: View {
             } header: {
                 Text("刷新计划")
             } footer: {
-                Text("下一次按每日时间自动刷新，不会立即刷新；需要立即更新请使用刷新按钮。暂停的订阅不参与自动刷新。时区最终以服务端校验为准。")
+                Text("服务端按每日时间自动采集文章；客户端同步服务端已有的数据。暂停的订阅不参与自动采集。时区最终以服务端校验为准。")
             }
             .disabled(model.isLoading || model.isSaving || model.saved == nil)
 

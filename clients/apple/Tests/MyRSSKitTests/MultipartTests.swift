@@ -52,13 +52,4 @@ struct MultipartTests {
         #expect(fixture.requests[0].httpBody == fixture.requests[1].httpBody)
         #expect(fixture.requests[0].value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true)
     }
-
-    @Test func allAndSpecificRefreshBodies() async throws {
-        let fixture = HTTPFixture { _ in json(202, #"{"id":"refresh-1","type":"refresh","status":"queued","poll_after_seconds":2}"#) }
-        defer { fixture.close() }
-        _ = try await fixture.client.createRefreshJob(idempotencyKey: "all-key")
-        _ = try await fixture.client.createRefreshJob(subscriptionIds: ["sub-1"], idempotencyKey: "specific-key")
-        #expect(fixture.requests.map { String(data: $0.httpBody!, encoding: .utf8)! } == ["{}", #"{"subscription_ids":["sub-1"]}"#])
-        #expect(fixture.requests.map { $0.value(forHTTPHeaderField: "Idempotency-Key") } == ["all-key", "specific-key"])
-    }
 }

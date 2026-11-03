@@ -131,7 +131,7 @@ public struct Subscription: Codable, Sendable, Equatable, Hashable, Identifiable
 
 public struct SubscriptionCreated: Decodable, Sendable, Equatable {
     public let subscription: Subscription
-    public let initialRefreshJobId: String
+    public let initialRefreshJobId: String?
 
     enum CodingKeys: String, CodingKey {
         case initialRefreshJobId = "initial_refresh_job_id"
@@ -140,7 +140,7 @@ public struct SubscriptionCreated: Decodable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         subscription = try Subscription(from: decoder)
         initialRefreshJobId = try decoder.container(keyedBy: CodingKeys.self)
-            .decode(String.self, forKey: .initialRefreshJobId)
+            .decodeIfPresent(String.self, forKey: .initialRefreshJobId)
     }
 }
 

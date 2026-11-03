@@ -11,24 +11,25 @@ struct JobsModelTests {
             #expect(request.httpMethod == "POST")
             let count = posts.next()
             if count <= 2 { throw URLError(.networkConnectionLost) }
-            return json(202, #"{"id":"job-\#(count)","type":"refresh","status":"queued","poll_after_seconds":2}"#)
+            return json(202, #"{"id":"job-\#(count)","type":"opml_import","status":"queued","poll_after_seconds":2}"#)
         }
         defer { fixture.close() }
         let library = LibraryModel(client: fixture.client)
         let poller = JobPoller(client: fixture.client, sleep: { _ in try await Task.sleep(for: .seconds(600)) })
         let model = JobsModel(client: fixture.client, library: library, poller: poller)
         defer { model.stopAll() }
-        #expect(await model.refresh() == nil)
+        #expect(await model.importOPML(data: Data("<opml/>".utf8), filename: "test.opml") == nil)
         #expect(model.canRetrySubmission)
         let first = await model.retrySubmission()
         #expect(first != nil)
         #expect(!model.canRetrySubmission)
-        #expect(await model.refresh(subscriptionIds: ["sub-1"]) != nil)
+        #expect(await model.importOPML(data: Data("<opml/>".utf8), filename: "two.opml") != nil)
         let keys = fixture.requests.map { $0.value(forHTTPHeaderField: "Idempotency-Key") }
         #expect(keys.count == 4)
         #expect(keys[0] != nil && keys[0] == keys[1] && keys[1] == keys[2])
         #expect(keys[2] != keys[3])
-        #expect(fixture.requests.prefix(3).allSatisfy { $0.httpBody == Data("{}".utf8) })
+        #expect(fixture.requests.prefix(3).allSatisfy { $0.httpBody == fixture.requests[0].httpBody })
+        #expect(fixture.requests.allSatisfy { $0.url?.path == "/api/v1/imports/opml" })
     }
 
     @Test func rateLimitedSubmissionDisablesRetryUntilDeadlineAndKeepsKey() async throws {
@@ -39,14 +40,14 @@ struct JobsModelTests {
             if attempts.next() == 1 {
                 return json(429, problem(429, code: "rate_limited", detail: "稍后重试"), headers: ["Retry-After": "19"])
             }
-            return json(202, #"{"id":"job-1","type":"refresh","status":"queued","poll_after_seconds":2}"#)
+            return json(202, #"{"id":"job-1","type":"opml_import","status":"queued","poll_after_seconds":2}"#)
         }
         defer { fixture.close() }
         let library = LibraryModel(client: fixture.client)
         let poller = JobPoller(client: fixture.client, sleep: { _ in try await Task.sleep(for: .seconds(600)) })
         let model = JobsModel(client: fixture.client, library: library, poller: poller)
         defer { model.stopAll() }
-        #expect(await model.refresh() == nil)
+        #expect(await model.importOPML(data: Data("<opml/>".utf8), filename: "test.opml") == nil)
         #expect(!model.canRetrySubmission)
         #expect(model.retryRemainingSeconds == 19)
         #expect(await model.retrySubmission() == nil)
@@ -76,23 +77,6 @@ struct JobsModelTests {
         #expect(await model.importOPML(data: Data("<opml/>".utf8), filename: "two.opml") != nil)
         let keys = fixture.requests.map { $0.value(forHTTPHeaderField: "Idempotency-Key") }
         #expect(keys.count == 2 && keys[0] != nil && keys[1] != nil && keys[0] != keys[1])
-    }
-
-    @Test func restartingAcceptedJobPreservesTargetButUsesNewOperationKey() async throws {
-        let posts = RequestCounter()
-        let fixture = HTTPFixture { _ in
-            json(202, #"{"id":"job-\#(posts.next())","type":"refresh","status":"queued","poll_after_seconds":2}"#)
-        }
-        defer { fixture.close() }
-        let library = LibraryModel(client: fixture.client)
-        let poller = JobPoller(client: fixture.client, sleep: { _ in try await Task.sleep(for: .seconds(600)) })
-        let model = JobsModel(client: fixture.client, library: library, poller: poller)
-        defer { model.stopAll() }
-        let first = try #require(await model.refresh(subscriptionIds: ["sub-1"]))
-        #expect(await model.restartJob(id: first.id) != nil)
-        try #require(fixture.requests.count == 2)
-        #expect(fixture.requests[0].httpBody == fixture.requests[1].httpBody)
-        #expect(fixture.requests[0].value(forHTTPHeaderField: "Idempotency-Key") != fixture.requests[1].value(forHTTPHeaderField: "Idempotency-Key"))
     }
 
     @Test func completedImportTracksFirstRefreshReloadsAndLoadsPaginatedFailures() async throws {

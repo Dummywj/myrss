@@ -153,7 +153,7 @@ struct MainView: View {
             Section("分组与订阅") {
                 ForEach(library.groupTree) { node in
                     LibraryGroupBranch(node: node, library: library, edit: { editor = $0 },
-                                       remove: { deletion = $0 }, refresh: refresh)
+                                       remove: { deletion = $0 })
                 }
                 ForEach(library.subscriptions(in: nil)) { subscription in subscriptionLink(subscription) }
             }
@@ -164,7 +164,7 @@ struct MainView: View {
             if library.isLoading { ProgressView("正在加载订阅…") }
         }
         .navigationTitle("myrss")
-        .refreshable { await library.load() }
+        .refreshable { await sync() }
     }
 
     private func scope(_ selected: LibrarySelection) -> some View {
@@ -181,12 +181,13 @@ struct MainView: View {
     private func subscriptionLink(_ subscription: Subscription) -> some View {
         SubscriptionLink(subscription: subscription, library: library,
                          edit: { editor = .subscription(subscription) },
-                         remove: { deletion = LibraryDeletion(id: subscription.id, name: subscription.displayTitle, isGroup: false) },
-                         refresh: { refresh([subscription.id]) })
+                         remove: { deletion = LibraryDeletion(id: subscription.id, name: subscription.displayTitle, isGroup: false) })
     }
 
-    private func refresh(_ ids: [String]?) {
-        Task { if await jobs.refresh(subscriptionIds: ids) != nil { showJobs = true } }
+    private func sync() async {
+        async let subscriptions: Void = library.load()
+        async let content: Void = articles.reload()
+        _ = await (subscriptions, content)
     }
 
     @ToolbarContentBuilder private var mainToolbar: some ToolbarContent {
@@ -196,14 +197,13 @@ struct MainView: View {
             #else
             Button { showSettings = true } label: { Label("设置", systemImage: "gearshape") }
             #endif
-            Button { refresh(nil) } label: { Label("刷新全部", systemImage: "arrow.clockwise") }
-                .disabled(jobs.isSubmitting)
+            Button { Task { await sync() } } label: { Label("同步", systemImage: "arrow.clockwise") }
+                .keyboardShortcut("r", modifiers: .command)
             Button { showJobs = true } label: { Label("任务（\(jobs.activeCount)）", systemImage: "list.bullet.rectangle") }
             Menu {
                 Button("新增订阅", systemImage: "plus") { editor = .newSubscription }
                 Button("新增分组", systemImage: "folder.badge.plus") { editor = .newGroup(nil) }
                 Button("导入 OPML", systemImage: "square.and.arrow.down") { fileMessage = nil; showImport = true }
-                Button("重新加载列表", systemImage: "arrow.triangle.2.circlepath") { Task { await library.load() } }
             } label: { Label("添加与导入", systemImage: "plus") }
             .disabled(library.isMutating || jobs.isSubmitting)
         }
@@ -220,7 +220,7 @@ struct MainView: View {
             if let message = jobs.message {
                 ErrorBanner(message: message, retry: jobs.hasPendingSubmission ? {
                     Task { if await jobs.retrySubmission() != nil { showJobs = true } }
-                } : { if jobs.lastSubmissionWasImport { showImport = true } else { refresh(nil) } })
+                } : { showImport = true })
             }
             if let fileMessage { ErrorBanner(message: fileMessage, retry: { showImport = true }) }
             if case .failed(let message) = connection.state { ErrorBanner(message: message, retry: { recovery.recover() }) }
@@ -240,19 +240,17 @@ private struct LibraryGroupBranch: View {
     let library: LibraryModel
     let edit: (LibraryEditor) -> Void
     let remove: (LibraryDeletion) -> Void
-    let refresh: ([String]?) -> Void
     @State private var expanded = true
 
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
             ForEach(node.children) { child in
-                LibraryGroupBranch(node: child, library: library, edit: edit, remove: remove, refresh: refresh)
+                LibraryGroupBranch(node: child, library: library, edit: edit, remove: remove)
             }
             ForEach(library.subscriptions(in: node.id)) { subscription in
                 SubscriptionLink(subscription: subscription, library: library,
                                  edit: { edit(.subscription(subscription)) },
-                                 remove: { remove(LibraryDeletion(id: subscription.id, name: subscription.displayTitle, isGroup: false)) },
-                                 refresh: { refresh([subscription.id]) })
+                                 remove: { remove(LibraryDeletion(id: subscription.id, name: subscription.displayTitle, isGroup: false)) })
             }
         } label: {
             NavigationLink(value: LibrarySelection.group(node.id)) { Label(node.group.name, systemImage: "folder") }
@@ -275,7 +273,6 @@ struct SubscriptionLink: View {
     let library: LibraryModel
     let edit: () -> Void
     let remove: () -> Void
-    let refresh: () -> Void
 
     var body: some View {
         NavigationLink(value: LibrarySelection.subscription(subscription.id)) { SubscriptionRow(subscription: subscription) }
@@ -283,7 +280,6 @@ struct SubscriptionLink: View {
                 Button("改名", action: edit)
                 Button("移动到分组", action: edit)
                 Button(subscription.paused ? "恢复订阅" : "暂停订阅", action: togglePause)
-                Button("刷新此源", action: refresh)
                 Button("退订", role: .destructive, action: remove)
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -292,7 +288,6 @@ struct SubscriptionLink: View {
             }
             .swipeActions(edge: .leading, allowsFullSwipe: false) {
                 Button(subscription.paused ? "恢复" : "暂停", action: togglePause).tint(.orange)
-                Button("刷新", action: refresh).tint(.blue)
             }
     }
 
