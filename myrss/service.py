@@ -104,9 +104,12 @@ def parse_opml(content):
     return entries
 
 
-def add_subscription(db, owner, url, title, group_id):
+def add_subscription(db, owner, url, title, group_id, *, collect_since=None):
     url = normalize_url(url)
-    stmt = insert(Feed).values(id=uid(), feed_url=url, refresh_status="never_fetched")
+    stmt = insert(Feed).values(
+        id=uid(), feed_url=url, refresh_status="never_fetched",
+        collect_since=collect_since if collect_since is not None else now(),
+    )
     db.execute(stmt.on_conflict_do_nothing(index_elements=["feed_url"]))
     feed = db.scalar(select(Feed).where(Feed.feed_url == url))
     existing = db.scalar(

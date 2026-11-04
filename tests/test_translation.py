@@ -142,6 +142,8 @@ def test_collection_never_translates_inline_pipeline_does(client, auth, db, monk
     subscription = client.post('/api/v1/subscriptions', headers=auth,
                                json={'feed_url': 'https://example.com/feed'}).json()
     sub = db.get(Subscription, subscription['id'])
+    # This historical undated fixture explicitly opts into legacy backfill.
+    db.get(Feed, sub.feed_id).collect_since = None
     rss = ('<rss version="2.0"><channel><title>Blog</title><item><guid>1</guid>'
            '<title>Title</title><description>' + BODY + '</description>'
            '</item></channel></rss>').encode()

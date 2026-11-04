@@ -1,4 +1,6 @@
 import json
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from pathlib import Path
 
 import pytest
@@ -26,6 +28,9 @@ RSS = b"""<rss version="2.0"><channel><title>Blog</title><item><guid>1</guid>
 
 
 def response(content=RSS):
+    # Newly subscribed feeds only admit dated articles inside their collection window.
+    stamp = format_datetime(datetime.now(UTC) + timedelta(seconds=1)).encode()
+    content = content.replace(b"</item>", b"<pubDate>" + stamp + b"</pubDate></item>")
     return {
         "unchanged": False,
         "content": content,

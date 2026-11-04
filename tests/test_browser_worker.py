@@ -59,6 +59,8 @@ def browser_run(request, monkeypatch):
 def browser_sub(client, auth, db, url="https://example.com/browser"):
     sub = subscribe(client, auth, url)
     set_feed_mode(db, sub["feed_id"], "browser", URL)
+    # Historical browser fixtures explicitly exercise unbounded backfill.
+    db.get(Feed, sub["feed_id"]).collect_since = None
     db.commit()
     return sub
 
@@ -197,6 +199,8 @@ def test_browser_url_matches_existing_rss_guid_preserving_identity_and_state(
     browser_run,
 ):
     sub = subscribe(client, auth)
+    db.get(Feed, sub["feed_id"]).collect_since = None
+    db.commit()
     xml = (
         '<rss version="2.0"><channel><title>Old RSS</title><item><guid>unrelated-guid</guid>'
         f"<title>Old article</title><link>{ITEM_URL}</link></item></channel></rss>"
@@ -210,6 +214,8 @@ def test_browser_url_matches_existing_rss_guid_preserving_identity_and_state(
         json={"is_read": True, "is_starred": True},
     )
     set_feed_mode(db, sub["feed_id"], "browser", URL)
+    # Historical browser fixtures explicitly exercise unbounded backfill.
+    db.get(Feed, sub["feed_id"]).collect_since = None
     db.commit()
     job = refresh(client, auth)
     execute_browser_task(claim_task("browser"), browser_run)

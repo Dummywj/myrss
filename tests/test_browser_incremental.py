@@ -5,7 +5,7 @@ from sqlalchemy import select
 from test_collection import subscribe
 
 from myrss.browser_dates import publication_date
-from myrss.models import Article, ArticleState, now
+from myrss.models import Article, ArticleState, Feed, now
 from myrss.service import cursor_encode
 from myrss.worker import browser_watermark, store_entries
 
@@ -27,6 +27,9 @@ def entry(url, date, verified=True):
 
 def test_watermark_same_second_unknown_old_future_and_backfill(client, auth, db):
     feed = subscribe(client, auth)["feed_id"]
+    # These legacy repair fixtures explicitly use an unbounded history.
+    db.get(Feed, feed).collect_since = None
+    db.flush()
     stamp = now() - timedelta(days=1)
     assert store_entries(db, feed, [entry("https://x.test/first", stamp)], match_url=True) == 1
     db.flush()
@@ -54,6 +57,9 @@ def test_watermark_same_second_unknown_old_future_and_backfill(client, auth, db)
 
 def test_first_collection_keeps_unknown_without_advancing_watermark(client, auth, db):
     feed = subscribe(client, auth)["feed_id"]
+    # These legacy repair fixtures explicitly use an unbounded history.
+    db.get(Feed, feed).collect_since = None
+    db.flush()
     assert store_entries(db, feed, [entry("https://x.test/unknown", None)], match_url=True) == 1
     db.flush()
     assert browser_watermark(db, feed) is None
@@ -71,6 +77,9 @@ def test_full_dates_and_timezone():
 
 def test_sort_null_pagination_state_change_and_legacy_cursor(client, auth, db):
     feed = subscribe(client, auth)["feed_id"]
+    # These legacy repair fixtures explicitly use an unbounded history.
+    db.get(Feed, feed).collect_since = None
+    db.flush()
     stamp = now() - timedelta(days=1)
     store_entries(
         db,
@@ -118,6 +127,9 @@ def test_canonical_url_backfill_preserves_user_state_and_partial_boundary(client
     from myrss.models import ApiToken
 
     feed = subscribe(client, auth)["feed_id"]
+    # These legacy repair fixtures explicitly use an unbounded history.
+    db.get(Feed, feed).collect_since = None
+    db.flush()
     stamp = now() - timedelta(days=3)
     original = entry("https://www.bilibili.com/video/BVabc/?spm_id_from=tracking", stamp)
     store_entries(db, feed, [original], match_url=True)
@@ -139,6 +151,9 @@ def test_partial_batches_skip_known_then_complete_promotes_watermark(client, aut
     from myrss.worker import promote_browser_watermark
 
     feed = subscribe(client, auth)["feed_id"]
+    # These legacy repair fixtures explicitly use an unbounded history.
+    db.get(Feed, feed).collect_since = None
+    db.flush()
     stamp = now() - timedelta(days=1)
     candidates = [
         entry(f"https://x.test/batch{i}", stamp + timedelta(seconds=20 - i)) for i in range(20)
@@ -165,6 +180,9 @@ def test_partial_batches_skip_known_then_complete_promotes_watermark(client, aut
 
 def test_partial_unreadable_metadata_preserves_verified_content(client, auth, db):
     feed = subscribe(client, auth)["feed_id"]
+    # These legacy repair fixtures explicitly use an unbounded history.
+    db.get(Feed, feed).collect_since = None
+    db.flush()
     stamp = now() - timedelta(days=1)
     initial = entry("https://x.test/preserve", stamp)
     initial.update(summary="真实简介", content_text="真实简介")
@@ -187,6 +205,9 @@ def test_partial_unreadable_metadata_preserves_verified_content(client, auth, db
 @pytest.mark.unlocked
 def test_partial_repair_clears_unverified_legacy_blurb_and_date(client, auth, db):
     feed = subscribe(client, auth)["feed_id"]
+    # These legacy repair fixtures explicitly use an unbounded history.
+    db.get(Feed, feed).collect_since = None
+    db.flush()
     article = Article(
         feed_id=feed,
         dedupe_key="legacy",
@@ -209,6 +230,9 @@ def test_partial_repair_clears_unverified_legacy_blurb_and_date(client, auth, db
 
 def test_partial_same_trusted_date_keeps_established_watermark(client, auth, db):
     feed = subscribe(client, auth)["feed_id"]
+    # These legacy repair fixtures explicitly use an unbounded history.
+    db.get(Feed, feed).collect_since = None
+    db.flush()
     stamp = now() - timedelta(days=1)
     value = entry("https://x.test/same", stamp)
     store_entries(db, feed, [value], match_url=True)

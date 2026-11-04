@@ -1,7 +1,8 @@
 import io
 import socket
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 
 import pytest
 from sqlalchemy import func, select
@@ -13,8 +14,9 @@ from myrss.worker import claim_task, execute_task, summarize
 
 
 def rss(count=3, text="Body"):
+    stamp = format_datetime(datetime.now(UTC) + timedelta(seconds=1))
     items = "".join(
-        f'<item><guid>{i}</guid><title>Article {i}</title><link>https://example.com/{i}</link><description><![CDATA[<p>{text}</p><script>alert(1)</script><a href="javascript:alert(1)">bad</a>]]></description></item>'
+        f'<item><pubDate>{stamp}</pubDate><guid>{i}</guid><title>Article {i}</title><link>https://example.com/{i}</link><description><![CDATA[<p>{text}</p><script>alert(1)</script><a href="javascript:alert(1)">bad</a>]]></description></item>'
         for i in range(count)
     )
     return ('<rss version="2.0"><channel><title>Test</title>' + items + "</channel></rss>").encode()

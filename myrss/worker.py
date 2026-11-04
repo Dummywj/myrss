@@ -275,6 +275,11 @@ def extract_scheduled_articles(claimed, parsed):
                  if column.name not in {"id", "feed_id", "first_seen_at"}}
                 for article in existing.values() if summary_candidate(article.__dict__)
             ]}
+        since = db.scalar(select(Feed.collect_since).where(Feed.id == feed_id))
+        if since is not None:
+            parsed["entries"] = [entry for entry in parsed["entries"]
+                                 if entry.get("published_at") is not None
+                                 and entry["published_at"] >= since]
         full_keys = {key for key, old in existing.items()
                      if old.content_extent == "full" and old.content_source == "web"}
         db.rollback()
