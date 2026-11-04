@@ -205,6 +205,7 @@ class Article(Base):
     media_kind: Mapped[str | None] = mapped_column(String(16))
     platform: Mapped[str | None] = mapped_column(String(64))
     content_type: Mapped[str | None] = mapped_column(String(64))
+    fulltext_error: Mapped[dict | None] = mapped_column(JSON)
     content_extent: Mapped[str | None] = mapped_column(String(16))
 
 

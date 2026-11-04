@@ -245,6 +245,19 @@
           "default": null,
           "title": "Cover Image Url"
         },
+        "activity_label": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Activity Label"
+        },
         "content_type": {
           "anyOf": [
             {

@@ -1,0 +1,139 @@
+"""Scheduled article extraction over the collector's bounded public HTTP transport."""
+
+import threading
+import time
+from urllib.parse import urlsplit, urlunsplit
+from urllib.robotparser import RobotFileParser
+
+from readability import Document
+
+from myrss.collector import FetchError, fetch, plain
+from myrss.display import first_image, sanitize_html
+
+USER_AGENT = "myrss"
+MIN_DELAY = 2.0
+MAX_WAIT = 30.0
+
+
+class ArticleExtractor:
+    """Process-wide host reservations and cached robots rules, shared by fetch threads."""
+
+    def __init__(self, fetcher=None, clock=time.monotonic, sleeper=time.sleep):
+        self.fetcher = fetcher or fetch
+        self.clock, self.sleeper = clock, sleeper
+        self.lock = threading.RLock()
+        self.next_request = {}
+        self.last_request = {}
+        self.robots = {}
+        self.robots_locks = {}
+
+    def pace(self, url, delay=MIN_DELAY):
+        host = urlsplit(url).hostname
+        with self.lock:
+            current = self.clock()
+            wait = max(
+                0,
+                self.next_request.get(host, 0) - current,
+                self.last_request.get(host, current - delay) + delay - current,
+            )
+            if wait > MAX_WAIT:
+                raise FetchError("host_cooldown", "原文站点正在限流，等待下次采集")
+            self.last_request[host] = current + wait
+        if wait:
+            self.sleeper(wait)
+
+    def request(self, url, callback, accept):
+        last_url = url
+
+        def before_request(target):
+            nonlocal last_url
+            last_url = target
+            callback(target)
+
+        try:
+            return self.fetcher(url, public_only=True, before_request=before_request, accept=accept)
+        except FetchError as exc:
+            if exc.http_status in {429, 503}:
+                with self.lock:
+                    host = urlsplit(last_url).hostname
+                    self.next_request[host] = max(
+                        self.next_request.get(host, 0), self.clock() + max(60, exc.retry_after)
+                    )
+            raise
+
+    def policy(self, url):
+        parts = urlsplit(url)
+        origin = urlunsplit((parts.scheme, parts.netloc, "", "", ""))
+        # Serialize only this origin; unrelated hosts must keep making progress.
+        with self.lock:
+            origin_lock = self.robots_locks.setdefault(origin, threading.Lock())
+        with origin_lock:
+            cached = self.robots.get(origin)
+            if cached and cached[0] > self.clock():
+                policy = cached[1]
+                if isinstance(policy, FetchError):
+                    raise policy
+                return policy
+            policy = RobotFileParser()
+            try:
+                response = self.request(origin + "/robots.txt", self.pace, "text/plain")
+                policy.parse(response["content"].decode("utf-8", errors="replace").splitlines())
+            except FetchError as exc:
+                if exc.http_status in {404, 410}:
+                    policy.parse([])
+                elif exc.http_status in {401, 403}:
+                    policy.disallow_all = True
+                else:
+                    error = FetchError("robots_unavailable", "无法确认原文站点 robots 规则")
+                    self.robots[origin] = (self.clock() + 300, error)
+                    raise error from exc
+            self.robots[origin] = (self.clock() + 3600, policy)
+            return policy
+
+    def allowed_request(self, url):
+        policy = self.policy(url)
+        if not policy.can_fetch(USER_AGENT, url):
+            raise FetchError("robots_denied", "原文站点 robots 规则禁止采集")
+        delay = max(MIN_DELAY, policy.crawl_delay(USER_AGENT) or 0)
+        rate = policy.request_rate(USER_AGENT)
+        if rate:
+            delay = max(delay, rate.seconds / rate.requests)
+        if delay > MAX_WAIT:
+            raise FetchError("robots_delay", "原文站点要求较长采集间隔，跳过本次采集")
+        self.pace(url, delay)
+
+    def enrich(self, entry):
+        if entry.get("content_extent") != "summary" or entry.get("media_kind") == "video":
+            return entry
+        try:
+            if not entry.get("url"):
+                raise FetchError("missing_article_url", "摘要条目没有原文地址")
+            response = self.request(
+                entry["url"], self.allowed_request, "text/html,application/xhtml+xml"
+            )
+            if response.get("content_type") not in {"text/html", "application/xhtml+xml"}:
+                raise FetchError("invalid_article_type", "原文响应不是 HTML")
+            try:
+                document = Document(response["content"], url=response["url"])
+                html = sanitize_html(
+                    document.summary(html_partial=True, keep_all_images=True), response["url"]
+                )
+                text = plain(html)
+            except Exception:
+                raise FetchError("extraction_failed", "无法提取原文正文") from None
+            if len(text) < 80 or len(text) <= len(entry.get("content_text") or ""):
+                raise FetchError("extraction_incomplete", "未提取到比摘要更完整的正文")
+            return {
+                **entry,
+                "content_html": html,
+                "content_text": text,
+                "content_source": "web",
+                "cover_image_url": first_image(html),
+                "content_extent": "full",
+                "fulltext_error": None,
+            }
+        except FetchError as exc:
+            return {**entry, "fulltext_error": exc.json()}
+
+
+extractor = ArticleExtractor()

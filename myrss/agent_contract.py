@@ -99,6 +99,7 @@ class ContentItem(Contract):
     introduction_kind: Literal["generated", "video_description"] | None = None
     published_evidence: Annotated[str, Field(max_length=200)] | None = None
     cover_image_url: Annotated[str, Field(max_length=8192)] | None = None
+    activity_label: Annotated[str, Field(max_length=200)] | None = None
     content_type: Annotated[str, Field(max_length=64)] | None = None
     content_extent: Literal["full", "summary", "none"]
     blocks: Annotated[list[Block], Field(max_length=1000)]
@@ -248,7 +249,7 @@ class FeedTask(Contract):
     since: datetime | None
     known_urls: Annotated[list[str], Field(max_length=10000)] = []
     known_item_ids: Annotated[list[str], Field(max_length=10000)] = []
-    content_types: Annotated[list[Literal["article", "video", "post", "audio", "other", "activity", "pin", "answer", "column"]], Field(min_length=1)]
+    content_types: Annotated[list[Literal["article", "video", "post", "audio", "other", "activity", "pin", "answer", "column", "upvote"]], Field(min_length=1)]
     limits: FeedLimits
 
     @field_validator("since")
@@ -266,7 +267,7 @@ class FeedItem(Contract):
     summary: Annotated[str, Field(max_length=10000)]
     url: Annotated[str, Field(max_length=4096)]
     platform_item_id: Annotated[str, Field(min_length=1, max_length=300)]
-    content_type: Literal["article", "video", "post", "audio", "other", "activity", "pin", "answer", "column"]
+    content_type: Literal["article", "video", "post", "audio", "other", "activity", "pin", "answer", "column", "upvote"]
     cover_image_url: Annotated[str, Field(max_length=8192)] | None = None
     content_html: Annotated[str, Field(max_length=100_000)] | None = None
     content_extent: Literal["full", "summary", "none", "unknown"] | None = None

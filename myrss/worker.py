@@ -233,11 +233,76 @@ def execute_task(claimed, fetcher=None):
         response = (fetcher or fetch)(url, etag, modified)
         if not response["unchanged"]:
             parsed = parse_feed(response["content"], response["url"])
+        parsed = extract_scheduled_articles(claimed, parsed)
     except FetchError as exc:
         error = exc
     except Exception:
         error = FetchError("collector_error", "采集器异常", True)
     complete_task(claimed, error, response, parsed)
+
+
+def extract_scheduled_articles(claimed, parsed):
+    """Only scheduled jobs authorize network enrichment; manual refresh stays feed-only."""
+    from datetime import timedelta
+
+    from myrss.fulltext import extractor
+    from myrss.models import Article, FeedTask, JobItem
+
+    task_id, generation, *_ = claimed
+    with Session(engine()) as db:
+        scheduled = db.scalar(
+            select(Job.id).join(JobItem, JobItem.job_id == Job.id).where(
+                JobItem.task_id == task_id, Job.trigger == "scheduled"
+            ).limit(1)
+        )
+        task = db.get(FeedTask, task_id)
+        if not scheduled or not task or task.generation != generation or task.status != "running":
+            return parsed
+        feed_id = task.feed_id
+        existing = {a.dedupe_key: a for a in db.scalars(
+            select(Article).where(Article.feed_id == feed_id)
+        )}
+        if parsed is None:
+            parsed = {"title": db.get(Feed, feed_id).title, "entries": [
+                {column.name: getattr(article, column.name) for column in Article.__table__.columns
+                 if column.name not in {"id", "feed_id", "first_seen_at"}}
+                for article in existing.values() if article.content_extent == "summary"
+            ]}
+        full_keys = {key for key, old in existing.items()
+                     if old.content_extent == "full" and old.content_source == "web"}
+        db.rollback()
+        for index, entry in enumerate(parsed["entries"]):
+            if (entry["dedupe_key"] in full_keys
+                    or entry.get("content_extent") != "summary"
+                    or entry.get("media_kind") == "video"):
+                continue
+            # Page requests, robots checks and pacing occur outside a DB transaction.
+            db.rollback()
+            task = db.scalar(select(FeedTask).where(FeedTask.id == task_id).with_for_update())
+            if task.generation != generation or task.status != "running":
+                return None
+            task.lease_until = now() + timedelta(seconds=180)
+            db.commit()
+            parsed["entries"][index] = extractor.enrich(entry)
+        return parsed
+
+
+def preserve_extracted_body(db, feed_id, entry):
+    """A feed summary cannot downgrade an already extracted full article."""
+    from myrss.models import Article
+
+    existing = db.scalar(select(Article).where(
+        Article.feed_id == feed_id, Article.dedupe_key == entry["dedupe_key"]
+    ))
+    if (existing and existing.content_source == "web" and existing.content_extent == "full"
+            and entry.get("content_extent") != "full"):
+        return {k: v for k, v in entry.items() if k not in {
+            "content_html", "content_text", "content_source", "content_extent", "cover_image_url",
+            "fulltext_error",
+        }}
+    if entry.get("content_extent") == "full":
+        return {**entry, "fulltext_error": None}
+    return entry
 
 
 def complete_task(claimed, error, response, parsed, *, mode="rss"):
@@ -295,7 +360,7 @@ def complete_task(claimed, error, response, parsed, *, mode="rss"):
             feed.refresh_status, feed.last_error = "error", error.json()
         else:
             feed.cooldown_until = None
-            if parsed:
+            if parsed and not response.get("unchanged"):
                 feed.etag, feed.last_modified = response["etag"], response["last_modified"]
             task.status, task.error = "succeeded", None
             feed.refresh_status, feed.last_error, feed.last_success_at = "ok", None, now()
@@ -460,7 +525,7 @@ def store_entries(db, feed_id, entries, *, match_url=False):
                     Article.feed_id == feed_id,
                     Article.dedupe_key == entry["dedupe_key"],
                 )
-                .values(**entry)
+                .values(**preserve_extracted_body(db, feed_id, entry))
             )
     return new_count
 

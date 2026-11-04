@@ -29,8 +29,9 @@ MAX_BYTES = 10 * 1024 * 1024
 
 
 class FetchError(Exception):
-    def __init__(self, code, message, retryable=False, retry_after=0):
+    def __init__(self, code, message, retryable=False, retry_after=0, http_status=None):
         super().__init__(message)
+        self.http_status = http_status
         self.code, self.message = code, message
         self.retryable, self.retry_after = retryable, retry_after
 
@@ -140,9 +141,9 @@ def retry_delay(value):
             return 0
 
 
-def fetch(url, etag=None, last_modified=None, *, image=False):
+def fetch(url, etag=None, last_modified=None, *, image=False, public_only=False, before_request=None, accept=None):
     deadline = time.monotonic() + 30
-    instance = None if image else trusted_rsshub()
+    instance = None if image or public_only else trusted_rsshub()
     redirected_from_trusted = False
     trusted_addresses = None
     for _ in range(6):
@@ -152,6 +153,10 @@ def fetch(url, etag=None, last_modified=None, *, image=False):
         try:
             url = normalize_url(url)
             target = urlsplit(url)
+            if before_request:
+                before_request(url)
+                if time.monotonic() >= deadline:
+                    raise FetchError("fetch_timeout", "原文请求等待超时", True)
             referer = image_referer(url) if image else None
             trusted = trusted_alias(target, instance)
             if (
@@ -206,6 +211,8 @@ def fetch(url, etag=None, last_modified=None, *, image=False):
                 "Accept-Encoding": "gzip",
                 "Accept": "application/atom+xml, application/rss+xml, application/xml, text/xml",
             }
+            if accept:
+                headers["Accept"] = accept
             if image:
                 headers["Accept"] = "image/avif,image/webp,image/png,image/jpeg,image/gif"
                 headers["Referer"] = referer
@@ -253,6 +260,7 @@ def fetch(url, etag=None, last_modified=None, *, image=False):
                     f"订阅源返回 HTTP {response.status}",
                     response.status == 429 or response.status in {500, 502, 503, 504},
                     retry_delay(response.getheader("Retry-After")),
+                    http_status=response.status,
                 )
             content_type = response.getheader("Content-Type", "").split(";")[0].lower()
             if image and content_type not in {
@@ -357,7 +365,9 @@ def parse_feed(content, base):
             x.get("type", "").startswith("video/") or x.get("medium") == "video"
             for x in enclosures + thumbnails
         )
-        metadata = display_metadata(url or base, base, video=video)
+        metadata = display_metadata(
+            url or base, base, video=video, activity_title=plain(entry.get("title", ""))
+        )
         cover = first_image(html)
         if metadata["media_kind"] == "video":
             cover = next((safe_url(x, url or base) for x in candidates if x), None) or cover
@@ -380,7 +390,7 @@ def parse_feed(content, base):
                 "url": url,
                 "author": plain(entry["author"]) if entry.get("author") else None,
                 "published_at": published,
-                "summary": plain(entry.get("summary") or html or "")[:2000],
+                "summary": plain(entry.get("summary") or html or ""),
                 "content_html": html,
                 "content_text": plain(html) if html else None,
                 "content_source": "feed" if html else "none",

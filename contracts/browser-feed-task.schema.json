@@ -119,7 +119,8 @@
           "activity",
           "pin",
           "answer",
-          "column"
+          "column",
+          "upvote"
         ],
         "type": "string"
       },

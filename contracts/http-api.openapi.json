@@ -12431,6 +12431,16 @@
     "schemas": {
       "ArticleDetail": {
         "properties": {
+          "fulltext_error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErrorInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cover_image_url": {
             "anyOf": [
               {
@@ -12634,6 +12644,16 @@
       },
       "ArticleOut": {
         "properties": {
+          "fulltext_error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErrorInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cover_image_url": {
             "anyOf": [
               {

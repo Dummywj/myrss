@@ -82,6 +82,9 @@ def main():
     commands.add_parser("browser-worker", help="Opt-in host worker using Codex gpt-6.1-sol and existing Chrome")
     commands.add_parser("status")
     commands.add_parser("cleanup")
+    fulltext = commands.add_parser("fulltext-backfill", help="Explicitly extract existing summary-only articles")
+    fulltext.add_argument("--feed-id")
+    fulltext.add_argument("--limit", type=int, default=100)
     mode_command = commands.add_parser("feed-mode")
     mode_command.add_argument("feed")
     mode_command.add_argument("--mode", choices=("rss", "browser"), required=True)
@@ -92,6 +95,15 @@ def main():
     execution.add_argument("--live", action="store_true")
     execution.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    if args.command == "fulltext-backfill":
+        import json
+
+        from myrss.fulltext_backfill import backfill
+
+        if not 1 <= args.limit <= 10000:
+            parser.error("--limit must be between 1 and 10000")
+        print(json.dumps(backfill(feed_id=args.feed_id, limit=args.limit)))
+        return
     if args.command == "browser-run":
         import json
 

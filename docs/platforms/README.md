@@ -6,7 +6,7 @@
 - 博客、普通 RSS、知乎等文字来源：右侧文章栏显示完整原文和原位置的行内图片；中间列用正文第一张图片作为封面，无图不留封面占位；见 [text.md](text.md)。
 - `summary` 是简介，不能作为文章正文。正文使用详情接口 `content_html`；未知日期不以采集时间替代。
 - 列表与详情均提供可空的 `cover_image_url`、`media_kind`、`platform`、`content_type`、`content_type_label`、`content_extent`。旧数据为 null，刷新或回填后补齐；客户端应兼容缺字段和 null。
-- `content_extent`：`full` 为来源明确提供的完整内容；`summary` 为摘要或不完整正文；`none` 无正文；`unknown` 或 null 为无法确认。RSS `content:encoded` / Atom `content` 按来源的完整内容声明处理，只有 description/summary 时保守标记 summary，不能保证来源声明真实，也不自动抓取网页补全文。
+- `content_extent`：`full` 为来源明确提供的完整内容；`summary` 为摘要或不完整正文；`none` 无正文；`unknown` 或 null 为无法确认。RSS `content:encoded` / Atom `content` 按来源的完整内容声明处理，只有 description/summary 时保守标记 summary，不能保证来源声明真实，定时 03:00/15:00（Asia/Shanghai）采集会为只有摘要的文字条目尝试读取原文页面，以 readability-lxml 提取正文；成功改为 full，失败保留 summary 和 fulltext_error。手动刷新与 API 读取不触发网页补全。
 - 平台目前为 `bilibili`、`zhihu`、`rss`，允许未来扩展；媒体类别为 `video` / `text`，不能仅靠平台名称决定知乎条目布局。
 
 ## 图片加载

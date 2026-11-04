@@ -69,7 +69,7 @@ READ_PAGE_JS = """(() => {
   title: document.title,
   text: (document.querySelector('article, main') || document.body)?.innerText?.slice(0, 2000) || '',
   links: Array.from(document.querySelectorAll('a[href]')).slice(0,80).map(e =>
-    ({url: e.href, text: (e.innerText || '').slice(0,200)})),
+    ({url: e.href, text: (e.innerText || '').slice(0,200), activity: (e.closest('.List-item, .ActivityItem')?.querySelector('.ActivityItem-meta, .ActivityItem-action')?.innerText || '').slice(0,200)})),
   description: document.querySelector('.basic-desc-info, .desc-info-text')?.innerText || '',
   publication_text: document.querySelector('.pubdate-text, .video-pubdate, .ContentItem-time')?.innerText || '',
   description_present: !!document.querySelector('.basic-desc-info, .desc-info-text'),
@@ -580,7 +580,7 @@ class BrowserGateway:
             }
             value.update(links=[], images=[])
             for collection, keys in (
-                ("links", ("url", "text")),
+                ("links", ("url", "text", "activity")),
                 ("images", ("url", "alt", "width", "height")),
             ):
                 for entry in raw.get(collection, [])[:80]:

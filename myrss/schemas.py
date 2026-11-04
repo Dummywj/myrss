@@ -86,6 +86,7 @@ class SettingsOut(BaseModel):
 
 
 class ArticleOut(BaseModel):
+    fulltext_error: ErrorInfo | None = None
     cover_image_url: str | None = None
     media_kind: Literal["video", "text"] | None = None
     platform: str | None = None

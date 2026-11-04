@@ -46,7 +46,8 @@
             "activity",
             "pin",
             "answer",
-            "column"
+            "column",
+            "upvote"
           ],
           "title": "Content Type",
           "type": "string"

@@ -48,7 +48,11 @@ blocks, with content_extent=full only when every body chunk has been read and co
 paragraphs, not just supporting excerpts. If the budget prevents complete extraction use summary,
 report partial/extraction_incomplete and never call excerpts full. For video sources retain the exact
 video description and use cover_image_url copied from an observed cover image. Set content_type for
-Zhihu to activity/pin/answer/article/video/column according to the actual item, never its source feed.
+Zhihu to upvote/activity/pin/answer/article/video/column according to the actual item, never its source feed.
+For creator activity that says 赞同了回答/赞同了文章 or 赞同了某人的回答/文章, set content_type=upvote
+and copy the observed link activity field into activity_label; leave activity_label null when unavailable.
+Do this even though the linked detail is an answer or article by someone else. Do not confuse detail vote counts
+with an activity action; cite the listing observation showing the creator action.
 read_page automatically returns the NEXT fixed body chunk while body_truncated=true; call it until
 body_truncated=false, do not re-read the completed final chunk or wait unnecessarily; cite ALL chunks, and only then synthesize the introduction. If the budget cannot
 cover the complete body, report partial with introduction=null, do not call a prefix the full article.

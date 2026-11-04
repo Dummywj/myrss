@@ -61,6 +61,7 @@ def article_json(row, detail=False):
             "platform",
             "content_type",
             "content_extent",
+            "fulltext_error",
         )
     }
     value.update(

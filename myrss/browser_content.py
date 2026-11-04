@@ -129,6 +129,12 @@ def audit_content(result, observations, task=None):
             for value in cited
         ]
         links = [link for value in cited for link in value.get("links", [])]
+        if item.activity_label and not any(
+            content_identity(item.url) == content_identity(link["url"])
+            and normalized(item.activity_label) == normalized(link.get("activity"))
+            for link in links
+        ):
+            mismatch(f"$.items[{index}].activity_label", "Activity label must match the linked listing action")
         matched_url = bool(content_url(item.url, result.target_url)) and any(
             content_identity(item.url) == content_identity(link["url"]) for link in links
         )
@@ -393,7 +399,7 @@ def article_entries(result):
             "<p>" + escape(body).replace("\n", "<br>") + "</p>" if body else None
         )
         body = item.plain_text() or body
-        metadata = display_metadata(item.url, result.target_url, content_type=item.content_type)
+        metadata = display_metadata(item.url, result.target_url, content_type=item.content_type, activity_title=item.activity_label or item.title)
         cover = first_image(html)
         if metadata["media_kind"] == "video":
             cover = image_url(safe_url(item.cover_image_url)) or cover

@@ -1,5 +1,6 @@
 """Display metadata and image-preserving HTML sanitization."""
 
+import re
 from html import escape
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
@@ -8,6 +9,7 @@ import bleach
 
 CONTENT_LABELS = {
     "activity": "动态",
+    "upvote": "赞同",
     "pin": "想法",
     "answer": "回答",
     "article": "文章",
@@ -126,7 +128,7 @@ def first_image(html):
     return next(iter(parser.images), None)
 
 
-def display_metadata(url, source="", *, video=False, content_type=None):
+def display_metadata(url, source="", *, video=False, content_type=None, activity_title=None):
     parts = urlsplit(url)
     hosts = {parts.hostname or "", urlsplit(source).hostname or ""}
     platform = "rss"
@@ -138,6 +140,11 @@ def display_metadata(url, source="", *, video=False, content_type=None):
         "/zhihu/" in urlsplit(source).path
     ):
         platform = "zhihu"
+    if platform == "zhihu" and re.search(
+        r"^(?:.*?\s)?赞同了?(?:回答|文章)|赞同了[^\n]{1,100}的(?:回答|文章)",
+        activity_title or "",
+    ):
+        content_type = "upvote"
     if content_type is None and platform == "zhihu":
         path = parts.path
         if "/answer/" in path:
