@@ -17,26 +17,28 @@ public enum ArticleContent {
 
     public static func introductionText(_ detail: ArticleDetail) -> String {
         let value = detail.contentText ?? detail.article.summary
-        var text = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        for heading in ["页面摘要（非完整正文）", "视频简介", "文章简介"] where text.hasPrefix(heading) {
-            text = String(text.dropFirst(heading.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            break
-        }
-        return text
+        return stripHeading(value.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    public static func isSummaryOnly(contentHtml: String?, contentText: String?, summary: String) -> Bool {
-        let hasHTML = contentHtml?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        let body = hasHTML ? plainText(contentHtml ?? "") : (contentText ?? "")
-        let normalizedBody = normalize(body)
-        guard !normalizedBody.isEmpty else { return false }
-        let normalizedSummary = normalize(plainText(summary))
-        if !normalizedSummary.isEmpty {
-            if normalizedBody == normalizedSummary { return true }
-            if !hasHTML, normalizedSummary.contains(normalizedBody) { return true }
+    private static func stripHeading(_ value: String) -> String {
+        for heading in ["页面摘要（非完整正文）", "视频简介", "文章简介"] where value.hasPrefix(heading) {
+            return String(value.dropFirst(heading.count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.count <= 500 && (trimmed.hasSuffix("...") || trimmed.hasSuffix("…"))
+        return value
+    }
+
+    /// The summary, shown above the body only when it adds something the body does not already say.
+    public static func lead(_ detail: ArticleDetail) -> String? {
+        var summary = stripHeading(plainText(detail.article.summary).trimmingCharacters(in: .whitespacesAndNewlines))
+        while summary.hasSuffix("…") || summary.hasSuffix("...") {
+            summary = String(summary.dropLast(summary.hasSuffix("…") ? 1 : 3)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let normalizedSummary = normalize(summary)
+        guard !normalizedSummary.isEmpty else { return nil }
+        let html = ArticlePresentation.readerHTML(detail: detail)
+        let body = normalize(html.map(plainText) ?? detail.contentText ?? "")
+        guard !body.isEmpty, !body.contains(normalizedSummary), !normalizedSummary.contains(body) else { return nil }
+        return summary
     }
 
     private static func normalize(_ text: String) -> String {

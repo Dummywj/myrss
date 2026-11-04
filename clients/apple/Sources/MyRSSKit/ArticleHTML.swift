@@ -55,6 +55,12 @@ public enum ArticleHTML {
         return .cancel
     }
 
+    static func escape(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "\n", with: "<br>")
+    }
+
     public static func browserURL(_ raw: String?) -> URL? {
         guard let raw, let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               url.host != nil else { return nil }
@@ -64,7 +70,7 @@ public enum ArticleHTML {
     /// Reader surface colors, shared with the native reader chrome so the web view blends in.
     public static func readerBackground(dark: Bool) -> String { dark ? "#1c1d21" : "#fbfaf8" }
 
-    public static func document(body: String, fontSize: Double, dark: Bool) -> String {
+    public static func document(body: String, fontSize: Double, dark: Bool, lead: String? = nil) -> String {
         let size = fontSize.isFinite ? min(72, max(12, fontSize)) : 17
         let ink = dark ? "#dcdee3" : "#26282d"
         let muted = dark ? "#9a9ea8" : "#6a6f78"
@@ -100,7 +106,8 @@ public enum ArticleHTML {
         pre code { background: none; padding: 0; font-size: .85em; }
         blockquote { margin-left: 0; padding: .5em 1em; border-left: 3px solid \(accent)88; background: \(tint); border-radius: 0 8px 8px 0; color: \(muted); }
         blockquote > :last-child { margin-bottom: 0; }
-        </style></head><body>\(body)</body></html>
+                p.lead { font-size: 1.02em; line-height: 1.7; color: \(muted); margin: 0 0 1.6em; padding-bottom: 1.3em; border-bottom: 1px solid \(hairline); }
+        </style></head><body>\(lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "")\(body)</body></html>
         """
     }
 }

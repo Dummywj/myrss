@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import MyRSSKit
 
-@Suite("Summary-only display hint")
+@Suite("Reader content hints")
 struct ArticleContentTests {
     @Test func platformPresentationUsesCoversBadgesAndLegacyFallbacks() throws {
         func decode(_ extras: String = "") throws -> Article {
@@ -60,23 +60,20 @@ struct ArticleContentTests {
         #expect(ArticleContent.introductionText(try detail(nil)) == "")
     }
 
-    @Test(arguments: [
-        (nil, "Python news", "Python news", true),
-        (nil, " Python \nnews ", "Python news", true),
-        (nil, "Python", "Python news and releases", true),
-        ("<p>Python <b>news</b></p>", nil, "Python news", true),
-        ("<p>Python &amp; news &#x1F40D;</p>", nil, "Python & news 🐍", true),
-        (nil, "This feed excerpt is cut off...", "Different summary", true),
-        ("<p>A short excerpt…</p>", nil, "", true),
-        (nil, "Summary. The article continues with the full story.", "Summary.", false),
-        ("<p>Summary.</p><p>The complete article continues here.</p>", "Summary.", "Summary.", false),
-        ("<ul><li><a href='https://news.test'>Article</a></li><li><a href='https://comments.test'>Comments</a></li></ul>", nil, "A linked story", false),
-        (nil, nil, "Python news", false),
-        ("  ", "\n ", "Python news", false),
-        (nil, "", "", false),
-        (nil, String(repeating: "Full story. ", count: 60) + "…", "Summary.", false),
-    ] as [(String?, String?, String, Bool)])
-    func detectsOnlySupportedSummaryEvidence(_ value: (String?, String?, String, Bool)) {
-        #expect(ArticleContent.isSummaryOnly(contentHtml: value.0, contentText: value.1, summary: value.2) == value.3)
+    @Test func leadShowsSummaryOnlyWhenItDiffersFromBody() throws {
+        func detail(summary: String, html: String?, text: String? = nil) throws -> ArticleDetail {
+            var json = try #require(JSONSerialization.jsonObject(with: Data(articleDetailJSON().utf8)) as? [String: Any])
+            json["summary"] = summary
+            json["content_html"] = html ?? NSNull()
+            json["content_text"] = text ?? NSNull()
+            return try JSONCoding.decoder().decode(ArticleDetail.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        #expect(ArticleContent.lead(try detail(summary: "一句话总结", html: "<p>完全不同的完整正文。</p>")) == "一句话总结")
+        #expect(ArticleContent.lead(try detail(summary: "一句话总结", html: nil, text: "完整正文")) == "一句话总结")
+        #expect(ArticleContent.lead(try detail(summary: "一句话总结", html: "<h2>文章简介</h2><p>开头 一句话总结 结尾</p>")) == nil)
+        #expect(ArticleContent.lead(try detail(summary: "正文开头…", html: "<p>正文开头继续更多内容</p>")) == nil)
+        #expect(ArticleContent.lead(try detail(summary: "视频简介\n真实简介", html: "<p>别的内容</p>")) == "真实简介")
+        #expect(ArticleContent.lead(try detail(summary: "", html: "<p>正文</p>")) == nil)
+        #expect(ArticleContent.lead(try detail(summary: "只有摘要", html: nil)) == nil)
     }
 }

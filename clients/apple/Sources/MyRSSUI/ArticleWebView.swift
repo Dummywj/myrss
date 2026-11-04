@@ -4,6 +4,7 @@ import WebKit
 
 struct ArticleWebView: View {
     let html: String
+    var lead: String?
     let baseURL: URL?
     @Environment(ConnectionModel.self) private var connection
     @Environment(\.colorScheme) private var colorScheme
@@ -11,7 +12,7 @@ struct ArticleWebView: View {
     @ScaledMetric(relativeTo: .body) private var fontSize = 17.0
 
     var body: some View {
-        HTMLWebView(document: ArticleHTML.document(body: ArticleHTML.proxyImages(in: html, baseURL: baseURL), fontSize: fontSize, dark: colorScheme == .dark),
+        HTMLWebView(document: ArticleHTML.document(body: ArticleHTML.proxyImages(in: html, baseURL: baseURL), fontSize: fontSize, dark: colorScheme == .dark, lead: lead),
                     client: connection.client, open: { openURL($0) })
             .accessibilityLabel("文章正文")
     }

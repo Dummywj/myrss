@@ -49,12 +49,11 @@ struct ArticleReaderView: View {
                 // A representable's ideal/native size must never become the
                 // viewport's minimum. Allocate the remaining height explicitly.
                 GeometryReader { viewport in
-                    ArticleWebView(html: html, baseURL: ArticleHTML.browserURL(model.article?.url))
+                    ArticleWebView(html: html, lead: ArticleContent.lead(detail), baseURL: ArticleHTML.browserURL(model.article?.url))
                         .frame(width: viewport.size.width, height: viewport.size.height)
                         .clipped()
                 }
                 .frame(minHeight: 0)
-                if summaryOnly(detail) { summaryNotice }
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
@@ -62,6 +61,10 @@ struct ArticleReaderView: View {
                         if model.message != nil || model.stateMessage != nil { errors }
                         if let detail = model.detail {
                             if let text = detail.contentText, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                if let lead = ArticleContent.lead(detail) {
+                                    Text(lead).font(.callout).foregroundStyle(.secondary).lineSpacing(5).textSelection(.enabled)
+                                    Divider()
+                                }
                                 Text(text).font(.body).lineSpacing(6).textSelection(.enabled)
                             } else {
                                 if !detail.article.summary.isEmpty {
@@ -70,7 +73,6 @@ struct ArticleReaderView: View {
                                 ContentUnavailableView("此文章没有正文", systemImage: "doc.text",
                                     description: Text("可以通过“打开原文”阅读来源网站。"))
                             }
-                            if summaryOnly(detail) { summaryNoticeContent }
                         } else if model.isLoading {
                             ProgressView("正在加载正文…").frame(maxWidth: .infinity)
                         }
@@ -146,35 +148,6 @@ struct ArticleReaderView: View {
             }
             if let message = model.stateMessage {
                 ErrorBanner(message: message, retry: { Task { await model.articles.retryState(id: model.id) } })
-            }
-        }
-    }
-
-    private func summaryOnly(_ detail: ArticleDetail) -> Bool {
-        if detail.article.contentExtent == "full" { return false }
-        if detail.article.contentExtent == "summary" { return true }
-        return ArticleContent.isSummaryOnly(contentHtml: detail.contentHtml, contentText: detail.contentText,
-                                     summary: detail.article.summary)
-    }
-
-    private var summaryNotice: some View {
-        summaryNoticeContent
-            .frame(maxWidth: Theme.readerWidth, alignment: .leading)
-            .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
-            .frame(maxWidth: .infinity, alignment: .center)
-            .background(.quaternary.opacity(0.5))
-    }
-
-    private var summaryNoticeContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("此订阅源只提供摘要", systemImage: "doc.text")
-                .font(.callout).foregroundStyle(.secondary)
-            if let article = model.article {
-                Button {
-                    if let url = ArticleHTML.browserURL(article.url) { openURL(url) }
-                } label: { Label("打开原文", systemImage: "arrow.up.right.square") }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                .disabled(ArticleHTML.browserURL(article.url) == nil)
             }
         }
     }
