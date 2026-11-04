@@ -71,9 +71,34 @@ public final class ConnectionModel {
         didLoad = true
         invalidateCheck()
         settingsError = nil
+        #if os(macOS)
+        if defaults === UserDefaults.standard { Self.restoreLegacyServerURLIfNeeded(into: defaults) }
+        #endif
         endpoint = defaults.string(forKey: Self.serverURLKey).flatMap { try? ServerEndpoint(parsing: $0) }
         await readCredentials()
     }
+
+    #if os(macOS)
+    private static func restoreLegacyServerURLIfNeeded(into defaults: UserDefaults) {
+        guard defaults.string(forKey: serverURLKey) == nil else { return }
+        let manager = FileManager.default
+        let currentSupport = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        guard !currentSupport.path.contains("/Library/Containers/app.myrss.client/") else { return }
+        let oldPreferences = manager.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Containers/app.myrss.client/Data/Library/Preferences/app.myrss.client.plist")
+        guard let data = try? Data(contentsOf: oldPreferences),
+              let serverURL = legacyServerURL(from: data) else { return }
+        defaults.set(serverURL, forKey: serverURLKey)
+    }
+
+    static func legacyServerURL(from data: Data) -> String? {
+        guard let propertyList = try? PropertyListSerialization.propertyList(from: data, format: nil),
+              let values = propertyList as? [String: Any],
+              let raw = values[serverURLKey] as? String,
+              let endpoint = try? ServerEndpoint(parsing: raw) else { return nil }
+        return endpoint.displayString
+    }
+    #endif
 
     private func readCredentials() async {
         let revision = UUID()

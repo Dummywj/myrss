@@ -8,6 +8,8 @@
 /* Begin PBXBuildFile section */
 		A10000000000000000000001 /* MyRSSKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000021 /* MyRSSKit */; };
 		A10000000000000000000002 /* MyRSSUI in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000022 /* MyRSSUI */; };
+		A10000000000000000000023 /* update.sh in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000025 /* update.sh */; };
+		A10000000000000000000024 /* swap-app.c in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000026 /* swap-app.c */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -16,6 +18,8 @@
 		A10000000000000000000005 /* Info-Release.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-Release.plist"; sourceTree = "<group>"; };
 		A10000000000000000000006 /* MyRSS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MyRSS.entitlements; sourceTree = "<group>"; };
 		A10000000000000000000007 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
+		A10000000000000000000025 /* update.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = update.sh; sourceTree = "<group>"; };
+		A10000000000000000000026 /* swap-app.c */ = {isa = PBXFileReference; lastKnownFileType = text; path = "swap-app.c"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -44,6 +48,7 @@
 			children = (
 				A10000000000000000000008 /* App */,
 				A1000000000000000000000B /* Configuration */,
+				A10000000000000000000027 /* Resources */,
 				A10000000000000000000007 /* Package.swift */,
 				A1000000000000000000000C /* Products */,
 			);
@@ -65,6 +70,15 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
+		A10000000000000000000027 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000025 /* update.sh */,
+				A10000000000000000000026 /* swap-app.c */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -75,6 +89,7 @@
 				A1000000000000000000000E /* Sources */,
 				A10000000000000000000009 /* Frameworks */,
 				A1000000000000000000000F /* Resources */,
+				A10000000000000000000028 /* Embed Git build information */,
 			);
 			buildRules = ();
 			dependencies = ();
@@ -102,7 +117,7 @@
 						CreatedOnToolsVersion = 16.0;
 						ProvisioningStyle = Automatic;
 						SystemCapabilities = {
-							com.apple.Sandbox = {enabled = 1;};
+							com.apple.Sandbox = {enabled = 0;};
 						};
 					};
 				};
@@ -126,10 +141,28 @@
 		A1000000000000000000000F /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = ();
+			files = (
+				A10000000000000000000023 /* update.sh in Resources */,
+				A10000000000000000000024 /* swap-app.c in Resources */,
+			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		A10000000000000000000028 /* Embed Git build information */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ("$(SRCROOT)/Configuration/Info-$(CONFIGURATION).plist");
+			name = "Embed Git build information";
+			outputPaths = ("$(DERIVED_FILE_DIR)/MyRSSInfo.plist");
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "bash \"$SRCROOT/scripts/embed-build-info.sh\"";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		A1000000000000000000000E /* Sources */ = {
@@ -175,9 +208,10 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = M7FNUMRM94;
-				ENABLE_APP_SANDBOX = YES;
+				ENABLE_APP_SANDBOX = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/Info-Debug.plist";
+				"INFOPLIST_FILE[sdk=macosx*]" = "$(DERIVED_FILE_DIR)/MyRSSInfo.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../Frameworks");
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
@@ -204,9 +238,10 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = M7FNUMRM94;
-				ENABLE_APP_SANDBOX = YES;
+				ENABLE_APP_SANDBOX = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/Info-Release.plist";
+				"INFOPLIST_FILE[sdk=macosx*]" = "$(DERIVED_FILE_DIR)/MyRSSInfo.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../Frameworks");
 				MACOSX_DEPLOYMENT_TARGET = 14.0;

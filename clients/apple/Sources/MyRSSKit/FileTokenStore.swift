@@ -6,7 +6,18 @@ import Foundation
 /// The secret is plaintext inside a private directory/file; it is never logged.
 public final class FileTokenStore: TokenStore, @unchecked Sendable {
     public static var defaultURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let manager = FileManager.default
+        let currentSupport = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let previousSandboxSupport = manager.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Containers/app.myrss.client/Data/Library/Application Support", isDirectory: true)
+        let previousCredential = previousSandboxSupport
+            .appendingPathComponent("MyRSS/credentials.json")
+        // Preserve the current private credential file when this personal Mac
+        // build becomes unsandboxed. New installs use normal Application Support.
+        let support = currentSupport.path.contains("/Library/Containers/app.myrss.client/") ||
+            !manager.fileExists(atPath: previousCredential.path)
+            ? currentSupport : previousSandboxSupport
+        return support
             .appendingPathComponent("MyRSS", isDirectory: true)
             .appendingPathComponent("credentials.json")
     }

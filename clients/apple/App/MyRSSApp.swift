@@ -18,6 +18,9 @@ struct MyRSSApp: App {
         #if os(macOS)
         .defaultSize(width: 1100, height: 720)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") { openWindow(id: "myrss-update") }
+            }
             CommandGroup(replacing: .appSettings) {
                 Button("设置…") { openWindow(id: "myrss-settings") }
                     .keyboardShortcut(",")
@@ -31,6 +34,11 @@ struct MyRSSApp: App {
                 .environment(connection)
         }
         .defaultSize(width: 560, height: 560)
+        .windowResizability(.contentMinSize)
+
+        Window("检查更新", id: "myrss-update") {
+            UpdateView()
+        }
         .windowResizability(.contentMinSize)
         #endif
     }
