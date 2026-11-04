@@ -72,3 +72,9 @@ def auth(db):
     db.add(ApiToken(owner_id=user.id, digest=digest("test-token"), name="test", is_admin=True))
     db.commit()
     return {"Authorization": "Bearer test-token"}
+
+
+@pytest.fixture(autouse=True)
+def offline_translation(monkeypatch):
+    # Never spend host provider credentials during database/API tests.
+    monkeypatch.setattr("myrss.translation.credentials", lambda: None)

@@ -1,12 +1,17 @@
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="MYRSS_", env_file=".env", extra="ignore")
     database_url: str = "postgresql+psycopg://myrss:myrss@127.0.0.1:55432/myrss"
+    deepseek_api_key: SecretStr | None = None
+    deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_model: str = "deepseek-v4-pro"
+    translation_max_articles: int = Field(default=20, ge=0, le=10000)
+    translation_max_chars: int = Field(default=24000, ge=1000, le=100000)
     allowed_origins: list[str] = []
     browser_target_hosts: list[str] = [
         "www.zhihu.com", "zhuanlan.zhihu.com", "zhihu.com", "space.bilibili.com", "www.bilibili.com"

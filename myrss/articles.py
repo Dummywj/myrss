@@ -71,9 +71,12 @@ def article_json(row, detail=False):
         is_starred=state.is_starred if state else False,
     )
     if detail:
+        from myrss.translation import detail_translation
+
         value.update(
             {k: getattr(article, k) for k in ("content_html", "content_text", "content_source")}
         )
+        value.update(detail_translation(article))
     return value
 
 

@@ -12591,6 +12591,16 @@
             "type": "boolean",
             "title": "Is Starred"
           },
+          "translation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TranslationOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "content_html": {
             "anyOf": [
               {
@@ -13734,6 +13744,69 @@
         "additionalProperties": false,
         "type": "object",
         "title": "SubscriptionPatch"
+      },
+      "TranslationBlock": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index"
+          },
+          "source_text": {
+            "type": "string",
+            "title": "Source Text"
+          },
+          "translated_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Translated Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "index",
+          "source_text",
+          "translated_text"
+        ],
+        "title": "TranslationBlock"
+      },
+      "TranslationOut": {
+        "properties": {
+          "lang": {
+            "type": "string",
+            "const": "zh-CN",
+            "title": "Lang"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "done",
+              "partial",
+              "failed",
+              "pending"
+            ],
+            "title": "Status"
+          },
+          "blocks": {
+            "items": {
+              "$ref": "#/components/schemas/TranslationBlock"
+            },
+            "type": "array",
+            "title": "Blocks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "lang",
+          "status",
+          "blocks"
+        ],
+        "title": "TranslationOut"
       }
     },
     "securitySchemes": {

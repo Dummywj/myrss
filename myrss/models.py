@@ -205,6 +205,7 @@ class Article(Base):
     media_kind: Mapped[str | None] = mapped_column(String(16))
     platform: Mapped[str | None] = mapped_column(String(64))
     content_type: Mapped[str | None] = mapped_column(String(64))
+    translation: Mapped[dict | None] = mapped_column(JSON)
     fulltext_error: Mapped[dict | None] = mapped_column(JSON)
     content_extent: Mapped[str | None] = mapped_column(String(16))
 
@@ -218,3 +219,9 @@ class ArticleState(Base):
     is_read: Mapped[bool] = mapped_column(default=False)
     is_starred: Mapped[bool] = mapped_column(default=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class TranslationRun(Base):
+    __tablename__ = "translation_runs"
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    articles: Mapped[int] = mapped_column(default=0)

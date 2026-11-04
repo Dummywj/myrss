@@ -365,6 +365,13 @@ def complete_task(claimed, error, response, parsed, *, mode="rss"):
             feed.refresh_status, feed.last_error, feed.last_success_at = "ok", None, now()
         task.lease_until = None
         db.commit()
+    if not error:
+        from myrss.translation import translate_scheduled
+
+        try:
+            translate_scheduled(task_id, generation)
+        except Exception:
+            log.error("translation_run_failed task_id=%s", task_id)
     log.info("fetch_finished task_id=%s code=%s", task_id, error.code if error else "ok")
 
 

@@ -106,7 +106,20 @@ class ArticleOut(BaseModel):
     is_starred: bool
 
 
+class TranslationBlock(BaseModel):
+    index: int
+    source_text: str
+    translated_text: str | None
+
+
+class TranslationOut(BaseModel):
+    lang: Literal["zh-CN"]
+    status: Literal["done", "partial", "failed", "pending"]
+    blocks: list[TranslationBlock]
+
+
 class ArticleDetail(ArticleOut):
+    translation: TranslationOut | None = None
     content_html: str | None
     content_text: str | None
     content_source: Literal["feed", "web", "none"]
