@@ -389,9 +389,17 @@ def promote_browser_watermark(db, feed_id):
 
 
 def browser_watermark(db, feed_id):
+    return collection_watermark(db, feed_id, browser=True)
+
+
+def collection_watermark(db, feed_id, *, browser=False):
     from myrss.browser_dates import valid_publication
     from myrss.models import Article
 
+    since = db.scalar(select(Feed.collect_since).where(Feed.id == feed_id))
+    # Unbounded RSS feeds retain their existing backfill behavior.
+    if not browser and since is None:
+        return None
     rows = db.execute(
         select(Article.published_at, Article.browser_metadata).where(
             Article.feed_id == feed_id,
@@ -401,10 +409,14 @@ def browser_watermark(db, feed_id):
     dates = [
         date
         for date, metadata in rows
-        if (metadata or {}).get("publication_verified")
-        and (metadata or {}).get("watermark_eligible", True)
+        if (not browser or (
+            (metadata or {}).get("publication_verified")
+            and (metadata or {}).get("watermark_eligible", True)
+        ))
         and valid_publication(date, now())
     ]
+    if since is not None:
+        dates.append(since)
     return max(dates, default=None)
 
 
@@ -414,7 +426,8 @@ def store_entries(db, feed_id, entries, *, match_url=False):
     from myrss.browser_dates import valid_publication
     from myrss.models import Article, uid
 
-    watermark = browser_watermark(db, feed_id) if match_url else None
+    watermark = collection_watermark(db, feed_id, browser=match_url)
+    since = db.scalar(select(Feed.collect_since).where(Feed.id == feed_id))
     from myrss.browser_content import content_identity
 
     known_articles = (
@@ -429,6 +442,10 @@ def store_entries(db, feed_id, entries, *, match_url=False):
     )
     new_count = 0
     for entry in entries:
+        date = entry.get("published_at")
+        # An explicit source boundary also fences repairs and undated entries.
+        if since is not None and (date is None or date < since):
+            continue
         if entry.get("platform") == "zhihu" and entry.get("content_type") == "upvote":
             continue
         if match_url:
@@ -516,7 +533,7 @@ def store_entries(db, feed_id, entries, *, match_url=False):
                     }
                 existing.browser_metadata = metadata
                 continue
-        if match_url:
+        if watermark is not None:
             date = entry.get("published_at")
             # Same-second overlap admits unseen URLs. A new unknown date cannot prove
             # it is newer than an established boundary; first collection may retain null.
