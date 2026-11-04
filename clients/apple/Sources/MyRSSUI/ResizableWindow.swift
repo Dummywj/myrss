@@ -32,25 +32,46 @@ struct ResizableWindow: NSViewRepresentable {
 #endif
 
 #if os(macOS)
-/// Use AppKit's divider autosave so all three native column widths survive window recreation.
+/// Persist the sidebar and article-list widths explicitly. SwiftUI's own split autosave
+/// does not record user drags reliably, so restore once and then save on every resize.
 struct SplitViewPersistence: NSViewRepresentable {
+    static let key = "MyRSS.MainColumnWidths.v1"
+
     func makeNSView(context: Context) -> Probe { Probe() }
     func updateNSView(_ view: Probe, context: Context) { view.schedule() }
 
     final class Probe: NSView {
+        private weak var observed: NSSplitView?
+
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); schedule() }
         func schedule() {
             DispatchQueue.main.async { [weak self] in
-                guard let root = self?.window?.contentView else { return }
-                self?.configure(root)
+                guard let self, observed == nil, let root = window?.contentView else { return }
+                if let split = findSplit(root) { attach(split) }
             }
         }
-        private func configure(_ view: NSView) {
-            if let split = view as? NSSplitView, split.isVertical, split.arrangedSubviews.count == 3 {
-                if split.autosaveName == nil { split.autosaveName = "MyRSS.MainColumns.v1" }
-                return
+        private func findSplit(_ view: NSView) -> NSSplitView? {
+            if let split = view as? NSSplitView, split.isVertical, split.arrangedSubviews.count == 3 { return split }
+            for child in view.subviews { if let found = findSplit(child) { return found } }
+            return nil
+        }
+        private func attach(_ split: NSSplitView) {
+            observed = split
+            if let saved = UserDefaults.standard.array(forKey: SplitViewPersistence.key) as? [Double], saved.count == 2 {
+                split.setPosition(CGFloat(saved[0]), ofDividerAt: 0)
+                split.setPosition(CGFloat(saved[0] + saved[1]), ofDividerAt: 1)
             }
-            for child in view.subviews { configure(child) }
+            // Observe only after the restore so the initial layout is not written back.
+            DispatchQueue.main.async { [weak split] in
+                guard let split else { return }
+                _ = NotificationCenter.default.addObserver(
+                    forName: NSSplitView.didResizeSubviewsNotification, object: split, queue: .main) { note in
+                    guard let split = note.object as? NSSplitView, split.arrangedSubviews.count == 3 else { return }
+                    let widths = split.arrangedSubviews.prefix(2).map { Double($0.frame.width) }
+                    guard widths.allSatisfy({ $0 > 0 }) else { return }
+                    UserDefaults.standard.set(widths, forKey: SplitViewPersistence.key)
+                }
+            }
         }
     }
 }
