@@ -120,7 +120,46 @@ public enum ArticleHTML {
     public static func readerBackground(dark: Bool) -> String { dark ? "#1c1d21" : "#fbfaf8" }
 
     public static func readerBody(html: String) -> String {
-        formatHNFooter(in: html)
+        formatHNFooter(in: normalizeSource(html))
+    }
+
+    private static let layoutAttributes = ["style", "width", "height", "bgcolor", "align", "valign", "color", "face", "size", "class",
+                                           "border", "cellpadding", "cellspacing", "srcset", "sizes", "nowrap", "hidden",
+                                           "data-rawwidth", "data-rawheight", "data-size", "data-original-width", "data-original-height"]
+    private static let blank = #"(?:\s|&nbsp;|&#160;|&#xa0;|<br\s*/?>)*"#
+
+    /// Make messy source HTML obey the reader layout: drop inline sizing, empty blocks, `<br>` runs and trailing blanks.
+    public static func normalizeSource(_ html: String) -> String {
+        func replace(_ pattern: String, _ template: String, in text: String) -> String {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else { return text }
+            return regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
+        }
+        var text = html
+        let names = layoutAttributes.joined(separator: "|")
+        if let tags = try? NSRegularExpression(pattern: #"<[a-zA-Z][^>]*>"#),
+           let attrs = try? NSRegularExpression(pattern: #"\s+(?:"# + names + #")(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?(?=[\s/>])"#, options: .caseInsensitive) {
+            for match in tags.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+                guard let range = Range(match.range, in: text) else { continue }
+                let tag = String(text[range])
+                let cleaned = attrs.stringByReplacingMatches(in: tag, range: NSRange(tag.startIndex..., in: tag), withTemplate: "")
+                if cleaned != tag { text.replaceSubrange(range, with: cleaned) }
+            }
+        }
+        // Remove empty containers until none are left (handles empties nested in empties).
+        let empty = "<(p|div|span|section|figure|figcaption|center|font)\\b[^>]*>" + blank + "</\\1>"
+        var previous = ""
+        while previous != text { previous = text; text = replace(empty, "", in: text) }
+        // A run of three or more breaks becomes a single blank line; breaks hugging a block edge are dropped.
+        text = replace("(?:<br\\s*/?>\\s*){3,}", "<br><br>", in: text)
+        text = replace("(<(?:p|div|li|td|th|blockquote|h[1-6])\\b[^>]*>)" + blank, "$1", in: text)
+        text = replace(blank + "(</(?:p|div|li|td|th|blockquote|h[1-6])>)", "$1", in: text)
+        previous = ""
+        while previous != text {
+            previous = text
+            text = replace("(?:\\s|&nbsp;|&#160;|&#xa0;|<br\\s*/?>|<(?:p|div|span)\\b[^>]*>\\s*</(?:p|div|span)>)+$", "", in: text)
+            text = replace("^(?:\\s|&nbsp;|&#160;|&#xa0;|<br\\s*/?>)+", "", in: text)
+        }
+        return text
     }
 
     /// Recognize only the trailing RSS Hacker News metadata, never prose in the article.
@@ -156,43 +195,56 @@ public enum ArticleHTML {
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src myrss-image: data:; style-src 'unsafe-inline'\(embed.map { "; frame-src \($0.frameOrigin)" } ?? "")">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <style>
-        :root { color-scheme: \(dark ? "dark" : "light"); }
-        html { background: \(readerBackground(dark: dark)); -webkit-text-size-adjust: 100%; }
-        body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif; font-size: \(size)px; line-height: 1.75;
+        /* Layout contract: docs/reader-typography.md. One template for iPhone and Mac. */
+        :root { color-scheme: \(dark ? "dark" : "light"); --fs: \(size)px; --pad: 20px; }
+        @media (min-width: 600px) { :root { --pad: 32px; } }
+        @media (min-width: 1000px) { :root { --pad: 40px; } }
+        *, *::before, *::after { box-sizing: border-box; }
+        html { background: \(readerBackground(dark: dark)); -webkit-text-size-adjust: 100%; overflow-x: hidden; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
+          font-size: var(--fs); line-height: 1.75; letter-spacing: .015em; text-align: left;
           color: \(ink); background: \(readerBackground(dark: dark));
-          /* about 42em keeps roughly 70 mixed Chinese/Latin characters per line */
-          max-width: 42em; margin: 0 auto; padding: 8px clamp(16px, 4vw, 28px) 56px; text-wrap: pretty; overflow-wrap: anywhere; line-break: strict; -webkit-font-smoothing: antialiased; }
+          /* about 38em is roughly 38 Chinese or 75 Latin characters per line, centered; narrow screens fill the width */
+          width: 100%; max-width: calc(38em + 2 * var(--pad)); margin: 0 auto; padding: .5em var(--pad) 4.5em; overflow-x: hidden;
+          text-wrap: pretty; overflow-wrap: break-word; line-break: strict; text-autospace: normal; text-spacing-trim: space-first;
+          -webkit-font-smoothing: antialiased; }
+        @media (min-width: 700px) { body { font-size: calc(var(--fs) * 1.0588); line-height: 1.85; } }
+        /* Source HTML may carry fixed widths; nothing may be wider than the column */
+        body * { max-width: 100%; min-width: 0; }
         body > :first-child { margin-top: 0; } body > :last-child { margin-bottom: 0; }
-        p, ul, ol, pre, blockquote, figure, table { margin-top: 0; margin-bottom: 1.15em; }
-        ul, ol { padding-left: 1.6em; } li + li { margin-top: .4em; }
+        p, ul, ol, pre, blockquote, figure, table, dl, details { margin-top: 0; margin-bottom: 1.1em; }
+        ul, ol { padding-left: 1.5em; } li + li { margin-top: .4em; } li > ul, li > ol { margin: .4em 0 0; } li > p { margin-bottom: .5em; }
+        ol { font-variant-numeric: tabular-nums; }
         /* Chinese has no true italics; keep emphasis upright and mark it with weight instead */
-        em, i, cite, dfn, var, address { font-style: normal; } em, i { font-weight: 600; }
+        em, i, cite, dfn, var, address { font-style: normal; } em, i { font-weight: 600; } strong, b { font-weight: 650; }
         img, video, svg { max-width: 100%; height: auto; }
         img { max-width: 75% !important; height: auto !important; display: block; margin: 1.4em auto; border-radius: 8px; }
-        figure { margin-left: 0; margin-right: 0; } figcaption { max-width: 75%; margin-left: auto; margin-right: auto; color: \(muted); font-size: .85em; text-align: center; margin-top: -.8em; }
-        table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: .94em; }
-        th, td { border: 1px solid \(hairline); padding: .4em .7em; text-align: left; } th { background: \(tint); font-weight: 600; }
-        h1, h2, h3, h4, h5, h6 { line-height: 1.35; margin: 1.8em 0 .6em; font-weight: 650; letter-spacing: .01em; text-wrap: balance; } h5, h6 { font-size: .95em; color: \(muted); }
-        body > :first-child { margin-top: 0; }
-        h1 { font-size: 1.55em; } h2 { font-size: 1.2em; } h3 { font-size: 1.13em; } h4 { font-size: 1em; color: \(muted); }
-        a { color: \(accent); text-decoration: none; border-bottom: 1px solid \(accent)55; } a:hover { border-bottom-color: \(accent); }
+        figure { margin-left: 0; margin-right: 0; } figure > img, figure > picture { margin-bottom: .8em; }
+        figcaption { width: 75%; margin: -.4em auto 1.4em; color: \(muted); font-size: .85em; line-height: 1.5; text-align: center; }
+        table { display: block; max-width: 100%; width: auto; overflow-x: auto; border-collapse: collapse; font-size: .94em; -webkit-overflow-scrolling: touch; }
+        @media (max-width: 599px) { table { font-size: .9em; } pre { padding: 12px 14px; } }
+        th, td { border: 1px solid \(hairline); padding: .4em .7em; text-align: left; vertical-align: top; } th { background: \(tint); font-weight: 600; }
+        tbody tr:nth-child(even) td { background: \(tint); }
+        h1, h2, h3, h4, h5, h6 { line-height: 1.35; margin: 2em 0 .6em; font-weight: 650; letter-spacing: .01em; text-wrap: balance; }
+        h1 { font-size: 1.6em; margin: 1.6em 0 .7em; } h2 { font-size: 1.3em; } h3 { font-size: 1.12em; margin: 1.7em 0 .5em; }
+        h4 { font-size: 1em; color: \(muted); margin: 1.5em 0 .4em; } h5, h6 { font-size: .95em; color: \(muted); margin: 1.4em 0 .4em; }
+        :is(h1, h2, h3, h4, h5, h6) + :is(h1, h2, h3, h4, h5, h6) { margin-top: .9em; }
+        body > :first-child:is(h1, h2, h3, h4, h5, h6) { margin-top: 0; }
+        a { color: \(accent); text-decoration: none; border-bottom: 1px solid \(accent)66; overflow-wrap: anywhere; } a:hover { border-bottom-color: \(accent); }
         hr { border: 0; border-top: 1px solid \(hairline); margin: 2em 0; }
-        code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .86em; background: \(tint); border-radius: 4px; padding: .12em .35em; }
-        pre { padding: 14px 16px; border-radius: 10px; background: \(tint); border: 1px solid \(hairline); overflow-x: auto; white-space: pre-wrap; line-height: 1.55; }
+        code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .86em; letter-spacing: 0; background: \(tint); border-radius: 4px; padding: .12em .35em; }
+        pre { padding: 14px 16px; border-radius: 10px; background: \(tint); border: 1px solid \(hairline); overflow-x: auto; white-space: pre; line-height: 1.55; letter-spacing: 0; -webkit-overflow-scrolling: touch; }
         pre code { background: none; padding: 0; font-size: .85em; }
-        blockquote { margin-left: 0; margin-right: 0; padding: .5em 1em; border-left: 3px solid \(accent)88; background: \(tint); border-radius: 0 8px 8px 0; color: \(muted); }
-        blockquote > :last-child { margin-bottom: 0; }
-                .video { position: relative; aspect-ratio: 16 / 9; margin: 0 0 1.6em; border-radius: 10px; overflow: hidden; background: #000; }
+        blockquote { margin-left: 0; margin-right: 0; padding: .6em 1em; border-left: 3px solid \(accent)88; background: \(tint); border-radius: 0 8px 8px 0; color: \(muted); }
+        blockquote > :first-child { margin-top: 0; } blockquote > :last-child { margin-bottom: 0; }
+        .video { position: relative; aspect-ratio: 16 / 9; margin: 0 0 1.6em; border-radius: 10px; overflow: hidden; background: #000; }
         .video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
-        li > p { margin-bottom: .5em; } dl { margin: 0 0 1.15em; } dt { font-weight: 600; } dd { margin: 0 0 .5em 1.4em; }
+        dt { font-weight: 600; } dd { margin: 0 0 .5em 1.4em; }
         kbd { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .8em; padding: .1em .45em; border: 1px solid \(hairline); border-bottom-width: 2px; border-radius: 5px; }
         mark { background: \(accent)33; color: inherit; border-radius: 3px; padding: 0 .15em; }
-        figure > img, figure > picture { margin-bottom: .8em; } figcaption { line-height: 1.5; }
-        tbody tr:nth-child(even) td { background: \(tint); } th, td { vertical-align: top; }
-        details { margin: 0 0 1.15em; } summary { cursor: default; font-weight: 600; }
-        sup, sub { line-height: 0; } iframe { max-width: 100%; }
+        summary { cursor: default; font-weight: 600; } sup, sub { line-height: 0; } iframe { max-width: 100%; }
         p.lead { font-size: 1.02em; line-height: 1.7; color: \(muted); margin: 0 0 1.6em; padding-bottom: 1.3em; border-bottom: 1px solid \(hairline); }
-        .hn-meta { font-size: .78em; color: \(muted); border-top: 1px solid \(hairline); padding-top: 1em; margin-top: 2em; }
+        .hn-meta { font-size: .8em; color: \(muted); border-top: 1px solid \(hairline); padding-top: 1em; margin-top: 2.4em; }
         .hn-meta a { color: inherit; }
         </style></head><body>\(embed.map { "<div class=\"video\"><iframe src=\"\(escape($0.url.absoluteString))\" allowfullscreen allow=\"fullscreen; picture-in-picture; encrypted-media\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></div>" } ?? "")\(lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "")\(body)</body></html>
         """

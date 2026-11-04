@@ -94,10 +94,10 @@ struct ArticleDetailTests {
         let html = ArticleHTML.document(body: body, fontSize: 23, dark: true)
         #expect(html.contains("default-src 'none'; img-src myrss-image: data:; style-src 'unsafe-inline'"))
         #expect(html.range(of: "Content-Security-Policy")!.lowerBound < html.range(of: body)!.lowerBound)
-        #expect(html.contains("font-size: 23.0px") && html.contains("color-scheme: dark"))
-        #expect(html.contains("max-width: 100%") && html.contains("max-width: 42em"))
+        #expect(html.contains("--fs: 23.0px") && html.contains("color-scheme: dark"))
+        #expect(html.contains("max-width: 100%") && html.contains("max-width: calc(38em"))
         #expect(!html.contains("<base") && !html.contains("<script"))
-        #expect(ArticleHTML.document(body: "", fontSize: .infinity, dark: false).contains("font-size: 17.0px"))
+        #expect(ArticleHTML.document(body: "", fontSize: .infinity, dark: false).contains("--fs: 17.0px"))
     }
 
     @Test func onlyInitialBlankMainFrameIsAllowed() {

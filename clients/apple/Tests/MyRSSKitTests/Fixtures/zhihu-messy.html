@@ -1,0 +1,28 @@
+<p data-pid="a1">先说结论：<b>cluster 内的 SM 之间可以通过 DSMEM 直接互访共享内存</b>，不需要再绕一圈 L2 和全局内存。下面从硬件路径、同步要求和调度限制三个方面展开，示例基于 Hopper（H100）。</p>
+<p><br></p>
+<h2>一、DSMEM 是什么</h2>
+<p data-pid="a2">Hopper 引入了 thread block cluster，同一个 cluster 里的 CTA 被保证同时调度在同一个 GPC 内。DSMEM（Distributed Shared Memory）就是把这些 CTA 的 shared memory 映射成一个统一的地址空间<sup data-text="NVIDIA Hopper Tuning Guide" data-url="https://docs.nvidia.com/cuda/hopper-tuning-guide/" data-numero="1" data-draft-type="reference" data-draft-node="inline">[1]</sup>，任意线程都可以用普通的 load/store/atomic 访问同一 cluster 里其它 CTA 的共享内存。</p>
+<figure data-size="normal"><img src="https://picsum.photos/id/1015/1080/720" data-caption="" data-size="normal" data-rawwidth="1080" data-rawheight="720" class="origin_image zh-lightbox-thumb" width="1080" height="720" style="width:1080px;height:720px" data-original="https://picsum.photos/id/1015/1080/720"><figcaption>图 1：cluster 内 SM 通过 SM-to-SM 网络互联（示意）</figcaption></figure>
+<p data-pid="a3">&nbsp;</p>
+<p data-pid="a4">访问延迟大约介于本地 shared memory 与 L2 之间。<em>注意：</em>跨 CTA 访问必须先保证对方 CTA 已经启动，否则读到的是未初始化的数据，所以要用 <code>cluster.sync()</code> 或 <code>barrier.cluster</code> 同步。</p>
+<blockquote><p data-pid="a5">一个常见误区：以为 DSMEM 是“更快的 L2”。它不经过缓存，也没有一致性协议，可见性完全靠你自己用 barrier 保证。</p></blockquote>
+<h3>1.1 最小示例</h3>
+<pre lang="cpp"><code class="language-cpp">__global__ void __cluster_dims__(2, 1, 1) kernel(int *out) {
+    extern __shared__ int smem[];
+    cg::cluster_group cluster = cg::this_cluster();
+    unsigned int rank = cluster.block_rank();
+    smem[threadIdx.x] = rank * 1000 + threadIdx.x;
+    cluster.sync();                       // 保证对端已写完
+    int *remote = cluster.map_shared_rank(smem, rank ^ 1);
+    out[blockIdx.x * blockDim.x + threadIdx.x] = remote[threadIdx.x];
+    cluster.sync();                       // 对端读完之前不能退出
+}</code></pre>
+<h2>二、三类典型用途</h2>
+<ul><li><p data-pid="b1">块间数据交换：相邻 tile 的 halo 直接读取，省掉一次写回全局内存。</p></li><li><p data-pid="b2">共享内存扩展：把一个 CTA 放不下的数据分散到 cluster 内多个 CTA。</p></li><li><p data-pid="b3">TMA 多播：一次 TMA 加载同时写入多个 CTA 的 shared memory，降低 L2 带宽压力。</p></li></ul>
+<table data-draft-node="block" data-draft-type="table" data-size="normal" style="width:1200px"><tbody><tr><th>路径</th><th>典型延迟（cycles）</th><th>带宽 / SM</th><th>备注</th></tr><tr><td>本地 shared memory</td><td>≈ 30</td><td>128 B/clk</td><td>bank 冲突除外</td></tr><tr><td>DSMEM（同 cluster）</td><td>≈ 180</td><td>约 64 B/clk</td><td>需要 cluster 同步</td></tr><tr><td>L2</td><td>≈ 270</td><td>—</td><td>全局可见</td></tr></tbody></table>
+<p><br><br><br></p>
+<h2>三、调度限制</h2>
+<ol><li><p>cluster 大小默认最大 8，申请 16 需要 <code>cudaFuncAttributeNonPortableClusterSizeAllowed</code>。</p></li><li><p>cluster 必须落在同一个 GPC 内，所以 SM 数不能被 cluster 大小整除时会有“尾部 SM 闲置”。</p></li></ol>
+<div style="width:900px;min-width:900px"><p>更多细节参见 <a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/index.html#distributed-shared-memory" class="internal">CUDA C++ Programming Guide 的 Distributed Shared Memory 一节</a>，以及 https://developer.nvidia.com/blog/nvidia-hopper-architecture-in-depth/ 这类长链接也要能在窄屏上换行。</p></div>
+<p>编辑于 2026-10-30 · 著作权归作者所有</p>
+<p><br></p><p>&nbsp;</p><div></div><br><br>

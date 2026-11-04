@@ -3,9 +3,14 @@ import SwiftUI
 
 /// Shared layout and color constants for the reading surfaces.
 enum Theme {
-    /// Header and fallback text share the web view's measure so the title lines up with the body.
-    static let readerWidth: CGFloat = 770
-    static let readerInset: CGFloat = 28
+    /// Header and fallback text share the web view's measure (38em of the 18pt desktop body, see
+    /// docs/reader-typography.md) so the title lines up with the body.
+    static let readerWidth: CGFloat = 684
+    #if os(iOS)
+    static let readerInset: CGFloat = 20
+    #else
+    static let readerInset: CGFloat = 32
+    #endif
     static let coverRadius: CGFloat = 8
 
     static func readerBackground(_ scheme: ColorScheme) -> Color {
