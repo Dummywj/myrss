@@ -7,8 +7,16 @@ struct ArticleListView: View {
     let scope: ArticleScope
     @Binding var selection: String?
 
+    private var listSelection: Binding<String?>? {
+        #if os(macOS)
+        $selection
+        #else
+        nil
+        #endif
+    }
+
     var body: some View {
-        List(selection: $selection) {
+        List(selection: listSelection) {
             ForEach(model.articles) { article in
                 row(article)
                     .contextMenu { stateButtons(article) }
@@ -40,9 +48,10 @@ struct ArticleListView: View {
         .navigationTitle(title)
         .toolbar {
             ToolbarItem {
-                Toggle("仅未读", isOn: Binding(get: { model.filter.unreadOnly }, set: { unread in
+                Toggle(isOn: Binding(get: { model.filter.unreadOnly }, set: { unread in
                     Task { await model.setFilter(ArticleFilter(scope: scope, unreadOnly: unread)) }
-                }))
+                })) { Label("仅未读", systemImage: model.filter.unreadOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
+                .toggleStyle(.button)
                 .accessibilityLabel("仅显示未读文章")
             }
             ToolbarItem {
@@ -101,6 +110,7 @@ private struct ArticleRow: View {
     let source: String
     @Environment(ConnectionModel.self) private var connection
     @State private var coverData: Data?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         #if os(macOS)
@@ -131,7 +141,18 @@ private struct ArticleRow: View {
         .padding(.vertical, 8)
         .accessibilityElement(children: .combine)
         #else
-        rowText.padding(.vertical, 8).accessibilityElement(children: .combine)
+        HStack(alignment: .top, spacing: 12) {
+            if ArticlePresentation.coverURL(for: article) != nil, !dynamicTypeSize.isAccessibilitySize {
+                cover
+                    .frame(width: ArticlePresentation.isVideo(article) ? 144 : 88,
+                           height: ArticlePresentation.isVideo(article) ? 96 : 72)
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.coverRadius, style: .continuous))
+            }
+            rowText
+        }
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
         #endif
     }
 
@@ -142,7 +163,7 @@ private struct ArticleRow: View {
                     .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
                     .accessibilityLabel(article.isRead ? "已读" : "未读")
                 Text(article.title.isEmpty ? "无标题" : article.title)
-                    .font(.system(size: 14, weight: article.isRead ? .regular : .semibold))
+                    .font(rowFont.weight(article.isRead ? .regular : .semibold))
                     .foregroundStyle(article.isRead ? .secondary : .primary)
                     .lineLimit(2)
             }
@@ -150,13 +171,12 @@ private struct ArticleRow: View {
                 Text(article.summary).font(.callout).foregroundStyle(.secondary.opacity(article.isRead ? 0.75 : 1))
                     .lineLimit(2).padding(.leading, 13)
             }
-            Spacer(minLength: 0)
             HStack(spacing: 6) {
                 Text(author).lineLimit(1)
                 if let badge = ArticlePresentation.typeBadge(for: article) { TypeBadge(text: badge) }
                 if article.isStarred { Image(systemName: "star.fill").foregroundStyle(.orange).accessibilityLabel("已收藏") }
                 Spacer(minLength: 8)
-                ArticleDate(article: article, style: .compact).foregroundStyle(.tertiary)
+                ArticleDate(article: article, style: .compact).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
             }
             .font(.caption).foregroundStyle(.secondary).padding(.leading, 13)
         }
@@ -178,6 +198,14 @@ private struct ArticleRow: View {
         } else { Color.clear }
     }
 
+    private var rowFont: Font {
+        #if os(iOS)
+        .body
+        #else
+        .system(size: 14)
+        #endif
+    }
+
     private var author: String {
         guard let value = article.author?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return source }
         return value
@@ -191,7 +219,7 @@ struct ArticleDate: View {
     var body: some View {
         if let publishedAt = article.publishedAt {
             switch style {
-            case .compact: Text(publishedAt, format: .dateTime.year().month().day())
+            case .compact: Text(publishedAt, format: .dateTime.year().month(.twoDigits).day(.twoDigits).locale(Locale(identifier: "en_CA")))
             case .full: Text(publishedAt, format: .dateTime.year().month().day().hour().minute())
             }
         }

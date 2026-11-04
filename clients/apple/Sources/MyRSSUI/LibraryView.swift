@@ -66,7 +66,9 @@ struct MainView: View {
 
     var body: some View {
         navigation
+            #if os(macOS)
             .toolbar { mainToolbar }
+            #endif
             .safeAreaInset(edge: .bottom, spacing: 0) { messages }
             .sheet(item: $editor) { request in
                 LibraryEditorView(request: request, library: library, jobs: jobs)
@@ -139,13 +141,22 @@ struct MainView: View {
         #else
         NavigationStack {
             libraryList
+                .toolbar { mainToolbar }
                 .navigationDestination(for: LibrarySelection.self) { scope($0) }
         }
         #endif
     }
 
+    private var listSelection: Binding<LibrarySelection?>? {
+        #if os(macOS)
+        $selection
+        #else
+        nil
+        #endif
+    }
+
     private var libraryList: some View {
-        List(selection: $selection) {
+        List(selection: listSelection) {
             NavigationLink(value: LibrarySelection.all) {
                 Label { HStack { Text("全部订阅"); Spacer(); UnreadCount(count: library.unreadCount) } }
                     icon: { Image(systemName: "tray.full") }
@@ -177,6 +188,9 @@ struct MainView: View {
         case .subscription(let id): scope = .subscription(id)
         }
         return ArticleListView(model: articles, library: library, scope: scope, selection: $articleSelection)
+            #if os(iOS)
+            .toolbar { mainToolbar }
+            #endif
     }
 
     private func subscriptionLink(_ subscription: Subscription) -> some View {
@@ -198,10 +212,16 @@ struct MainView: View {
             #else
             Button { showSettings = true } label: { Label("设置", systemImage: "gearshape") }
             #endif
+            #if os(macOS)
             Button { Task { await sync() } } label: { Label("同步", systemImage: "arrow.clockwise") }
                 .keyboardShortcut("r", modifiers: .command)
             Button { showJobs = true } label: { Label("任务（\(jobs.activeCount)）", systemImage: "list.bullet.rectangle") }
+            #endif
             Menu {
+                #if os(iOS)
+                Button("同步", systemImage: "arrow.clockwise") { Task { await sync() } }
+                Button("任务（\(jobs.activeCount)）", systemImage: "list.bullet.rectangle") { showJobs = true }
+                #endif
                 Button("新增订阅", systemImage: "plus") { editor = .newSubscription }
                 Button("新增分组", systemImage: "folder.badge.plus") { editor = .newGroup(nil) }
                 Button("导入 OPML", systemImage: "square.and.arrow.down") { fileMessage = nil; showImport = true }

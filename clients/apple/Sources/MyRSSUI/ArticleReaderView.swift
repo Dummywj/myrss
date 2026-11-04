@@ -8,6 +8,7 @@ struct ArticleReaderView: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(ReaderPreferences.showTranslationKey) private var showTranslation = true
 
+    @ScaledMetric(relativeTo: .title2) private var titleSize = 24.0
     @State private var translationOverride: (id: String, show: Bool)?
 
     private var showingTranslation: Bool {
@@ -102,6 +103,9 @@ struct ArticleReaderView: View {
         }
         .background(Theme.readerBackground(colorScheme))
         .navigationTitle("阅读")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
         .task(id: model.articles.detailRevision) {
             model.cancelLoading()
             await model.load()
@@ -129,7 +133,7 @@ struct ArticleReaderView: View {
         if let article = model.article {
             VStack(alignment: .leading, spacing: 12) {
                 Text(article.title.isEmpty ? "无标题" : article.title)
-                    .font(.system(size: 26, weight: .bold)).lineSpacing(4).textSelection(.enabled)
+                    .font(.system(size: titleSize, weight: .bold)).lineSpacing(4).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     Text(metaLine(article)).lineLimit(2)
@@ -141,6 +145,10 @@ struct ArticleReaderView: View {
                     VStack(alignment: .leading, spacing: 12) { actions(article) }
                 }
                 .buttonStyle(.borderless).controlSize(.small)
+                #if os(iOS)
+                .labelStyle(.iconOnly)
+                .font(.body)
+                #endif
                 if model.detail?.availableChineseHTML != nil {
                     Button(showingTranslation ? "查看原文" : "查看译文") {
                         translationOverride = (model.id, !showingTranslation)

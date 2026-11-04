@@ -33,6 +33,9 @@ private struct HTMLWebView {
         configuration.setURLSchemeHandler(context.coordinator, forURLScheme: "myrss-image")
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         configuration.websiteDataStore = .nonPersistent()
+        #if os(iOS)
+        configuration.allowsInlineMediaPlayback = true
+        #endif
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
         view.allowsBackForwardNavigationGestures = false
@@ -87,6 +90,9 @@ private struct HTMLWebView {
                      preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
             // Article scripts stay blocked by the document CSP; JavaScript is enabled only so a framed player can run.
             preferences.allowsContentJavaScript = embedding
+            #if os(iOS)
+            preferences.preferredContentMode = embedding ? .desktop : .recommended
+            #endif
             let decision = ArticleHTML.navigation(url: action.request.url,
                 userActivated: action.navigationType == .linkActivated, initialDocument: initialDocument,
                 mainFrame: action.targetFrame?.isMainFrame == true, embedding: embedding)

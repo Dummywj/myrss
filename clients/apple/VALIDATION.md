@@ -848,3 +848,21 @@ MyRSS 的 Computer Use 访问仍受前述应用授权拒绝限制，本轮没有
 - macOS Release：`xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS -configuration Release -destination 'platform=macOS,arch=arm64' -derivedDataPath /tmp/myrss-translation-release CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build` 成功。现有 `ResizableWindow.swift` actor isolation 警告仍存在。
 - 客户端测试没有独立 OpenAPI 快照；直接通过 `git show d010472` 核对服务端文档与 schema，未修改共享契约。
 - 本轮没有桌面操作、启动/重装应用或真实服务端文章视觉验收；用户正在使用的 `/Applications/MyRSS.app` 保持原样。
+
+## 2026-11-04：iPhone 演示版与导航修复
+
+在 `feat/apple-client`、iPhone 17 Pro（iOS 27.2，Simulator UUID `525B0458-0558-4A37-91D9-1C5991DABDF0`）验证本次实现：
+
+- iOS 移除桌面用的 `List(selection:)` 绑定，保留 NavigationStack/value links。旧实现点击侧栏没有导航；修复后实际点击验证“全部订阅 → 列表”、“OpenAI 订阅 → 列表 → 阅读器”以及“哔哩哔哩分组 → 列表 → 阅读器”，返回侧栏后可再次进入。设置与添加按钮移到 stack 内部，解决手机工具栏不可见。
+- 列表复用共享封面与知乎标签规则：视频左侧封面、文字首图；缺图片不占位。iPhone 使用 body 字体、紧凑日期，保留未读点与纯时间排序。拉动刷新仍只调用 reload/sync，不提交服务端抓取任务。Accessibility Medium 实测可读，放大字号时省略封面以保留文字宽度。
+- 阅读器仍使用共享 HTML 模板：OpenAI “Accelerating engineering for the physical world”实际显示完整中文正文，“查看原文”切到英文且按钮变为“查看译文”。模板继续保留 75% 图片、正体强调、服务端 CJK 空格和 HN 页脚。标题随 Dynamic Type 缩放、手机动作以带可访问性名称的图标显示，导航标题改 inline。移除全局离线/限流状态横幅，实际请求错误仍可重试。
+- iOS WKWebView 开启 inline playback，并仅对视频 embed 请求 desktop content mode。B站“短的发布会”播放器加载，点击播放后出现视频字幕、动态岛音频指示与推进的画面；Simulator 视频解码截图出现绿色画面，不能据此声称真机播放画质已验收。未操作真实手机屏幕，仅确认安装和进程启动。
+- 设置页实际确认服务地址、空白的已保存令牌输入框、已连接状态及“英文文章显示中文译文”默认开启。API/图片认证保持开启，未读取旧 Mac Keychain。
+
+检查：149 tests / 21 suites 全通过（`/tmp/myrss-demo-tests-final.log`），iOS Simulator Debug 构建通过（`/tmp/myrss-demo-ios-final-build.log`），macOS arm64 Debug 兼容编译通过（`/tmp/myrss-demo-mac-build.log`，未启动/安装）。未触碰 Mac 桌面或 `/Applications`。
+
+截图在被忽略的 `clients/apple/screenshots/`：`ios-list-{light,dark}.png`、`ios-reader-{light,dark}.png`（英文文章中文正文）、`ios-bilibili-{light,dark}.png`、`ios-video-list-{light,dark}.png`、`ios-settings-{light,dark}.png`（阅读选项）、`ios-settings-connection-{light,dark}.png`、`ios-dynamic-type.png`。截图不包含令牌。
+
+Simulator 本机签名缺少 Keychain entitlement 时返回 -34018。验证构建通过临时 `/tmp/myrss-sim.entitlements` 传入 `CODE_SIGN_ENTITLEMENTS`，使用 application-identifier 与 keychain-access-groups `M7FNUMRM94.app.myrss.yuweijie101.ios`，并用 `CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-` 让 Xcode 注入 simulated entitlements。私有凭据仅通过临时 Simulator bootstrap 导入该测试设备的 Keychain，输入文件随即删除；bootstrap 已从源码移除，最终构建无该入口。没有修改证书、撤销 profile、变更工程签名设置或替换 Mac App。
+
+真机：`clients/apple/scripts/install-ios.sh` 自动选择唯一配对物理设备，Release build/install/launch 最终均成功（`/tmp/myrss-demo-device-install.log`）。首次安装后设备锁定导致启动失败，用户解锁后重装启动通过。实际 profile 到期仍为 **2026-11-10T17:12:20Z**；Xcode 复用了有效 profile，本次重装没有延长期限。保持同一团队和 bundle ID，未删除 App 或现有凭据。后续需在过期前重签；真机视频画质与触控体验仍需用户在手机上确认。
