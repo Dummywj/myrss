@@ -35,6 +35,7 @@ public final class ArticlesModel {
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var failedFirstPage = false
     @ObservationIgnored private(set) var cacheRevision = UUID()
+    public private(set) var detailRevision = UUID()
 
     @ObservationIgnored let client: APIClient
     @ObservationIgnored private let errorMessage: (Error) -> String
@@ -103,6 +104,12 @@ public final class ArticlesModel {
     public func reload() async {
         guard retryAt.map({ $0 > now() }) != true else { return }
         cancelLoading()
+        // The list API has no content revision: full text and translations may finish
+        // without changing list fields. Refresh must invalidate every detail and
+        // restart the visible reader, including reads already in flight.
+        detailRevision = UUID()
+        details = [:]
+        detailUsage = [:]
         nextCursor = nil
         await startPage(cursor: nil)
     }
@@ -111,6 +118,7 @@ public final class ArticlesModel {
     public func clearCaches() {
         cancelLoading()
         cacheRevision = UUID()
+        detailRevision = UUID()
         for task in writes.values { task.cancel() }
         pending = [:]
         for id in Array(knownArticles.keys) { render(id: id) }

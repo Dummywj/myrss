@@ -94,13 +94,15 @@ struct ArticleReaderView: View {
         }
         .background(Theme.readerBackground(colorScheme))
         .navigationTitle("阅读")
-        .task { await model.load() }
+        .task(id: model.articles.detailRevision) {
+            model.cancelLoading()
+            await model.load()
+        }
         .onDisappear { model.cancelLoading() }
     }
 
     private func translated(_ html: String, _ detail: ArticleDetail) -> String {
-        guard showTranslation, let translation = detail.translation else { return html }
-        return ArticleHTML.interleaveTranslations(in: html, blocks: translation.blocks)
+        return ArticleHTML.readerBody(html: html, blocks: showTranslation ? (detail.translation?.blocks ?? []) : [])
     }
 
     private func webHTML(_ detail: ArticleDetail, embed: VideoEmbed?) -> String? {

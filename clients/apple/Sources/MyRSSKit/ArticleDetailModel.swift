@@ -28,6 +28,7 @@ public final class ArticleDetailModel {
         if articles.cachedDetail(for: id) != nil { return }
         let currentRevision = revision
         let cacheRevision = articles.cacheRevision
+        let detailRevision = articles.detailRevision
         let stateRevision = articles.stateRevision(for: id)
         isLoading = true
         message = nil
@@ -36,11 +37,11 @@ public final class ArticleDetailModel {
             defer { if self.revision == currentRevision { self.isLoading = false; self.task = nil } }
             do {
                 let loaded = try await self.articles.client.article(id: self.id)
-                guard self.revision == currentRevision, self.articles.cacheRevision == cacheRevision, !Task.isCancelled else { return }
+                guard self.revision == currentRevision, self.articles.cacheRevision == cacheRevision, self.articles.detailRevision == detailRevision, !Task.isCancelled else { return }
                 self.articles.cacheDetail(loaded, stateRevision: stateRevision)
                 self.retryAt = nil
             } catch {
-                guard self.revision == currentRevision, self.articles.cacheRevision == cacheRevision, !Task.isCancelled else { return }
+                guard self.revision == currentRevision, self.articles.cacheRevision == cacheRevision, self.articles.detailRevision == detailRevision, !Task.isCancelled else { return }
                 self.retryAt = ArticlesModel.retryDate(error)
                 self.message = self.articles.describe(error)
             }

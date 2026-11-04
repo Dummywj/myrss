@@ -12,6 +12,6 @@ let package = Package(
     targets: [
         .target(name: "MyRSSKit"),
         .target(name: "MyRSSUI", dependencies: ["MyRSSKit"]),
-        .testTarget(name: "MyRSSKitTests", dependencies: ["MyRSSKit"]),
+        .testTarget(name: "MyRSSKitTests", dependencies: ["MyRSSKit"], resources: [.copy("Fixtures")]),
     ]
 )

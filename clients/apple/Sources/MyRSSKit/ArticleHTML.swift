@@ -119,6 +119,30 @@ public enum ArticleHTML {
     /// Reader surface colors, shared with the native reader chrome so the web view blends in.
     public static func readerBackground(dark: Bool) -> String { dark ? "#1c1d21" : "#fbfaf8" }
 
+    public static func readerBody(html: String, blocks: [TranslationBlock] = []) -> String {
+        interleaveTranslations(in: formatHNFooter(in: html), blocks: blocks)
+    }
+
+    /// Recognize only the trailing RSS Hacker News metadata, never prose in the article.
+    public static func formatHNFooter(in html: String) -> String {
+        let patterns = [
+            #"(?is)<p\b[^>]*>\s*<em>\s*Points:\s*(\d+)\s*·\s*# Comments:\s*(\d+)\s*·\s*<a\s+href=["'](https://news\.ycombinator\.com/item\?id=\d+)["']>Comments</a>\s*</em>\s*</p>\s*$"#,
+            #"(?is)<p\b[^>]*>\s*Article URL:\s*<a\s+href=["']https?://[^"']+["'][^>]*>.*?</a>\s*</p>\s*<p\b[^>]*>\s*Comments URL:\s*<a\s+href=["'](https://news\.ycombinator\.com/item\?id=\d+)["'][^>]*>.*?</a>\s*</p>\s*<p\b[^>]*>\s*Points:\s*(\d+)\s*</p>\s*<p\b[^>]*>\s*# Comments:\s*(\d+)\s*</p>\s*$"#
+        ]
+        for (index, pattern) in patterns.enumerated() {
+            let regex = try! NSRegularExpression(pattern: pattern)
+            guard let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+                  let range = Range(match.range, in: html) else { continue }
+            func group(_ number: Int) -> String { String(html[Range(match.range(at: number), in: html)!]) }
+            let points = group(index == 0 ? 1 : 2)
+            let comments = group(index == 0 ? 2 : 3)
+            let url = group(index == 0 ? 3 : 1)
+            let footer = "<footer class=\"hn-meta\"><a href=\"\(escape(url))\">HN</a> · \(points) points · <a href=\"\(escape(url))\">\(comments) comments</a></footer>"
+            return html.replacingCharacters(in: range, with: footer)
+        }
+        return html
+    }
+
     /// Insert escaped translations after the matching indexed block, including nested source markup.
     public static func interleaveTranslations(in html: String, blocks: [TranslationBlock]) -> String {
         var translations: [Int: String] = [:]
@@ -212,6 +236,8 @@ public enum ArticleHTML {
         sup, sub { line-height: 0; } iframe { max-width: 100%; }
         p.tr { margin: -.55em 0 1.25em; color: \(muted); font-size: .94em; line-height: 1.7; padding-left: .9em; border-left: 2px solid \(hairline); }
         p.lead { font-size: 1.02em; line-height: 1.7; color: \(muted); margin: 0 0 1.6em; padding-bottom: 1.3em; border-bottom: 1px solid \(hairline); }
+        .hn-meta { font-size: .78em; color: \(muted); border-top: 1px solid \(hairline); padding-top: 1em; margin-top: 2em; }
+        .hn-meta a { color: inherit; }
         </style></head><body>\(embed.map { "<div class=\"video\"><iframe src=\"\(escape($0.url.absoluteString))\" allowfullscreen allow=\"fullscreen; picture-in-picture; encrypted-media\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></div>" } ?? "")\(lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "")\(body)</body></html>
         """
     }
