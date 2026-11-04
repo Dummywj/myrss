@@ -165,6 +165,8 @@ public enum ArticleHTML {
         body > :first-child { margin-top: 0; } body > :last-child { margin-bottom: 0; }
         p, ul, ol, pre, blockquote, figure, table { margin-top: 0; margin-bottom: 1.15em; }
         ul, ol { padding-left: 1.6em; } li + li { margin-top: .4em; }
+        /* Chinese has no true italics; keep emphasis upright and mark it with weight instead */
+        em, i, cite, dfn, var, address { font-style: normal; } em, i { font-weight: 600; }
         img, video, svg { max-width: 100%; height: auto; }
         img { max-width: 75% !important; height: auto !important; display: block; margin: 1.4em auto; border-radius: 8px; }
         figure { margin-left: 0; margin-right: 0; } figcaption { max-width: 75%; margin-left: auto; margin-right: auto; color: \(muted); font-size: .85em; text-align: center; margin-top: -.8em; }
