@@ -822,3 +822,13 @@ MyRSS 的 Computer Use 访问仍受前述应用授权拒绝限制，本轮没有
 `8f40468` 完成列表行（未读圆点、已读弱化、封面圆角 8、底部作者/类型标签/日期）、侧栏（零未读不显示）、阅读器（暖色纸面 / 深色调色板、约 42em 行宽即中英混排约 70 字、标题层级、引用、代码、表格、图片圆角）的代码整理；右栏最小宽度 360。133 项测试、macOS Release 和 iOS Simulator 构建通过，已重装 `/Applications/MyRSS.app`。
 
 桌面会话仍为 `CGSSessionScreenIsLocked=true`（`screencapture` 得到全黑图，Orca 辅助功能与截图权限均 granted、`list-windows` 可见窗口），已等待约 2 小时未解锁。因此没有任何 light/dark 截图，也未验证列宽拖动及重启恢复；这些仍待解锁后用 Computer Use 完成。
+
+## 2026-11-04：Mac 真实窗口视觉验收与调整（桌面已解锁）
+
+使用 `orca computer` 与窗口截图（`screencapture -l`）在真实 `/Applications/MyRSS.app` 上验收；截图在 `clients/apple/screenshots/`（已加入 .gitignore，不入库）：浅色全部订阅 / 知乎列表与阅读器 / B站列表与阅读器（含播放器）/ 最小宽度 900 窗口，以及深色知乎阅读器与拖动后布局。深色仅通过另行构建的临时 `preferredColorScheme(.dark)` 副本截取（未提交、未改系统外观）。
+
+- **列表 / 阅读器**：已读行对比度提高（摘要不再用 tertiary，选中行可读）；阅读器首个标题不再有 1.8em 顶部空隙、正文行高 1.75、`text-wrap: pretty` 避免孤字；移除“来源未声明正文完整度”页脚（按“无状态横幅”）。
+- **列宽持久化**：`NavigationSplitView` 自带的 autosave 不记录拖动，原 `MyRSS.MainColumns.v1` 名称从未生效。改为监听 `NSSplitView.didResizeSubviewsNotification` 写入 `MyRSS.MainColumnWidths.v1`（侧栏 / 列表宽），启动后恢复。实测：拖动列表分隔线后退出并重启，宽度恢复；删除该键即回到默认 240/320。
+- **排序 / 横幅**：玄离 199 与 yahah 列表按发表时间倒序，已读不改变位置；侧栏无刷新 / 采集状态文字。
+- **新增范围**：知乎 `upvote`（及 voteup / vote_up / agree）显示 `赞同`，`content_type_label` 仍优先；摘要在与正文不同时作为正文上方 lead 显示，并删除“此订阅只提供摘要”提示；B站 `/video/BV…` 与 YouTube 在 WKWebView 阅读器中以 iframe 内嵌播放器（沿用 Folo `transformVideoUrl` 的 `player.bilibili.com/player.html?isOutside&bvid=…` 与 `youtube-nocookie.com/embed/…`），CSP 仅放行该 frame origin，仅在内嵌时启用 JS，子框架导航限于 bilibili / hdslb / youtube 域。B站播放器在真实窗口中渲染并可播放（点击后画面推进）；YouTube 未用真实数据验证。
+- 验证：136 项测试通过；macOS Release 与 iOS Simulator Debug 构建成功；已重装 `/Applications/MyRSS.app`。生产服务端尚无展示字段，B站封面 / 作者 / 简介仍按降级逻辑显示，列表暂无视频封面。
