@@ -35,15 +35,15 @@ trap 'fail "更新步骤失败（第 $LINENO 行），请检查更新日志。"'
 
 log "开始本地源码更新"
 [[ "$repo" == /* && "$target" == /* && "$app_pid" =~ ^[0-9]+$ ]] || fail "更新参数无效。"
+command -v xcodebuild >/dev/null 2>&1 || fail "未找到 xcodebuild，请安装完整 Xcode。"
+xcodebuild -version >/dev/null 2>&1 || fail "无法使用完整 Xcode，请检查 xcode-select 设置。"
+command -v xcrun >/dev/null 2>&1 || fail "未找到 Xcode 命令行工具。"
+
 [[ -d "$repo/clients/apple" && -d "$target" && ! -L "$target" ]] || fail "仓库或已安装应用不存在。"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$target/Contents/Info.plist")" == app.myrss.client ]] || fail "安装目标不是 MyRSS.app。"
 [[ "$(git -C "$repo" rev-parse --show-toplevel)" == "$repo" ]] || fail "源码路径不是预期仓库。"
 [[ "$(git -C "$repo" branch --show-current)" == feat/apple-client ]] || fail "源码仓库必须位于 feat/apple-client 分支。"
 [[ -z "$(git -C "$repo" status --porcelain --untracked-files=all -- clients/apple)" ]] || fail "clients/apple 有未提交的改动；请先提交或清理后重试。"
-
-command -v xcodebuild >/dev/null 2>&1 || fail "未找到 xcodebuild，请安装完整 Xcode。"
-xcodebuild -version >/dev/null 2>&1 || fail "无法使用完整 Xcode，请检查 xcode-select 设置。"
-command -v xcrun >/dev/null 2>&1 || fail "未找到 Xcode 命令行工具。"
 
 log "拉取 origin/feat/apple-client"
 git -C "$repo" pull --ff-only origin feat/apple-client >/dev/null 2>&1 || fail "Git 快进拉取失败，请检查网络、认证或分支状态。"
