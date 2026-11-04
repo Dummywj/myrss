@@ -6,6 +6,7 @@ from urllib.parse import urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 
 from readability import Document
+from sqlalchemy import and_, func, or_
 
 from myrss.collector import FetchError, fetch, plain
 from myrss.display import first_image, sanitize_html
@@ -13,6 +14,47 @@ from myrss.display import first_image, sanitize_html
 USER_AGENT = "myrss"
 MIN_DELAY = 2.0
 MAX_WAIT = 30.0
+LEGACY_SUMMARY_LIMIT = 2000
+
+
+def summary_candidate(entry):
+    """Include old feed summaries whose display columns were never backfilled."""
+    if entry.get("media_kind") not in (None, "text"):
+        return False
+    if entry.get("content_extent") == "summary":
+        return True
+    body = entry.get("content_text") or ""
+    summary = entry.get("summary") or ""
+    return (
+        entry.get("content_extent") is None
+        and entry.get("content_source") == "feed"
+        and bool(body and summary)
+        # The previous collector clipped summary at 2,000 characters and
+        # sanitization can change text without changing its length.
+        and (len(body) <= len(summary) or len(summary) == LEGACY_SUMMARY_LIMIT)
+    )
+
+
+def summary_candidate_filter(article):
+    """SQL equivalent of summary_candidate, applied before backfill LIMIT."""
+    return and_(
+        or_(article.media_kind == "text", article.media_kind.is_(None)),
+        or_(
+            article.content_extent == "summary",
+            and_(
+                article.content_extent.is_(None),
+                article.content_source == "feed",
+                article.content_text.is_not(None),
+                article.content_text != "",
+                article.summary.is_not(None),
+                article.summary != "",
+                or_(
+                    func.length(article.content_text) <= func.length(article.summary),
+                    func.length(article.summary) == LEGACY_SUMMARY_LIMIT,
+                ),
+            ),
+        ),
+    )
 
 
 class ArticleExtractor:
@@ -103,8 +145,10 @@ class ArticleExtractor:
         self.pace(url, delay)
 
     def enrich(self, entry):
-        if entry.get("content_extent") != "summary" or entry.get("media_kind") == "video":
+        if not summary_candidate(entry):
             return entry
+        if entry.get("content_extent") is None:
+            entry = {**entry, "content_extent": "summary"}
         try:
             if not entry.get("url"):
                 raise FetchError("missing_article_url", "摘要条目没有原文地址")

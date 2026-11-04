@@ -102,7 +102,8 @@ def test_host_delay_and_retry_after():
     assert worker.enrich(entry())["fulltext_error"]["code"] == "host_cooldown"
 
 
-def test_scheduled_only_304_retry_and_body_preservation(client, auth, db, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_scheduled_only_304_retry_and_body_preservation(client, auth, db, monkeypatch, legacy):
     sub = client.post(
         "/api/v1/subscriptions", headers=auth, json={"feed_url": "https://example.com/feed"}
     ).json()
@@ -113,7 +114,12 @@ def test_scheduled_only_304_retry_and_body_preservation(client, auth, db, monkey
     monkeypatch.setattr("myrss.fulltext.extractor", worker)
     execute_task(claim_task(), lambda *args: response())
     assert calls == []
-    assert db.scalar(select(Article)).content_extent == "summary"
+    article = db.scalar(select(Article))
+    assert article.content_extent == "summary"
+    if legacy:
+        article.content_extent = None
+        article.media_kind = None
+        db.commit()
     refresh_job(db, subscription.owner_id, [subscription], "scheduled")
     db.commit()
     execute_task(claim_task(), lambda *args: {"unchanged": True})
@@ -155,7 +161,8 @@ def test_browser_activity_label_overrides_answer():
     )
 
 
-def test_explicit_backfill(db, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_explicit_backfill(db, monkeypatch, legacy):
     from myrss.fulltext_backfill import backfill
 
     feed = Feed(feed_url="https://example.com/feed")
@@ -163,12 +170,70 @@ def test_explicit_backfill(db, monkeypatch):
     db.flush()
     article = Article(feed_id=feed.id, **entry())
     db.add(article)
+    if legacy:
+        article.content_extent = None
+        article.media_kind = None
     db.commit()
     worker, _, _ = extractor()
     monkeypatch.setattr("myrss.fulltext_backfill.extractor", worker)
     assert backfill(feed_id=feed.id, limit=1) == {"succeeded": 1, "failed": 0}
     db.refresh(article)
     assert article.content_extent == "full"
+
+
+def test_backfill_skips_legacy_full_feed_web_and_video(db, monkeypatch):
+    from myrss.fulltext_backfill import backfill
+
+    feed = Feed(feed_url="https://example.com/feed")
+    db.add(feed)
+    db.flush()
+    cases = [
+        {"content_source": "web", "content_extent": None, "media_kind": None},
+        {"content_text": "Full body beyond summary", "content_extent": None,
+         "media_kind": None},
+        {"content_extent": "summary", "media_kind": "video"},
+        {"content_extent": None, "media_kind": None},
+    ]
+    articles = []
+    for index, changes in enumerate(cases):
+        value = {**entry(), "dedupe_key": str(index), **changes}
+        article = Article(feed_id=feed.id, **value)
+        db.add(article)
+        articles.append(article)
+    db.commit()
+    worker, calls, _ = extractor()
+    monkeypatch.setattr("myrss.fulltext_backfill.extractor", worker)
+    assert backfill(feed_id=feed.id, limit=1) == {"succeeded": 1, "failed": 0}
+    db.expire_all()
+    assert [article.content_extent for article in articles] == [None, None, "summary", "full"]
+    assert calls == ["https://example.com/robots.txt", "https://example.com/posts/1"]
+
+
+@pytest.mark.parametrize(
+    ("summary", "body", "eligible"),
+    [
+        ("Original summary", "Original summary", True),
+        ("Original summary", "Original Summary", True),
+        ("a" * 2000, "a" * 2500, True),
+        ("Original summary", "Full body beyond summary", False),
+    ],
+)
+def test_legacy_candidate_sql_matches_extractor(db, summary, body, eligible):
+    from myrss.fulltext import summary_candidate, summary_candidate_filter
+
+    feed = Feed(feed_url="https://example.com/feed")
+    db.add(feed)
+    db.flush()
+    article = Article(
+        feed_id=feed.id,
+        **{**entry(), "summary": summary, "content_text": body,
+           "content_extent": None, "media_kind": None},
+    )
+    db.add(article)
+    db.commit()
+    matches = list(db.scalars(select(Article.id).where(summary_candidate_filter(Article))))
+    assert summary_candidate(article.__dict__) is eligible
+    assert (article.id in matches) is eligible
 
 
 @pytest.mark.parametrize(

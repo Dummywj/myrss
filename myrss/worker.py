@@ -245,7 +245,7 @@ def extract_scheduled_articles(claimed, parsed):
     """Only scheduled jobs authorize network enrichment; manual refresh stays feed-only."""
     from datetime import timedelta
 
-    from myrss.fulltext import extractor
+    from myrss.fulltext import extractor, summary_candidate
     from myrss.models import Article, FeedTask, JobItem
 
     task_id, generation, *_ = claimed
@@ -266,15 +266,14 @@ def extract_scheduled_articles(claimed, parsed):
             parsed = {"title": db.get(Feed, feed_id).title, "entries": [
                 {column.name: getattr(article, column.name) for column in Article.__table__.columns
                  if column.name not in {"id", "feed_id", "first_seen_at"}}
-                for article in existing.values() if article.content_extent == "summary"
+                for article in existing.values() if summary_candidate(article.__dict__)
             ]}
         full_keys = {key for key, old in existing.items()
                      if old.content_extent == "full" and old.content_source == "web"}
         db.rollback()
         for index, entry in enumerate(parsed["entries"]):
             if (entry["dedupe_key"] in full_keys
-                    or entry.get("content_extent") != "summary"
-                    or entry.get("media_kind") == "video"):
+                    or not summary_candidate(entry)):
                 continue
             # Page requests, robots checks and pacing occur outside a DB transaction.
             db.rollback()

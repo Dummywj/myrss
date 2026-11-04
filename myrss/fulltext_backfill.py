@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from myrss.db import engine
-from myrss.fulltext import extractor
+from myrss.fulltext import extractor, summary_candidate, summary_candidate_filter
 from myrss.models import Article
 
 
@@ -12,7 +12,7 @@ def backfill(*, feed_id=None, limit=100):
     with Session(engine()) as db:
         query = (
             select(Article.id)
-            .where(Article.content_extent == "summary", Article.media_kind == "text")
+            .where(summary_candidate_filter(Article))
             .order_by(Article.first_seen_at, Article.id)
             .limit(limit)
         )
@@ -23,7 +23,7 @@ def backfill(*, feed_id=None, limit=100):
     for ident in ids:
         with Session(engine()) as db:
             article = db.get(Article, ident)
-            if article is None or article.content_extent != "summary":
+            if article is None or not summary_candidate(article.__dict__):
                 continue
             entry = {
                 k: getattr(article, k)
@@ -41,7 +41,7 @@ def backfill(*, feed_id=None, limit=100):
         result = extractor.enrich(entry)
         with Session(engine()) as db:
             article = db.scalar(select(Article).where(Article.id == ident).with_for_update())
-            if article is None or article.content_extent != "summary":
+            if article is None or not summary_candidate(article.__dict__):
                 continue
             for key in (
                 "content_html",
