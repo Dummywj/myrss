@@ -347,7 +347,7 @@ def parse_feed(content, base):
         raise FetchError("invalid_feed", "无法识别订阅格式")
     entries = []
     for entry in parsed.entries:
-        from myrss.aggregator import stub
+        from myrss.aggregator import footer, self_post_body, stub
 
         content_value = next(
             (x.get("value") for x in entry.get("content", []) if x.get("value")), None
@@ -401,4 +401,9 @@ def parse_feed(content, base):
                 **metadata,
             }
         )
+        value = entries[-1]
+        body = self_post_body(value)
+        if body:
+            value.update(content_html=body + footer(value), content_text=plain(body),
+                         summary=plain(body)[:2000], content_extent="full")
     return {"title": plain(parsed.feed.get("title", "")), "entries": entries}

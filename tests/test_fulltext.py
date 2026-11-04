@@ -456,3 +456,27 @@ def test_backfill_limit_ignores_full_prose_with_links(db, monkeypatch):
     db.refresh(target)
     db.refresh(full)
     assert target.content_source == "web" and full.content_source == "feed"
+
+
+def test_existing_hn_self_post_text_needs_no_network():
+    value = hn_entry("https://news.ycombinator.com/item?id=123")
+    value["content_html"] = '<p>My question for the community?</p>' + HN_STUB.replace("https://example.com/posts/1", value["url"])
+    worker, calls, _ = extractor(error=FetchError("robots_unavailable", "offline"))
+    result = worker.enrich(value)
+    assert calls == []
+    assert result["content_text"] == "My question for the community?"
+    assert result["content_source"] == "feed" and result["content_extent"] == "full"
+    assert 'Points: 42' in result["content_html"]
+    rss = RSS.replace(b'https://example.com/posts/1', value['url'].encode())
+    rss = rss.replace(b'Original summary', ('<![CDATA[' + value['content_html'] + ']]>').encode())
+    parsed = parse_feed(rss, 'https://hnrss.org/frontpage')['entries'][0]
+    assert parsed['content_extent'] == 'full'
+    assert parsed['summary'] == 'My question for the community?'
+
+
+def test_hn_metadata_footer_from_legacy_plain_summary():
+    from myrss.aggregator import footer
+
+    value = footer({"summary": hn_entry()["summary"]})
+    assert 'item?id=123' in value and 'Points: 42' in value
+    assert 'Article URL:' not in value

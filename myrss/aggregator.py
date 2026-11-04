@@ -47,6 +47,11 @@ def footer(entry):
         None,
     )
     if not comments:
+        match = re.search(r"Comments URL\s*:\s*(https?://[^\s<>]+)", text, re.I)
+        candidate = image_url(match.group(1)) if match else None
+        if candidate and (hn_item(candidate) or urlsplit(candidate).hostname == "lobste.rs"):
+            comments = candidate
+    if not comments:
         return ""
     details = []
     for label in ("Points", "# Comments"):
@@ -55,3 +60,17 @@ def footer(entry):
             details.append(f"{label}: {match.group(1)}")
     details.append(f'<a href="{escape(comments, quote=True)}">Comments</a>')
     return '<p><em>' + " · ".join(details) + '</em></p>'
+
+
+def self_post_body(entry):
+    """hnrss includes HN item text before its metadata; keep that existing prose."""
+    if not hn_item(article_url(entry)):
+        return None
+    root = fragment(entry.get("content_html"))
+    for node in list(root.xpath('.//p')):
+        text = " ".join(node.itertext()).strip()
+        if re.match(r"^(?:Article URL|Comments URL|Points|# Comments)\s*:", text, re.I):
+            node.getparent().remove(node)
+    if not root.text_content().strip():
+        return None
+    return html.tostring(root, encoding="unicode")

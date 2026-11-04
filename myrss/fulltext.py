@@ -9,7 +9,7 @@ from lxml import html as lxml_html
 from readability import Document
 from sqlalchemy import and_, func, or_
 
-from myrss.aggregator import article_url, footer, hn_item, stub
+from myrss.aggregator import article_url, footer, hn_item, self_post_body, stub
 from myrss.collector import FetchError, fetch, plain
 from myrss.display import first_image, sanitize_html
 
@@ -162,6 +162,15 @@ class ArticleExtractor:
             target = article_url(entry)
             if not target:
                 raise FetchError("missing_article_url", "摘要条目没有原文地址")
+            existing_body = self_post_body(entry)
+            if existing_body:
+                html = sanitize_html(existing_body, target)
+                text = plain(html)
+                return {
+                    **entry, "content_html": html + footer(entry), "content_text": text,
+                    "summary": text[:2000], "content_source": "feed", "content_extent": "full",
+                    "cover_image_url": first_image(html), "fulltext_error": None,
+                }
             response = self.request(
                 target, self.allowed_request, "text/html,application/xhtml+xml"
             )
