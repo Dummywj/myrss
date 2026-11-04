@@ -505,3 +505,16 @@ def test_malformed_charset_declaration_does_not_prevent_extraction():
     assert result["fulltext_error"] is None
     assert BODY in result["content_text"]
     assert "https://example.com/photo.jpg" in result["content_html"]
+
+
+def test_recall_recovers_sparse_landing_page_but_not_empty_main():
+    prose = "<h1>Goodbye</h1><p>Unfollow accounts that do not follow you back.</p>" \
+            "<p>Keep your friends and schedule old posts for deletion.</p>" \
+            "<p>Pre-order today to upgrade your account next month.</p>"
+    worker, _, _ = extractor(page=("<html><body>" + prose + "</body></html>").encode())
+    value = worker.enrich({**entry(), "content_html": '<a href="https://example.com">Link</a>'})
+    assert value["content_extent"] == "full"
+    assert "schedule old posts" in value["content_text"]
+    page = "<html><nav>" + BODY + "</nav><main><h1>Careers</h1><p>Join our team.</p></main></html>"
+    from myrss.fulltext import recall_body
+    assert len(recall_body(page, "https://example.com")) < 80

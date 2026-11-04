@@ -245,6 +245,9 @@ def test_proxy_tunnels_to_vetted_ip_and_rechecks_redirect(monkeypatch):
     from myrss.config import settings
 
     tunnels, requests = [], []
+    from types import SimpleNamespace
+    monkeypatch.setattr("myrss.collector.ssl.create_default_context", lambda:
+                        SimpleNamespace(wrap_socket=lambda sock, server_hostname: sock))
 
     class Socket:
         def getpeername(self):
@@ -268,6 +271,7 @@ def test_proxy_tunnels_to_vetted_ip_and_rechecks_redirect(monkeypatch):
 
         def request(self, method, path, headers):
             requests.append((self.host, path))
+            assert headers["Host"] == "example.com"
 
         def getresponse(self):
             class Response:
@@ -281,12 +285,45 @@ def test_proxy_tunnels_to_vetted_ip_and_rechecks_redirect(monkeypatch):
             pass
 
     monkeypatch.setattr(settings(), "fetch_proxy", "http://127.0.0.1:7890")
+    monkeypatch.setattr("myrss.collector.proxy_addresses", lambda host, port, timeout, proxy:
+                        [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+                        if host == "example.com" else
+                        (_ for _ in ()).throw(FetchError("blocked_address", "不允许")))
     monkeypatch.setattr("myrss.collector.http.client.HTTPConnection", Connection)
     monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, **kwargs: [
         (socket.AF_INET, socket.SOCK_STREAM, 6, "",
          ("93.184.216.34" if host == "example.com" else "127.0.0.1", port))
     ])
     with pytest.raises(FetchError, match="不允许"):
-        fetch("http://example.com/feed", public_only=True)
-    assert tunnels == [("127.0.0.1", 7890, "93.184.216.34", 80)]
+        fetch("https://example.com/feed", public_only=True)
+    assert tunnels == [("127.0.0.1", 7890, "93.184.216.34", 443)]
     assert requests == [("example.com", "/feed")]
+
+
+def test_proxy_dns_ignores_poisoned_local_dns_and_rejects_private_answers(monkeypatch):
+    import io
+    import json
+
+    from myrss.collector import proxy_addresses
+
+    answers = ["209.216.230.207"]
+    calls = []
+
+    class Opener:
+        def open(self, request, timeout):
+            calls.append((request.full_url, timeout))
+            return io.BytesIO(json.dumps({"Status": 0, "Answer": [
+                {"type": 1, "data": value} for value in answers
+            ]}).encode())
+
+    monkeypatch.setattr("myrss.collector.build_opener", lambda *a: Opener())
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: pytest.fail("local DNS used"))
+    assert proxy_addresses("news.ycombinator.com", 443, 3, "http://proxy:7890")[0][4] == (
+        "209.216.230.207", 443
+    )
+    assert calls == [("https://cloudflare-dns.com/dns-query?name=news.ycombinator.com&type=A", 3)]
+    answers.append("127.0.0.1")
+    with pytest.raises(FetchError, match="不允许"):
+        proxy_addresses("example.com", 443, 3, "http://proxy:7890")
+    with pytest.raises(FetchError, match="不允许"):
+        proxy_addresses("169.254.169.254", 80, 3, "http://proxy:7890")

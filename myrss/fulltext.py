@@ -9,6 +9,7 @@ from lxml import html as lxml_html
 from readability import Document
 from readability.readability import Unparseable
 from sqlalchemy import and_, func, or_
+from trafilatura import extract
 
 from myrss.aggregator import article_url, footer, hn_item, self_post_body, stub
 from myrss.collector import FetchError, fetch, plain
@@ -98,6 +99,18 @@ def complete_body(content, document):
     ):
         return lxml_html.tostring(article, encoding="unicode")
     return fallback
+
+
+def recall_body(content, url):
+    """Recover sparse prose, restricting recall to main when explicitly supplied."""
+    root = lxml_html.fromstring(content)
+    main = root.xpath("//main")
+    if len(main) == 1:
+        content = lxml_html.tostring(main[0], encoding="unicode")
+    return extract(
+        content, url=url, favor_recall=True, output_format="html",
+        include_links=True, include_images=True, include_comments=False,
+    ) or ""
 
 
 class ArticleExtractor:
@@ -219,6 +232,10 @@ class ArticleExtractor:
                 else:
                     document = Document(response["content"], url=response["url"])
                     body = complete_body(response["content"], document)
+                    if len(plain(body)) < 80:
+                        recovered = recall_body(response["content"], response["url"])
+                        if len(plain(recovered)) >= 80:
+                            body = recovered
                 html = sanitize_html(body, response["url"])
                 text = plain(html)
             except FetchError:

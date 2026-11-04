@@ -4,6 +4,7 @@ import calendar
 import hashlib
 import http.client
 import ipaddress
+import json
 import re
 import socket
 import ssl
@@ -14,7 +15,8 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from html import unescape
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
+from urllib.request import ProxyHandler, Request, build_opener
 
 import feedparser
 from defusedxml.ElementTree import fromstring
@@ -69,6 +71,50 @@ def resolved_addresses(host, port, timeout, *, trusted=False):
     if not addresses:
         raise FetchError("dns_error", "域名没有可用地址", True)
     return addresses
+
+
+def proxy_addresses(host, port, timeout, proxy):
+    """Resolve through the trusted proxy, avoiding poisoned local destination DNS.
+
+    The fixed HTTPS resolver is infrastructure, not an article-controlled URL.
+    CONNECT still uses only validated public IPs, including after redirects.
+    """
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    try:
+        if literal is not None:
+            ips = [literal]
+        else:
+            query = urlencode({"name": host, "type": "A"})
+            request = Request(
+                "https://cloudflare-dns.com/dns-query?" + query,
+                headers={"Accept": "application/dns-json", "User-Agent": "myrss/0.1 RSS reader"},
+            )
+            opener = build_opener(ProxyHandler({"https": proxy}))
+            with opener.open(request, timeout=timeout) as response:
+                payload = response.read(65537)
+            if len(payload) > 65536:
+                raise ValueError()
+            answer = json.loads(payload)
+            if answer.get("Status") != 0:
+                raise ValueError()
+            ips = [ipaddress.ip_address(a["data"]) for a in answer.get("Answer", [])
+                   if a.get("type") == 1]
+        if not ips:
+            raise ValueError()
+    except (OSError, ValueError, KeyError):
+        raise FetchError("dns_error", "代理域名解析失败", True) from None
+    for ip in ips:
+        if not ip.is_global or ip.is_multicast or getattr(ip, "ipv4_mapped", None) or (
+            ip.version == 6 and (ip.sixtofour or ip.teredo
+                                or ip in ipaddress.ip_network("64:ff9b::/96")
+                                or ip in ipaddress.ip_network("64:ff9b:1::/48"))
+        ):
+            raise FetchError("blocked_address", "订阅地址指向不允许访问的网络")
+    return [(socket.AF_INET if ip.version == 4 else socket.AF_INET6,
+             socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (str(ip), port)) for ip in ips]
 
 
 def public_addresses(host, port, timeout):
@@ -168,17 +214,6 @@ def fetch(url, etag=None, last_modified=None, *, image=False, public_only=False,
                 raise FetchError("blocked_address", "RSSHub 重定向超出允许的路由")
             destination = instance[0] if trusted else target
             port = destination.port or (443 if destination.scheme == "https" else 80)
-            if trusted and trusted_addresses is not None:
-                addresses = trusted_addresses
-            else:
-                addresses = resolved_addresses(
-                    destination.hostname,
-                    port,
-                    min(10, max(0.01, deadline - time.monotonic())),
-                    trusted=trusted,
-                )
-                if trusted:
-                    trusted_addresses = addresses
             proxy = settings().fetch_proxy if not trusted and not image else None
             proxy_parts = urlsplit(proxy) if proxy else None
             if proxy_parts and (
@@ -187,6 +222,20 @@ def fetch(url, etag=None, last_modified=None, *, image=False, public_only=False,
                 or proxy_parts.path not in {"", "/"} or proxy_parts.query or proxy_parts.fragment
             ):
                 raise FetchError("proxy_config_error", "HTTP 代理配置无效")
+            if trusted and trusted_addresses is not None:
+                addresses = trusted_addresses
+            elif proxy:
+                addresses = proxy_addresses(
+                    destination.hostname, port,
+                    min(10, max(0.01, deadline - time.monotonic())), proxy,
+                )
+            else:
+                addresses = resolved_addresses(
+                    destination.hostname, port,
+                    min(10, max(0.01, deadline - time.monotonic())), trusted=trusted,
+                )
+                if trusted:
+                    trusted_addresses = addresses
             sock = None
             for family, kind, proto, _, address in addresses:
                 try:
@@ -228,6 +277,9 @@ def fetch(url, etag=None, last_modified=None, *, image=False, public_only=False,
             connection.sock = sock
             headers = {
                 "User-Agent": "myrss/0.1 RSS reader",
+                # HTTPConnection wraps an already TLS-connected socket and otherwise
+                # adds :443 as though this were non-default plain HTTP.
+                "Host": target.netloc,
                 "Accept-Encoding": "gzip",
                 "Accept": "application/atom+xml, application/rss+xml, application/xml, text/xml",
             }
