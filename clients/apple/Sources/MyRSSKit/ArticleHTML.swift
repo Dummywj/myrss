@@ -78,10 +78,10 @@ public enum ArticleHTML {
         <style>
         :root { color-scheme: \(dark ? "dark" : "light"); }
         html { background: \(readerBackground(dark: dark)); -webkit-text-size-adjust: 100%; }
-        body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif; font-size: \(size)px; line-height: 1.8;
+        body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif; font-size: \(size)px; line-height: 1.75;
           color: \(ink); background: \(readerBackground(dark: dark));
           /* about 42em keeps roughly 70 mixed Chinese/Latin characters per line */
-          max-width: 42em; margin: 0 auto; padding: 8px 28px 48px; overflow-wrap: anywhere; line-break: strict; -webkit-font-smoothing: antialiased; }
+          max-width: 42em; margin: 0 auto; padding: 8px 28px 48px; text-wrap: pretty; overflow-wrap: anywhere; line-break: strict; -webkit-font-smoothing: antialiased; }
         body > :first-child { margin-top: 0; } body > :last-child { margin-bottom: 0; }
         p, ul, ol, pre, blockquote, figure, table { margin-top: 0; margin-bottom: 1.15em; }
         ul, ol { padding-left: 1.6em; } li + li { margin-top: .4em; }
@@ -91,7 +91,8 @@ public enum ArticleHTML {
         table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: .94em; }
         th, td { border: 1px solid \(hairline); padding: .4em .7em; text-align: left; } th { background: \(tint); font-weight: 600; }
         h1, h2, h3, h4 { line-height: 1.35; margin: 1.8em 0 .6em; font-weight: 650; letter-spacing: .01em; }
-        h1 { font-size: 1.55em; } h2 { font-size: 1.3em; } h3 { font-size: 1.13em; } h4 { font-size: 1em; color: \(muted); }
+        body > :first-child { margin-top: 0; }
+        h1 { font-size: 1.55em; } h2 { font-size: 1.2em; } h3 { font-size: 1.13em; } h4 { font-size: 1em; color: \(muted); }
         a { color: \(accent); text-decoration: none; border-bottom: 1px solid \(accent)55; } a:hover { border-bottom-color: \(accent); }
         hr { border: 0; border-top: 1px solid \(hairline); margin: 2em 0; }
         code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .86em; background: \(tint); border-radius: 4px; padding: .12em .35em; }

@@ -18,15 +18,15 @@ struct ArticleReaderView: View {
                model.article.map(ArticlePresentation.isVideo) == true,
                model.detail.flatMap({ ArticlePresentation.readerHTML(detail: $0) }) == nil {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 16) {
                         headerContent
                         if model.message != nil || model.stateMessage != nil { errors }
                         Divider()
-                        Text(introduction.title).font(.headline)
+                        Text(introduction.title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                         if let detail = model.detail {
                             let text = ArticleContent.introductionText(detail)
                             if !text.isEmpty {
-                                Text(text).font(.body).lineSpacing(6).textSelection(.enabled)
+                                Text(text).font(.system(size: 16)).lineSpacing(5).textSelection(.enabled)
                             }
                         } else if model.isLoading {
                             ProgressView("正在加载简介…")
@@ -55,9 +55,6 @@ struct ArticleReaderView: View {
                 }
                 .frame(minHeight: 0)
                 if summaryOnly(detail) { summaryNotice }
-                else if detail.article.contentExtent == nil || detail.article.contentExtent == "unknown" {
-                    Text("来源未声明正文完整度").font(.caption).foregroundStyle(.tertiary).padding(8)
-                }
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {

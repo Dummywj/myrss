@@ -147,7 +147,7 @@ private struct ArticleRow: View {
                     .lineLimit(2)
             }
             if !ArticlePresentation.isVideo(article), !article.summary.isEmpty {
-                Text(article.summary).font(.callout).foregroundStyle(article.isRead ? .tertiary : .secondary)
+                Text(article.summary).font(.callout).foregroundStyle(.secondary.opacity(article.isRead ? 0.75 : 1))
                     .lineLimit(2).padding(.leading, 13)
             }
             Spacer(minLength: 0)
