@@ -200,7 +200,11 @@ def fetch(url, etag=None, last_modified=None, *, image=False, public_only=False,
             url = normalize_url(url)
             target = urlsplit(url)
             if before_request:
+                waiting_since = time.monotonic()
                 before_request(url)
+                # robots retrieval and its crawl delay have their own bounds;
+                # neither should consume the article's network time budget.
+                deadline += time.monotonic() - waiting_since
                 if time.monotonic() >= deadline:
                     raise FetchError("fetch_timeout", "原文请求等待超时", True)
             referer = image_referer(url) if image else None

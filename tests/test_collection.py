@@ -241,10 +241,17 @@ def test_live_loopback_is_blocked():
         fetch("http://127.0.0.1/")
 
 
-def test_proxy_tunnels_to_vetted_ip_and_rechecks_redirect(monkeypatch):
+@pytest.mark.parametrize("policy_wait", [0, 30])
+def test_proxy_tunnels_to_vetted_ip_and_rechecks_redirect(monkeypatch, policy_wait):
     from myrss.config import settings
 
     tunnels, requests = [], []
+    clock = [100.0]
+    monkeypatch.setattr("myrss.collector.time.monotonic", lambda: clock[0])
+
+    def policy(url):
+        clock[0] += policy_wait
+
     from types import SimpleNamespace
     monkeypatch.setattr("myrss.collector.ssl.create_default_context", lambda:
                         SimpleNamespace(wrap_socket=lambda sock, server_hostname: sock))
@@ -295,7 +302,7 @@ def test_proxy_tunnels_to_vetted_ip_and_rechecks_redirect(monkeypatch):
          ("93.184.216.34" if host == "example.com" else "127.0.0.1", port))
     ])
     with pytest.raises(FetchError, match="不允许"):
-        fetch("https://example.com/feed", public_only=True)
+        fetch("https://example.com/feed", public_only=True, before_request=policy)
     assert tunnels == [("127.0.0.1", 7890, "93.184.216.34", 443)]
     assert requests == [("example.com", "/feed")]
 

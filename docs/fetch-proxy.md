@@ -13,3 +13,5 @@ When a proxy is configured, public destination A records are obtained from Cloud
 For sparse pages where Readability yields fewer than 80 text characters, Trafilatura recall is attempted, scoped to a single explicit `main` element when present to avoid navigation/footer contamination. The existing completeness thresholds still reject loading screens, empty applications and short career placeholders.
 
 The HTTP Host header preserves the URL authority explicitly even when a TLS socket is attached to `HTTPConnection`. This avoids an invented `:443` suffix and canonical-URL self redirects on WordPress hosts.
+
+Robots retrieval and bounded host pacing run outside the article's 30-second network budget. A permitted 30-second crawl delay must not exhaust the deadline before the article connection starts.
