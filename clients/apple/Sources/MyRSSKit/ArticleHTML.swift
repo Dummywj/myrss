@@ -119,26 +119,47 @@ public enum ArticleHTML {
     /// Reader surface colors, shared with the native reader chrome so the web view blends in.
     public static func readerBackground(dark: Bool) -> String { dark ? "#1c1d21" : "#fbfaf8" }
 
-    /// Insert each paragraph's translation directly after it. The nth non-empty `<p>` pairs with the nth block;
-    /// missing, empty or surplus blocks are skipped so misaligned data never corrupts the article.
-    public static func interleaveTranslations(in html: String, blocks: [String?]) -> String {
-        guard !blocks.isEmpty, let paragraphs = try? NSRegularExpression(pattern: "(?is)<p\\b[^>]*>(.*?)</p>"),
-              let tags = try? NSRegularExpression(pattern: "(?s)<[^>]*>") else { return html }
-        var result = html, index = 0
-        let matches = paragraphs.matches(in: html, range: NSRange(html.startIndex..., in: html))
-        var inserts: [(Int, String)] = []
-        for match in matches {
-            guard let inner = Range(match.range(at: 1), in: html) else { continue }
-            let text = String(html[inner])
-            let visible = tags.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
-            guard !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            defer { index += 1 }
-            guard index < blocks.count, let block = blocks[index]?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !block.isEmpty, let end = Range(match.range, in: html) else { continue }
-            inserts.append((html.distance(from: html.startIndex, to: end.upperBound), "<p class=\"tr\" lang=\"zh-CN\">\(escape(block))</p>"))
+    /// Insert escaped translations after the matching indexed block, including nested source markup.
+    public static func interleaveTranslations(in html: String, blocks: [TranslationBlock]) -> String {
+        var translations: [Int: String] = [:]
+        for block in blocks {
+            guard block.index >= 0, let text = block.translatedText,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            translations[block.index] = text
         }
-        for (offset, markup) in inserts.reversed() {
-            result.insert(contentsOf: markup, at: result.index(result.startIndex, offsetBy: offset))
+        guard !translations.isEmpty else { return html }
+        let tags = try! NSRegularExpression(pattern: #"(?is)<!--[\s\S]*?-->|</?([a-z][a-z0-9]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>"#)
+        let indexAttribute = try! NSRegularExpression(pattern: #"(?i)\sdata-block-index\s*=\s*(?:"([0-9]+)"|'([0-9]+)'|([0-9]+)(?=\s|>))"#)
+        let blockTags: Set<String> = ["p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "figcaption"]
+        var stack: [(tag: String, index: Int?)] = []
+        var inserts: [(offset: Int, text: String)] = []
+        for match in tags.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+            guard let nameRange = Range(match.range(at: 1), in: html),
+                  let range = Range(match.range, in: html) else { continue }
+            let name = html[nameRange].lowercased()
+            guard blockTags.contains(name) else { continue }
+            let tag = String(html[range])
+            if tag.hasPrefix("</") {
+                guard let position = stack.lastIndex(where: { $0.tag == name }) else { continue }
+                let block = stack[position]
+                stack.removeSubrange(position...)
+                if let index = block.index, let text = translations[index] {
+                    inserts.append((NSMaxRange(match.range), "<p class=\"tr\" lang=\"zh-CN\">\(escape(text))</p>"))
+                }
+            } else {
+                var index: Int?
+                if let attribute = indexAttribute.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)) {
+                    for group in 1...3 {
+                        if let value = Range(attribute.range(at: group), in: tag) { index = Int(tag[value]); break }
+                    }
+                }
+                stack.append((name, index))
+            }
+        }
+        var result = html
+        for insert in inserts.reversed() {
+            guard let range = Range(NSRange(location: insert.offset, length: 0), in: result) else { continue }
+            result.insert(contentsOf: insert.text, at: range.lowerBound)
         }
         return result
     }

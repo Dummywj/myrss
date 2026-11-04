@@ -838,6 +838,13 @@ MyRSS 的 Computer Use 访问仍受前述应用授权拒绝限制，本轮没有
 按用户决定，曾实现的“阅读 / 网页”视图模式（WebPageView、按订阅默认值、持久登录存储、知乎精简规则）已整体撤销，未推送、无残留；阅读器只渲染服务端提取的 `content_html`。
 
 - **排版**：正文宽度随窗格流动，最大行宽 42em，窄窗口左右留白用 `clamp(16px,4vw,28px)`；补充 PingFang / SF Pro 字体栈、h1–h6（`text-wrap: balance`）、列表内段落、`dl`、`kbd`、`mark`、`details`、表格斑马纹、图注，`blockquote` 与图片 / 代码块同宽。保留视频内嵌。
-- **中文翻译**：`ArticleDetail.translations`（暂定字段 `translation_blocks`，字符串或含 `text` / `translation` / `zh` 的对象，缺失或格式错误时解码为 nil，不影响文章）；`ArticleHTML.interleaveTranslations` 把第 n 个非空 `<p>` 与第 n 个译文配对，在其下方插入较淡、左侧细线的 `p.tr`，缺项 / 多余项跳过；设置 → 阅读 → “显示中文翻译”（默认开启，`MyRSS.Reader.ShowTranslation`）。服务端字段名确定前此功能无数据即无影响。
+- **中文翻译**：`ArticleDetail.translation` 对齐服务端 d010472：可空对象包含 `lang`、`status` 与 `{index, source_text, translated_text}` 块；缺字段和 null 兼容。`ArticleHTML.interleaveTranslations` 按正文的 `data-block-index` 匹配标题、段落、列表项、引用和图注，在整个对应块下方插入转义后的 `p.tr`；null、空译文和不存在的索引跳过。设置 → 阅读 → “显示中文翻译”（默认开启，`MyRSS.Reader.ShowTranslation`）保持有效。
 - **验证**：138 项测试通过（新增翻译对齐与解码 2 项）；macOS Release 与 iOS Simulator Debug 构建成功。视觉验证全部离屏完成：一个独立的小程序（`/tmp/snap`，不在仓库中）用 `NSApplication` 的 `.prohibited` 激活策略与屏幕外窗口，把 `ArticleHTML.document` 渲染到 WKWebView 并用 `takeSnapshot` 输出 PNG，未启动或激活 MyRSS、未使用鼠标键盘。`screenshots/reader-template-{light,dark}-{narrow,medium,wide}.png`（380 / 720 / 1150 宽，含标题、列表、引用、图、图注、代码、表格、翻译段落）已目视检查（该目录被 .gitignore 忽略）。
 - **未做**：未重装 `/Applications/MyRSS.app`（避免替换用户正在使用的应用，Release 产物在 `/tmp/myrss-rel`）；原生 SwiftUI 头部未改；生产 `content_html` 目前多为摘要级短文本，完整正文需服务端 readability / 浏览器采集提交后才能看到真实长文效果。
+
+### 2026-11-04：最终翻译契约对齐（服务端 d010472）
+
+- `swift test --package-path clients/apple`：140 项测试通过，覆盖 done、partial/null 块、translation 缺失/null、failed/pending，以及标题、嵌套列表/引用、图注、非连续/重排索引、Unicode 和 HTML 转义。
+- macOS Release：`xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS -configuration Release -destination 'platform=macOS,arch=arm64' -derivedDataPath /tmp/myrss-translation-release CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build` 成功。现有 `ResizableWindow.swift` actor isolation 警告仍存在。
+- 客户端测试没有独立 OpenAPI 快照；直接通过 `git show d010472` 核对服务端文档与 schema，未修改共享契约。
+- 本轮没有桌面操作、启动/重装应用或真实服务端文章视觉验收；用户正在使用的 `/Applications/MyRSS.app` 保持原样。

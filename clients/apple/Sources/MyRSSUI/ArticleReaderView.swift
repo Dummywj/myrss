@@ -99,8 +99,8 @@ struct ArticleReaderView: View {
     }
 
     private func translated(_ html: String, _ detail: ArticleDetail) -> String {
-        guard showTranslation, let blocks = detail.translations else { return html }
-        return ArticleHTML.interleaveTranslations(in: html, blocks: blocks)
+        guard showTranslation, let translation = detail.translation else { return html }
+        return ArticleHTML.interleaveTranslations(in: html, blocks: translation.blocks)
     }
 
     private func webHTML(_ detail: ArticleDetail, embed: VideoEmbed?) -> String? {

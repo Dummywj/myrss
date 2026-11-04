@@ -80,21 +80,56 @@ struct ArticleContentTests {
 
 @Suite("Reader translations")
 struct ReaderTranslationTests {
-    @Test func translationsFollowTheirParagraphsAndSkipGaps() {
-        let html = "<h2>T</h2><p>One</p><p> </p><p>Two <b>bold</b></p><p><img src='x'></p><p>Three</p>"
-        let out = ArticleHTML.interleaveTranslations(in: html, blocks: ["一", nil, "三 <&>"])
-        #expect(out == "<h2>T</h2><p>One</p><p class=\"tr\" lang=\"zh-CN\">一</p><p> </p><p>Two <b>bold</b></p><p><img src='x'></p><p>Three</p><p class=\"tr\" lang=\"zh-CN\">三 &lt;&amp;&gt;</p>")
-        #expect(ArticleHTML.interleaveTranslations(in: html, blocks: []) == html)
-        #expect(ArticleHTML.interleaveTranslations(in: "<p>Solo</p>", blocks: ["甲", "乙"]).hasSuffix("甲</p>"))
+    private func detail(translation: String?, html: String) throws -> ArticleDetail {
+        var json = try #require(JSONSerialization.jsonObject(with: Data(articleDetailJSON().utf8)) as? [String: Any])
+        json["content_html"] = html
+        if let translation {
+            json["translation"] = try JSONSerialization.jsonObject(with: Data(translation.utf8), options: .fragmentsAllowed)
+        }
+        return try JSONCoding.decoder().decode(ArticleDetail.self, from: JSONSerialization.data(withJSONObject: json))
     }
 
-    @Test func detailDecodesOptionalTranslationsAndIgnoresMalformedOnes() throws {
-        func decode(_ extras: String) throws -> ArticleDetail {
-            let base = String(articleJSON().dropLast())
-            return try JSONCoding.decoder().decode(ArticleDetail.self, from: Data((base + #", "content_source":"feed""# + extras + "}").utf8))
+    @Test func doneTranslationDecodesAndFollowsIndexedBlocks() throws {
+        let html = #"<h2 data-block-index="0">Title</h2><p>Unindexed</p><p data-block-index="1">One <b>bold</b></p><ul><li data-block-index="2">Item<ul><li>Nested item</li></ul></li></ul><blockquote data-block-index="3"><p>Quote</p></blockquote><figure><img src='x'><figcaption data-block-index="4">Caption</figcaption></figure>"#
+        let detail = try detail(translation: #"{"lang":"zh-CN","status":"done","blocks":[{"index":0,"source_text":"Title","translated_text":"标题"},{"index":1,"source_text":"One bold","translated_text":"一 <&>"},{"index":2,"source_text":"Item Nested item","translated_text":"项目"},{"index":3,"source_text":"Quote","translated_text":"引文"},{"index":4,"source_text":"Caption","translated_text":"图注"}]}"#, html: html)
+        let translation = try #require(detail.translation)
+        #expect(translation.lang == "zh-CN")
+        #expect(translation.status == .done)
+        #expect(translation.blocks.map(\.index) == [0, 1, 2, 3, 4])
+        #expect(translation.blocks[1].sourceText == "One bold")
+        let out = ArticleHTML.interleaveTranslations(in: try #require(detail.contentHtml), blocks: translation.blocks)
+        #expect(out == #"<h2 data-block-index="0">Title</h2><p class="tr" lang="zh-CN">标题</p><p>Unindexed</p><p data-block-index="1">One <b>bold</b></p><p class="tr" lang="zh-CN">一 &lt;&amp;&gt;</p><ul><li data-block-index="2">Item<ul><li>Nested item</li></ul></li><p class="tr" lang="zh-CN">项目</p></ul><blockquote data-block-index="3"><p>Quote</p></blockquote><p class="tr" lang="zh-CN">引文</p><figure><img src='x'><figcaption data-block-index="4">Caption</figcaption><p class="tr" lang="zh-CN">图注</p></figure>"#)
+    }
+
+    @Test func partialTranslationSkipsNullsAndUsesIndicesRatherThanArrayPositions() throws {
+        let html = #"<p data-block-index='0'>😀 One</p><p data-block-index='1'>Two</p><h3 data-block-index='3'>Three</h3>"#
+        let detail = try detail(translation: #"{"lang":"zh-CN","status":"partial","blocks":[{"index":3,"source_text":"Three","translated_text":"三"},{"index":0,"source_text":"One","translated_text":null},{"index":1,"source_text":"Two","translated_text":"二"},{"index":99,"source_text":"Absent","translated_text":"缺失"}]}"#, html: html)
+        let translation = try #require(detail.translation)
+        #expect(translation.status == .partial)
+        #expect(translation.blocks[1].translatedText == nil)
+        #expect(ArticleHTML.interleaveTranslations(in: html, blocks: translation.blocks) == #"<p data-block-index='0'>😀 One</p><p data-block-index='1'>Two</p><p class="tr" lang="zh-CN">二</p><h3 data-block-index='3'>Three</h3><p class="tr" lang="zh-CN">三</p>"#)
+    }
+
+    @Test func nullAndMissingTranslationKeepOriginalContent() throws {
+        let html = "<p>Original</p>"
+        for value in [nil, "null"] as [String?] {
+            let detail = try detail(translation: value, html: html)
+            #expect(detail.translation == nil)
+            #expect(ArticlePresentation.readerHTML(detail: detail) == html)
         }
-        #expect(try decode("").translations == nil)
-        #expect(try decode(#", "translation_blocks":["一", null, {"text":"三"}, {"translation":"四"}]"#).translations == ["一", nil, "三", "四"])
-        #expect(try decode(#", "translation_blocks":"nonsense""#).translations == nil)
+        #expect(ArticleHTML.interleaveTranslations(in: html, blocks: []) == html)
+        #expect(ArticleHTML.interleaveTranslations(in: html, blocks: [.init(index: 0, sourceText: "Original", translatedText: "原文")]) == html)
+    }
+
+    @Test(arguments: ["failed", "pending"])
+    func remainingStatusesDecodeWithoutInventingTranslations(status: String) throws {
+        let html = #"<p data-block-index="0">Original</p>"#
+        let payload = """
+        {"lang":"zh-CN","status":"\(status)","blocks":[{"index":0,"source_text":"Original","translated_text":null}]}
+        """
+        let detail = try detail(translation: payload, html: html)
+        let translation = try #require(detail.translation)
+        #expect(translation.status.rawValue == status)
+        #expect(ArticleHTML.interleaveTranslations(in: html, blocks: translation.blocks) == html)
     }
 }
