@@ -239,3 +239,54 @@ def test_network_pinning_and_redirect_guard(monkeypatch):
 def test_live_loopback_is_blocked():
     with pytest.raises(FetchError, match="不允许"):
         fetch("http://127.0.0.1/")
+
+
+def test_proxy_tunnels_to_vetted_ip_and_rechecks_redirect(monkeypatch):
+    from myrss.config import settings
+
+    tunnels, requests = [], []
+
+    class Socket:
+        def getpeername(self):
+            return ("127.0.0.1", 7890)
+
+        def settimeout(self, timeout):
+            pass
+
+        def close(self):
+            pass
+
+    class Connection:
+        def __init__(self, host, port, **kwargs):
+            self.host, self.port = host, port
+
+        def set_tunnel(self, host, port):
+            tunnels.append((self.host, self.port, host, port))
+
+        def connect(self):
+            self.sock = Socket()
+
+        def request(self, method, path, headers):
+            requests.append((self.host, path))
+
+        def getresponse(self):
+            class Response:
+                status = 302
+
+                def getheader(self, key):
+                    return "http://127.0.0.1/private" if key == "Location" else None
+            return Response()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(settings(), "fetch_proxy", "http://127.0.0.1:7890")
+    monkeypatch.setattr("myrss.collector.http.client.HTTPConnection", Connection)
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, **kwargs: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "",
+         ("93.184.216.34" if host == "example.com" else "127.0.0.1", port))
+    ])
+    with pytest.raises(FetchError, match="不允许"):
+        fetch("http://example.com/feed", public_only=True)
+    assert tunnels == [("127.0.0.1", 7890, "93.184.216.34", 80)]
+    assert requests == [("example.com", "/feed")]

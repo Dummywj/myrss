@@ -22,6 +22,12 @@ services:
       MYRSS_DATABASE_URL: postgresql+psycopg://myrss:${POSTGRES_PASSWORD}@db:5432/myrss
       MYRSS_ALLOWED_ORIGINS: ${MYRSS_ALLOWED_ORIGINS:-[]}
       MYRSS_BROWSER_WORKER_ENABLED: ${MYRSS_BROWSER_WORKER_ENABLED:-false}
+      MYRSS_FETCH_PROXY: ${MYRSS_FETCH_PROXY:-}
+      MYRSS_DEEPSEEK_API_KEY: ${MYRSS_DEEPSEEK_API_KEY:-}
+      MYRSS_DEEPSEEK_BASE_URL: ${MYRSS_DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      MYRSS_DEEPSEEK_MODEL: ${MYRSS_DEEPSEEK_MODEL:-deepseek-v4-pro}
+      MYRSS_TRANSLATION_MAX_ARTICLES: ${MYRSS_TRANSLATION_MAX_ARTICLES:-20}
+      MYRSS_TRANSLATION_MAX_CHARS: ${MYRSS_TRANSLATION_MAX_CHARS:-24000}
     command: ["alembic", "upgrade", "head"]
     depends_on:
       db:
@@ -29,6 +35,8 @@ services:
   api:
     build: .
     environment: *environment
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -49,6 +57,8 @@ services:
       MYRSS_TRUSTED_RSSHUB_URL: http://rsshub:1200
       MYRSS_TRUSTED_RSSHUB_ALIAS_HOST: ${MYRSS_TRUSTED_RSSHUB_ALIAS_HOST:-rsshub.app}
       MYRSS_TRUSTED_RSSHUB_ROUTE_PREFIXES: '${MYRSS_TRUSTED_RSSHUB_ROUTE_PREFIXES:-["/zhihu","/bilibili","/github"]}'
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     command: ["myrss", "worker"]
     networks:
       - default

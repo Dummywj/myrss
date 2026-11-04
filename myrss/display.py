@@ -42,17 +42,25 @@ class HTMLImages(HTMLParser):
     def __init__(self, base=""):
         super().__init__(convert_charrefs=True)
         self.base, self.parts, self.images = base, [], []
+        self.picture_sources = []
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag == "picture":
+            self.picture_sources.append(None)
+        elif tag == "source" and self.picture_sources:
+            self.picture_sources[-1] = self.srcset(attrs) or self.picture_sources[-1]
         if tag == "img":
             src = next(
                 (
                     image_url(attrs.get(k), self.base)
-                    for k in ("data-original", "data-actualsrc", "data-src", "src")
+                    for k in ("data-original", "data-actualsrc", "data-src")
                     if image_url(attrs.get(k), self.base)
                 ),
                 None,
+            )
+            src = src or self.srcset(attrs) or image_url(attrs.get("src"), self.base) or (
+                self.picture_sources[-1] if self.picture_sources else None
             )
             if not src:
                 return
@@ -67,10 +75,21 @@ class HTMLImages(HTMLParser):
             + ">"
         )
 
+    def srcset(self, attrs):
+        # Emit one ordinary absolute img URL for clients without picture support.
+        for key in ("data-srcset", "srcset"):
+            for candidate in reversed((attrs.get(key) or "").split(",")):
+                parts = candidate.split()
+                if parts and (value := image_url(parts[0], self.base)):
+                    return value
+        return None
+
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag):
+        if tag == "picture" and self.picture_sources:
+            self.picture_sources.pop()
         self.parts.append("</" + tag + ">")
 
     def handle_data(self, data):
@@ -115,6 +134,11 @@ def sanitize_html(value, base):
             "img",
             "figure",
             "figcaption",
+            "aside",
+            "details",
+            "summary",
+            "section",
+            "hr",
         },
         attributes={"a": ["href", "title"], "img": ["src", "alt", "title"]},
         protocols={"http", "https", "mailto"},

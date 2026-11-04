@@ -179,14 +179,34 @@ def fetch(url, etag=None, last_modified=None, *, image=False, public_only=False,
                 )
                 if trusted:
                     trusted_addresses = addresses
+            proxy = settings().fetch_proxy if not trusted and not image else None
+            proxy_parts = urlsplit(proxy) if proxy else None
+            if proxy_parts and (
+                proxy_parts.scheme != "http" or not proxy_parts.hostname
+                or proxy_parts.username or proxy_parts.password
+                or proxy_parts.path not in {"", "/"} or proxy_parts.query or proxy_parts.fragment
+            ):
+                raise FetchError("proxy_config_error", "HTTP 代理配置无效")
             sock = None
             for family, kind, proto, _, address in addresses:
                 try:
-                    sock = socket.socket(family, kind, proto)
-                    sock.settimeout(min(10, max(0.01, deadline - time.monotonic())))
-                    sock.connect(address)
+                    timeout = min(10, max(0.01, deadline - time.monotonic()))
+                    if proxy_parts:
+                        # Tunnel to the validated IP, retaining destination TLS SNI below.
+                        # The operator's proxy is trusted; redirect targets still get vetted.
+                        tunnel = http.client.HTTPConnection(
+                            proxy_parts.hostname, proxy_parts.port or 80, timeout=timeout
+                        )
+                        connection = tunnel
+                        tunnel.set_tunnel(address[0], port)
+                        tunnel.connect()
+                        sock = tunnel.sock
+                    else:
+                        sock = socket.socket(family, kind, proto)
+                        sock.settimeout(timeout)
+                        sock.connect(address)
                     peer = sock.getpeername()
-                    if (
+                    if not proxy_parts and (
                         ipaddress.ip_address(peer[0]) != ipaddress.ip_address(address[0])
                         or peer[1] != port
                     ):

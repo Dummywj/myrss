@@ -237,7 +237,7 @@ def test_legacy_candidate_sql_matches_extractor(db, summary, body, eligible):
 
 
 @pytest.mark.parametrize(
-    ("status", "code"), [(404, None), (403, "robots_denied"), (503, "robots_unavailable")]
+    ("status", "code"), [(404, None), (403, None), (503, "robots_unavailable")]
 )
 def test_robots_http_failures(status, code):
     def fetcher(url, **kwargs):
@@ -480,3 +480,19 @@ def test_hn_metadata_footer_from_legacy_plain_summary():
     value = footer({"summary": hn_entry()["summary"]})
     assert 'item?id=123' in value and 'Points: 42' in value
     assert 'Article URL:' not in value
+
+
+def test_semantic_article_keeps_aside_details_code_and_responsive_images():
+    page = (Path(__file__).parent / "fixtures/semantic-article.html").read_bytes()
+    worker, _, _ = extractor(page=page)
+    result = worker.enrich(entry())
+    body = result["content_html"]
+    assert result["fulltext_error"] is None
+    for text in ("Model notes", "supplemental model note", "Preserve this list entry",
+                 "preserve code", "expanded explanation", "<details>", "<aside>"):
+        assert text in body
+    for url in ("https://example.com/lazy.png", "https://example.com/large.png",
+                "https://example.com/picture.webp"):
+        assert url in body
+    assert "Site navigation" not in body and "Outside footer" not in body
+    assert "bad()" not in body and "onerror" not in body

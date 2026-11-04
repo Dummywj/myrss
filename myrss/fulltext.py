@@ -65,6 +65,32 @@ def summary_candidate_filter(article):
     )
 
 
+def complete_body(content, document):
+    """Prefer a plausible single semantic article without readability's pruning."""
+    fallback = document.summary(html_partial=True, keep_all_images=True)
+    root = lxml_html.fromstring(content)
+    articles = root.xpath("//article")
+    if len(articles) != 1:
+        return fallback
+    article = articles[0]
+    for node in article.xpath(
+        ".//script | .//style | .//nav | .//form | .//footer | .//button | .//noscript"
+    ):
+        node.drop_tree()
+    text = plain(lxml_html.tostring(article, encoding="unicode"))
+    reference = plain(fallback)
+    linked = sum(len(n.text_content()) for n in article.xpath(".//a"))
+    words, expected = set(text.split()), set(reference.split())
+    if (
+        len(article.xpath(".//p")) >= 3
+        and len(text) >= max(200, len(reference) * 0.85)
+        and linked < len(text) * 0.4
+        and len(words & expected) >= len(expected) * 0.75
+    ):
+        return lxml_html.tostring(article, encoding="unicode")
+    return fallback
+
+
 class ArticleExtractor:
     """Process-wide host reservations and cached robots rules, shared by fetch threads."""
 
@@ -129,10 +155,8 @@ class ArticleExtractor:
                 response = self.request(origin + "/robots.txt", self.pace, "text/plain")
                 policy.parse(response["content"].decode("utf-8", errors="replace").splitlines())
             except FetchError as exc:
-                if exc.http_status in {404, 410}:
+                if exc.http_status is not None and 400 <= exc.http_status < 500:
                     policy.parse([])
-                elif exc.http_status in {401, 403}:
-                    policy.disallow_all = True
                 else:
                     error = FetchError("robots_unavailable", "无法确认原文站点 robots 规则")
                     self.robots[origin] = (self.clock() + 300, error)
@@ -185,7 +209,7 @@ class ArticleExtractor:
                     body = lxml_html.tostring(nodes[0], encoding="unicode")
                 else:
                     document = Document(response["content"], url=response["url"])
-                    body = document.summary(html_partial=True, keep_all_images=True)
+                    body = complete_body(response["content"], document)
                 html = sanitize_html(body, response["url"])
                 text = plain(html)
             except FetchError:

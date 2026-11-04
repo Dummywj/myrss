@@ -7,6 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="MYRSS_", env_file=".env", extra="ignore")
     database_url: str = "postgresql+psycopg://myrss:myrss@127.0.0.1:55432/myrss"
+    fetch_proxy: str | None = None
     deepseek_api_key: SecretStr | None = None
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-v4-pro"
