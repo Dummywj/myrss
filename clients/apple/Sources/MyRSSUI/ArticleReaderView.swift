@@ -13,8 +13,26 @@ struct ArticleReaderView: View {
     }
 
     var body: some View {
+        let embed = model.article.flatMap { ArticleHTML.videoEmbed(for: $0.url) }
         VStack(spacing: 0) {
-            if let introduction = ArticleContent.introduction(for: model.article?.url),
+            if let detail = model.detail, let html = webHTML(detail, embed: embed) {
+                // WebKit owns the HTML scroll area, preserving feed links, lists, tables and images.
+                header
+                if model.message != nil || model.stateMessage != nil {
+                    errors
+                        .frame(maxWidth: Theme.readerWidth, alignment: .leading)
+                        .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
+                // A representable's ideal/native size must never become the
+                // viewport's minimum. Allocate the remaining height explicitly.
+                GeometryReader { viewport in
+                    ArticleWebView(html: html, lead: ArticleContent.lead(detail), embed: embed, baseURL: ArticleHTML.browserURL(model.article?.url))
+                        .frame(width: viewport.size.width, height: viewport.size.height)
+                        .clipped()
+                }
+                .frame(minHeight: 0)
+            } else if let introduction = ArticleContent.introduction(for: model.article?.url),
                model.article.map(ArticlePresentation.isVideo) == true,
                model.detail.flatMap({ ArticlePresentation.readerHTML(detail: $0) }) == nil {
                 ScrollView {
@@ -36,24 +54,6 @@ struct ArticleReaderView: View {
                     .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
-            } else if let detail = model.detail, let html = ArticlePresentation.readerHTML(detail: detail),
-               !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                // WebKit owns the HTML scroll area, preserving feed links, lists, tables and images.
-                header
-                if model.message != nil || model.stateMessage != nil {
-                    errors
-                        .frame(maxWidth: Theme.readerWidth, alignment: .leading)
-                        .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                }
-                // A representable's ideal/native size must never become the
-                // viewport's minimum. Allocate the remaining height explicitly.
-                GeometryReader { viewport in
-                    ArticleWebView(html: html, lead: ArticleContent.lead(detail), baseURL: ArticleHTML.browserURL(model.article?.url))
-                        .frame(width: viewport.size.width, height: viewport.size.height)
-                        .clipped()
-                }
-                .frame(minHeight: 0)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
@@ -95,6 +95,14 @@ struct ArticleReaderView: View {
         .navigationTitle("阅读")
         .task { await model.load() }
         .onDisappear { model.cancelLoading() }
+    }
+
+    private func webHTML(_ detail: ArticleDetail, embed: VideoEmbed?) -> String? {
+        if let html = ArticlePresentation.readerHTML(detail: detail) { return html }
+        guard embed != nil else { return nil }
+        // Videos without a collected body still show the player, with the description below it.
+        let text = ArticleContent.introductionText(detail)
+        return text.isEmpty ? "" : "<p>\(ArticleHTML.escape(text))</p>"
     }
 
     private var header: some View {

@@ -108,6 +108,44 @@ struct ArticleDetailTests {
         #expect(ArticleHTML.navigation(url: URL(string: "https://article.test"), userActivated: false, initialDocument: true, mainFrame: true) == .cancel)
     }
 
+    @Test func videoEmbedsCoverBilibiliAndYouTubeOnly() {
+        let bilibili = ArticleHTML.videoEmbed(for: "https://www.bilibili.com/video/BV1xx411c7mD?p=2&spm=x")
+        #expect(bilibili?.url.host == "player.bilibili.com")
+        #expect(bilibili?.url.query?.contains("bvid=BV1xx411c7mD") == true)
+        #expect(bilibili?.url.query?.contains("p=2") == true)
+        #expect(bilibili?.url.query?.contains("autoplay=false") == true)
+        #expect(ArticleHTML.videoEmbed(for: "https://www.youtube.com/watch?v=dQw4w9WgXcQ")?.url.absoluteString.hasPrefix("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ") == true)
+        #expect(ArticleHTML.videoEmbed(for: "https://youtu.be/dQw4w9WgXcQ")?.url.path == "/embed/dQw4w9WgXcQ")
+        #expect(ArticleHTML.videoEmbed(for: "https://bilibili.com.evil.test/video/BV1xx411c7mD") == nil)
+        #expect(ArticleHTML.videoEmbed(for: "https://www.bilibili.com/read/cv123") == nil)
+        #expect(ArticleHTML.videoEmbed(for: "https://www.youtube.com/watch?v=a%22%3E") == nil)
+        #expect(ArticleHTML.videoEmbed(for: "https://news.test/post") == nil)
+    }
+
+    @Test func embedDocumentFramesOnlyThePlayerOrigin() throws {
+        let embed = try #require(ArticleHTML.videoEmbed(for: "https://www.bilibili.com/video/BV1xx411c7mD"))
+        let html = ArticleHTML.document(body: "<p>x</p>", fontSize: 17, dark: false, embed: embed)
+        #expect(html.contains("frame-src https://player.bilibili.com"))
+        #expect(html.contains("<iframe src=\"https://player.bilibili.com/player.html?"))
+        let plain = ArticleHTML.document(body: "<p>x</p>", fontSize: 17, dark: false)
+        #expect(!plain.contains("frame-src"))
+        #expect(!plain.contains("<iframe"))
+    }
+
+    @Test func embeddedFramesLoadOnlyPlayerHostsAndOnlyWhileEmbedding() {
+        func decide(_ raw: String, embedding: Bool, userActivated: Bool = false, mainFrame: Bool = false) -> ArticleNavigationDecision {
+            ArticleHTML.navigation(url: URL(string: raw), userActivated: userActivated, initialDocument: false, mainFrame: mainFrame, embedding: embedding)
+        }
+        #expect(decide("https://player.bilibili.com/player.html?bvid=BV1", embedding: true) == .allowEmbed)
+        #expect(decide("https://www.youtube-nocookie.com/embed/x", embedding: true) == .allowEmbed)
+        #expect(decide("about:blank", embedding: true) == .allowEmbed)
+        #expect(decide("https://player.bilibili.com/player.html", embedding: false) == .cancel)
+        #expect(decide("https://tracker.test/x", embedding: true) == .cancel)
+        #expect(decide("http://player.bilibili.com/x", embedding: true) == .cancel)
+        #expect(decide("https://player.bilibili.com/x", embedding: true, mainFrame: true) == .cancel)
+        #expect(decide("https://player.bilibili.com/x", embedding: true, userActivated: true) == .openInBrowser)
+    }
+
     @Test(arguments: ["https://example.test/page", "http://example.test/page"])
     func clickedWebLinksOpenInSystemBrowser(raw: String) {
         let url = URL(string: raw)!

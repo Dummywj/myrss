@@ -5,6 +5,7 @@ import WebKit
 struct ArticleWebView: View {
     let html: String
     var lead: String?
+    var embed: VideoEmbed?
     let baseURL: URL?
     @Environment(ConnectionModel.self) private var connection
     @Environment(\.colorScheme) private var colorScheme
@@ -12,8 +13,8 @@ struct ArticleWebView: View {
     @ScaledMetric(relativeTo: .body) private var fontSize = 17.0
 
     var body: some View {
-        HTMLWebView(document: ArticleHTML.document(body: ArticleHTML.proxyImages(in: html, baseURL: baseURL), fontSize: fontSize, dark: colorScheme == .dark, lead: lead),
-                    client: connection.client, open: { openURL($0) })
+        HTMLWebView(document: ArticleHTML.document(body: ArticleHTML.proxyImages(in: html, baseURL: baseURL), fontSize: fontSize, dark: colorScheme == .dark, lead: lead, embed: embed),
+                    embedding: embed != nil, client: connection.client, open: { openURL($0) })
             .accessibilityLabel("文章正文")
     }
 }
@@ -21,6 +22,7 @@ struct ArticleWebView: View {
 @MainActor
 private struct HTMLWebView {
     let document: String
+    let embedding: Bool
     let client: APIClient?
     let open: (URL) -> Void
 
@@ -39,6 +41,7 @@ private struct HTMLWebView {
 
     func update(_ view: WKWebView, coordinator: Coordinator) {
         coordinator.open = open
+        coordinator.embedding = embedding
         guard coordinator.document != document else { return }
         coordinator.document = document
         coordinator.initialDocument = true
@@ -51,6 +54,7 @@ private struct HTMLWebView {
         var open: (URL) -> Void
         var document: String?
         var initialDocument = true
+        var embedding = false
 
         init(client: APIClient?, open: @escaping (URL) -> Void) { self.client = client; self.open = open }
 
@@ -79,18 +83,22 @@ private struct HTMLWebView {
             imageTasks.removeValue(forKey: ObjectIdentifier(urlSchemeTask))?.cancel()
         }
 
-        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                     preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
+            // Article scripts stay blocked by the document CSP; JavaScript is enabled only so a framed player can run.
+            preferences.allowsContentJavaScript = embedding
             let decision = ArticleHTML.navigation(url: action.request.url,
                 userActivated: action.navigationType == .linkActivated, initialDocument: initialDocument,
-                mainFrame: action.targetFrame?.isMainFrame == true)
+                mainFrame: action.targetFrame?.isMainFrame == true, embedding: embedding)
             switch decision {
             case .allowInitialDocument:
                 initialDocument = false
-                return .allow
+                return (.allow, preferences)
+            case .allowEmbed: return (.allow, preferences)
             case .openInBrowser:
                 if let url = action.request.url { open(url) }
-                return .cancel
-            case .cancel: return .cancel
+                return (.cancel, preferences)
+            case .cancel: return (.cancel, preferences)
             }
         }
     }

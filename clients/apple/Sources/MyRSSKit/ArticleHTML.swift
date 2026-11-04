@@ -1,6 +1,13 @@
 import Foundation
 
+/// A third-party player page that may be framed inside the reader, as Folo does for Bilibili and YouTube.
+public struct VideoEmbed: Equatable, Sendable {
+    public let url: URL
+    public var frameOrigin: String { "https://\(url.host ?? "")" }
+}
+
 public enum ArticleNavigationDecision: Equatable, Sendable {
+    case allowEmbed
     case allowInitialDocument
     case openInBrowser
     case cancel
@@ -44,8 +51,13 @@ public enum ArticleHTML {
         return result
     }
 
-    public static func navigation(url: URL?, userActivated: Bool, initialDocument: Bool, mainFrame: Bool) -> ArticleNavigationDecision {
+    public static func navigation(url: URL?, userActivated: Bool, initialDocument: Bool, mainFrame: Bool,
+                                  embedding: Bool = false) -> ArticleNavigationDecision {
         guard let url else { return .cancel }
+        if embedding, !mainFrame, !userActivated {
+            if url.scheme?.lowercased() == "about" { return .allowEmbed }
+            if url.scheme?.lowercased() == "https", isEmbedHost(url.host) { return .allowEmbed }
+        }
         if initialDocument, mainFrame, !userActivated, url.absoluteString == "about:blank" {
             return .allowInitialDocument
         }
@@ -55,7 +67,44 @@ public enum ArticleHTML {
         return .cancel
     }
 
-    static func escape(_ text: String) -> String {
+    private static let embedHostSuffixes = ["bilibili.com", "hdslb.com", "youtube-nocookie.com", "youtube.com"]
+
+    static func isEmbedHost(_ host: String?) -> Bool {
+        guard let host = host?.lowercased() else { return false }
+        return embedHostSuffixes.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    /// Player page for a video article URL, or nil when the platform has no known embeddable player.
+    public static func videoEmbed(for raw: String?) -> VideoEmbed? {
+        guard let url = browserURL(raw), let host = url.host?.lowercased() else { return nil }
+        func make(_ base: String, _ items: [(String, String)]) -> VideoEmbed? {
+            var c = URLComponents(string: base)
+            c?.queryItems = items.map { URLQueryItem(name: $0.0, value: $0.1) }
+            return c?.url.map(VideoEmbed.init(url:))
+        }
+        func query(_ name: String) -> String? {
+            URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == name }?.value
+        }
+        if host == "bilibili.com" || host.hasSuffix(".bilibili.com") {
+            guard let range = url.path.range(of: #"/video/(BV[0-9A-Za-z]+)"#, options: .regularExpression) else { return nil }
+            let bvid = String(url.path[range].dropFirst("/video/".count))
+            var items = [("isOutside", "true"), ("autoplay", "false"), ("danmaku", "true"), ("highQuality", "true"), ("bvid", bvid)]
+            if let part = query("p"), Int(part) != nil { items.append(("p", part)) }
+            return make("https://player.bilibili.com/player.html", items)
+        }
+        var youtubeID: String?
+        if host == "youtu.be" { youtubeID = String(url.path.dropFirst()) }
+        else if host == "youtube.com" || host.hasSuffix(".youtube.com") {
+            if url.path == "/watch" { youtubeID = query("v") }
+            else if url.path.hasPrefix("/shorts/") { youtubeID = String(url.path.dropFirst("/shorts/".count)) }
+        }
+        if let id = youtubeID, id.range(of: #"^[-\w]+$"#, options: .regularExpression) != nil {
+            return make("https://www.youtube-nocookie.com/embed/\(id)", [("autoplay", "0"), ("playsinline", "1")])
+        }
+        return nil
+    }
+
+    public static func escape(_ text: String) -> String {
         text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
             .replacingOccurrences(of: "\n", with: "<br>")
@@ -70,7 +119,8 @@ public enum ArticleHTML {
     /// Reader surface colors, shared with the native reader chrome so the web view blends in.
     public static func readerBackground(dark: Bool) -> String { dark ? "#1c1d21" : "#fbfaf8" }
 
-    public static func document(body: String, fontSize: Double, dark: Bool, lead: String? = nil) -> String {
+    public static func document(body: String, fontSize: Double, dark: Bool, lead: String? = nil,
+                                embed: VideoEmbed? = nil) -> String {
         let size = fontSize.isFinite ? min(72, max(12, fontSize)) : 17
         let ink = dark ? "#dcdee3" : "#26282d"
         let muted = dark ? "#9a9ea8" : "#6a6f78"
@@ -79,7 +129,7 @@ public enum ArticleHTML {
         let tint = dark ? "#ffffff0d" : "#0000000a"
         return """
         <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src myrss-image: data:; style-src 'unsafe-inline'">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src myrss-image: data:; style-src 'unsafe-inline'\(embed.map { "; frame-src \($0.frameOrigin)" } ?? "")">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <style>
         :root { color-scheme: \(dark ? "dark" : "light"); }
@@ -106,8 +156,10 @@ public enum ArticleHTML {
         pre code { background: none; padding: 0; font-size: .85em; }
         blockquote { margin-left: 0; padding: .5em 1em; border-left: 3px solid \(accent)88; background: \(tint); border-radius: 0 8px 8px 0; color: \(muted); }
         blockquote > :last-child { margin-bottom: 0; }
-                p.lead { font-size: 1.02em; line-height: 1.7; color: \(muted); margin: 0 0 1.6em; padding-bottom: 1.3em; border-bottom: 1px solid \(hairline); }
-        </style></head><body>\(lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "")\(body)</body></html>
+                .video { position: relative; aspect-ratio: 16 / 9; margin: 0 0 1.6em; border-radius: 10px; overflow: hidden; background: #000; }
+        .video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+        p.lead { font-size: 1.02em; line-height: 1.7; color: \(muted); margin: 0 0 1.6em; padding-bottom: 1.3em; border-bottom: 1px solid \(hairline); }
+        </style></head><body>\(embed.map { "<div class=\"video\"><iframe src=\"\(escape($0.url.absoluteString))\" allowfullscreen allow=\"fullscreen; picture-in-picture; encrypted-media\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></div>" } ?? "")\(lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "")\(body)</body></html>
         """
     }
 }
