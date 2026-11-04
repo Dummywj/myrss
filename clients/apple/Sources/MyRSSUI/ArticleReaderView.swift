@@ -10,6 +10,12 @@ struct ArticleReaderView: View {
 
     @ScaledMetric(relativeTo: .title2) private var titleSize = 24.0
     @State private var translationOverride: (id: String, show: Bool)?
+    @State private var chrome = ReaderChromeTracker()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    #if os(macOS)
+    private static let barHeight = 40.0
+    #endif
 
     private var showingTranslation: Bool {
         guard model.detail?.availableChineseHTML != nil else { return false }
@@ -27,7 +33,7 @@ struct ArticleReaderView: View {
         VStack(spacing: 0) {
             if let detail = model.detail, let html = webHTML(detail, embed: embed) {
                 // WebKit owns the HTML scroll area, preserving feed links, lists, tables and images.
-                header
+                // The title block lives inside the document; the compact bar hides while reading down.
                 if model.message != nil || model.stateMessage != nil {
                     errors
                         .frame(maxWidth: Theme.readerWidth, alignment: .leading)
@@ -37,10 +43,15 @@ struct ArticleReaderView: View {
                 // A representable's ideal/native size must never become the
                 // viewport's minimum. Allocate the remaining height explicitly.
                 GeometryReader { viewport in
-                    ArticleWebView(html: ArticleHTML.readerBody(html: html), lead: showingTranslation ? nil : ArticleContent.lead(detail), embed: embed, baseURL: ArticleHTML.browserURL(model.article?.url))
+                    ArticleWebView(html: ArticleHTML.readerBody(html: html), lead: showingTranslation ? nil : ArticleContent.lead(detail), embed: embed, baseURL: ArticleHTML.browserURL(model.article?.url),
+                                   header: model.article.map(readerHeader), topInset: webTopInset,
+                                   onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) })
                         .frame(width: viewport.size.width, height: viewport.size.height)
                         .clipped()
                 }
+                #if os(macOS)
+                .overlay(alignment: .top) { compactBar }
+                #endif
                 .frame(minHeight: 0)
             } else if let introduction = ArticleContent.introduction(for: model.article?.url),
                model.article.map(ArticlePresentation.isVideo) == true,
@@ -106,6 +117,11 @@ struct ArticleReaderView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        #if os(iOS)
+        .toolbar { if webMode { readerToolbar } }
+        .toolbar(webMode && !chrome.isVisible ? .hidden : .automatic, for: .navigationBar)
+        #endif
+        .onChange(of: model.id) { _, _ in chrome.reset() }
         .task(id: model.articles.detailRevision) {
             model.cancelLoading()
             await model.load()
@@ -113,20 +129,89 @@ struct ArticleReaderView: View {
         .onDisappear { model.cancelLoading() }
     }
 
+    private var webMode: Bool {
+        guard let detail = model.detail else { return false }
+        return webHTML(detail, embed: model.article.flatMap { ArticleHTML.videoEmbed(for: $0.url) }) != nil
+    }
+
+    private var webTopInset: Double {
+        #if os(macOS)
+        Self.barHeight
+        #else
+        0
+        #endif
+    }
+
+    private func updateChrome(offset: Double, maxOffset: Double?) {
+        var next = chrome
+        next.update(offset: offset, maxOffset: maxOffset)
+        guard next != chrome else { return }
+        // Only the two flags are observable; skip redundant re-renders of the reader on every scroll tick.
+        let flagsChanged = next.isVisible != chrome.isVisible || next.showsTitle != chrome.showsTitle
+        if flagsChanged, !reduceMotion {
+            withAnimation(.easeInOut(duration: 0.2)) { chrome = next }
+        } else {
+            chrome = next
+        }
+    }
+
+    private func readerHeader(_ article: Article) -> ReaderHeader {
+        ReaderHeader(title: article.title.isEmpty ? "无标题" : article.title, meta: metaLine(article),
+                     badge: ArticlePresentation.typeBadge(for: article))
+    }
+
+    private func translationButton() -> some View {
+        Button(showingTranslation ? "查看原文" : "查看译文") { translationOverride = (model.id, !showingTranslation) }
+            .accessibilityHint("切换当前文章的正文语言")
+    }
+
+    #if os(macOS)
+    private var compactBar: some View {
+        HStack(spacing: 14) {
+            Text(model.article.map { $0.title.isEmpty ? "无标题" : $0.title } ?? "")
+                .font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.tail)
+                .opacity(chrome.showsTitle ? 1 : 0)
+            Spacer(minLength: 8)
+            if let article = model.article {
+                actions(article)
+                if model.detail?.availableChineseHTML != nil { translationButton().font(.caption) }
+            }
+        }
+        .buttonStyle(.borderless).controlSize(.small)
+        .padding(.horizontal, Theme.readerInset)
+        .frame(height: Self.barHeight)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider().opacity(chrome.showsTitle ? 0.6 : 0) }
+        .offset(y: chrome.isVisible ? 0 : -Self.barHeight)
+        .opacity(chrome.isVisible ? 1 : 0)
+        .allowsHitTesting(chrome.isVisible)
+    }
+    #else
+    @ToolbarContentBuilder private var readerToolbar: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            Text(model.article.map { $0.title.isEmpty ? "无标题" : $0.title } ?? "")
+                .font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.tail)
+                .opacity(chrome.showsTitle ? 1 : 0)
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            if let article = model.article {
+                actions(article).labelStyle(.iconOnly)
+                if model.detail?.availableChineseHTML != nil {
+                    Button { translationOverride = (model.id, !showingTranslation) } label: {
+                        Label(showingTranslation ? "查看原文" : "查看译文", systemImage: "translate")
+                    }
+                }
+            }
+        }
+    }
+    #endif
+
     private func webHTML(_ detail: ArticleDetail, embed: VideoEmbed?) -> String? {
         if let html = ArticlePresentation.readerHTML(detail: detail, showTranslation: showingTranslation) { return html }
         guard embed != nil else { return nil }
         // Videos without a collected body still show the player, with the description below it.
         let text = ArticleContent.introductionText(detail)
         return text.isEmpty ? "" : "<p>\(ArticleHTML.escape(text))</p>"
-    }
-
-    private var header: some View {
-        headerContent
-            .frame(maxWidth: Theme.readerWidth, alignment: .leading)
-            .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
-            .frame(maxWidth: .infinity, alignment: .center)
-            .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var headerContent: some View {

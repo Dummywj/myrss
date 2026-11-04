@@ -6,6 +6,16 @@ public struct VideoEmbed: Equatable, Sendable {
     public var frameOrigin: String { "https://\(url.host ?? "")" }
 }
 
+/// Title block rendered at the top of the scrolling document, so it scrolls away with the text.
+public struct ReaderHeader: Equatable, Sendable {
+    public let title: String
+    public let meta: String
+    public let badge: String?
+    public init(title: String, meta: String, badge: String? = nil) {
+        self.title = title; self.meta = meta; self.badge = badge
+    }
+}
+
 public enum ArticleNavigationDecision: Equatable, Sendable {
     case allowEmbed
     case allowInitialDocument
@@ -182,8 +192,15 @@ public enum ArticleHTML {
         return html
     }
 
+    private static func headerHTML(_ header: ReaderHeader) -> String {
+        let meta = [header.meta.isEmpty ? nil : escape(header.meta), header.badge.map { "<span class=\"art-badge\">\(escape($0))</span>" }]
+            .compactMap { $0 }.joined()
+        return "<header class=\"art-head\"><h1 class=\"art-title\">\(escape(header.title))</h1>\(meta.isEmpty ? "" : "<div class=\"art-meta\">\(meta)</div>")</header>"
+    }
+
     public static func document(body: String, fontSize: Double, dark: Bool, lead: String? = nil,
-                                embed: VideoEmbed? = nil) -> String {
+                                embed: VideoEmbed? = nil, header: ReaderHeader? = nil, topInset: Double = 0) -> String {
+        let inset = topInset.isFinite ? min(200, max(0, topInset)) : 0
         let size = fontSize.isFinite ? min(72, max(12, fontSize)) : 17
         let ink = dark ? "#dcdee3" : "#26282d"
         let muted = dark ? "#9a9ea8" : "#6a6f78"
@@ -205,7 +222,7 @@ public enum ArticleHTML {
           font-size: var(--fs); line-height: 1.75; letter-spacing: .015em; text-align: justify;
           color: \(ink); background: \(readerBackground(dark: dark));
           /* about 38em is roughly 38 Chinese or 75 Latin characters per line, centered; narrow screens fill the width */
-          width: 100%; max-width: calc(38em + 2 * var(--pad)); margin: 0 auto; padding: .5em var(--pad) 4.5em; overflow-x: hidden;
+          width: 100%; max-width: calc(38em + 2 * var(--pad)); margin: 0 auto; padding: calc(.5em + \(inset)px) var(--pad) 4.5em; overflow-x: hidden;
           overflow-wrap: break-word; line-break: strict; text-autospace: normal; text-spacing-trim: space-first;
           -webkit-font-smoothing: antialiased; }
         @media (min-width: 700px) { body { font-size: calc(var(--fs) * 1.0588); line-height: 1.85; } }
@@ -237,6 +254,10 @@ public enum ArticleHTML {
         pre code { background: none; padding: 0; font-size: .85em; }
         blockquote { margin-left: 0; margin-right: 0; padding: .6em 1em; border-left: 3px solid \(accent)88; background: \(tint); border-radius: 0 8px 8px 0; color: \(muted); }
         blockquote > :first-child { margin-top: 0; } blockquote > :last-child { margin-bottom: 0; }
+        .art-head { margin: 0 0 1.5em; text-align: left; }
+        .art-title { font-size: 1.45em; line-height: 1.32; font-weight: 700; letter-spacing: .005em; margin: .2em 0 .45em; text-align: left; overflow-wrap: anywhere; }
+        .art-meta { font-size: .82em; line-height: 1.5; color: \(muted); letter-spacing: 0; }
+        .art-badge { display: inline-block; margin-left: .6em; padding: 0 .55em; border-radius: 999px; background: \(tint); font-size: .88em; vertical-align: 1px; }
         .video { position: relative; aspect-ratio: 16 / 9; margin: 0 0 1.6em; border-radius: 10px; overflow: hidden; background: #000; }
         .video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
         dt { font-weight: 600; } dd { margin: 0 0 .5em 1.4em; }
@@ -246,7 +267,7 @@ public enum ArticleHTML {
         p.lead { font-size: 1.02em; line-height: 1.7; color: \(muted); margin: 0 0 1.6em; padding-bottom: 1.3em; border-bottom: 1px solid \(hairline); }
         .hn-meta { font-size: .8em; color: \(muted); border-top: 1px solid \(hairline); padding-top: 1em; margin-top: 2.4em; }
         .hn-meta a { color: inherit; }
-        </style></head><body>\(embed.map { "<div class=\"video\"><iframe src=\"\(escape($0.url.absoluteString))\" allowfullscreen allow=\"fullscreen; picture-in-picture; encrypted-media\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></div>" } ?? "")\(lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "")\(body)</body></html>
+        </style></head><body>\(embed.map { "<div class=\"video\"><iframe src=\"\(escape($0.url.absoluteString))\" allowfullscreen allow=\"fullscreen; picture-in-picture; encrypted-media\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></div>" } ?? "")\(header.map(headerHTML) ?? "")\(lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "")\(body)</body></html>
         """
     }
 }

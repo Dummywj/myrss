@@ -866,3 +866,11 @@ MyRSS 的 Computer Use 访问仍受前述应用授权拒绝限制，本轮没有
 Simulator 本机签名缺少 Keychain entitlement 时返回 -34018。验证构建通过临时 `/tmp/myrss-sim.entitlements` 传入 `CODE_SIGN_ENTITLEMENTS`，使用 application-identifier 与 keychain-access-groups `M7FNUMRM94.app.myrss.yuweijie101.ios`，并用 `CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-` 让 Xcode 注入 simulated entitlements。私有凭据仅通过临时 Simulator bootstrap 导入该测试设备的 Keychain，输入文件随即删除；bootstrap 已从源码移除，最终构建无该入口。没有修改证书、撤销 profile、变更工程签名设置或替换 Mac App。
 
 真机：`clients/apple/scripts/install-ios.sh` 自动选择唯一配对物理设备，Release build/install/launch 最终均成功（`/tmp/myrss-demo-device-install.log`）。首次安装后设备锁定导致启动失败，用户解锁后重装启动通过。实际 profile 到期仍为 **2026-11-10T17:12:20Z**；Xcode 复用了有效 profile，本次重装没有延长期限。保持同一团队和 bundle ID，未删除 App 或现有凭据。后续需在过期前重签；真机视频画质与触控体验仍需用户在手机上确认。
+
+## 2026-11-04：阅读器标题随滚动收起
+
+- 标题与来源行移入 HTML 模板顶部（`ReaderHeader`），随正文滚走；视频播放器仍在内容最顶部。原生只保留一条紧凑栏：iPhone 用导航栏（返回 + 单行截断标题 + 已读/收藏/打开原文/译文切换），Mac 用浮在网页上的 40pt 栏。
+- 状态机 `ReaderChromeTracker`（MyRSSKit）：向下累计 ≥ 8pt 收起，向上累计 ≥ 8pt 立即显示，顶部 24pt 内始终显示，标题滚出 72pt 后栏内才显示标题，两端回弹忽略。动画 0.2 s，开启“减弱动态效果”时无动画。12 个单元测试覆盖。
+- iOS 读取 `scrollView.contentOffset`（KVO，并加上 adjustedContentInset，导航栏收起不造成跳变）；macOS 无公开 scrollView，由注入脚本（隔离 content world，不受文章 CSP 影响）上报 offset，`ReaderScrollReportTests` 在禁用文章 JS 时实测通过。
+- iPhone 17 Pro Simulator（本地假服务 + 临时自动滚动脚本，均未提交）：`screenshots/ios-collapse-{1-top,2-scrolled-down,3-scrolled-up}.png`。顶部完整标题 + 导航栏；向下滚动后导航栏隐藏、正文占满；回滚 60pt 导航栏立即出现并显示截断标题与操作。
+- 未验证：Mac 真实窗口（未使用桌面，仅编译通过，滚动上报由 WebKit 测试覆盖）、视频条目的实际布局、真机（用户不在手机旁，未安装）。
