@@ -20,6 +20,10 @@ struct ArticleContentTests {
         #expect(ArticlePresentation.typeBadge(for: future) == "future_type")
         let unspecified = try decode(#", "platform":"zhihu""#)
         #expect(ArticlePresentation.typeBadge(for: unspecified) == "动态")
+        let upvote = try decode(#", "platform":"zhihu", "content_type":"upvote""#)
+        #expect(ArticlePresentation.typeBadge(for: upvote) == "赞同")
+        let labelled = try decode(#", "platform":"zhihu", "content_type":"upvote", "content_type_label":"赞同了回答""#)
+        #expect(ArticlePresentation.typeBadge(for: labelled) == "赞同了回答")
         let text = try decode(#", "platform":"bilibili", "media_kind":"text""#)
         #expect(!ArticlePresentation.isVideo(text))
     }

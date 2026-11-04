@@ -349,7 +349,8 @@ public enum ArticlePresentation {
         guard article.platform?.lowercased() == "zhihu" || host == "zhihu.com" || host.hasSuffix(".zhihu.com") else { return nil }
         if let label = article.contentTypeLabel, !label.isEmpty { return label }
         let type = (article.contentType ?? "").lowercased()
-        let map = ["pin": "想法", "idea": "想法", "moment": "动态", "activity": "动态", "answer": "回答", "article": "文章", "question": "问题", "video": "视频", "column": "专栏", "post": "动态", "audio": "音频", "other": "其他"]
+        let map = ["pin": "想法", "idea": "想法", "moment": "动态", "activity": "动态", "answer": "回答", "article": "文章", "question": "问题", "video": "视频", "column": "专栏", "post": "动态", "audio": "音频", "other": "其他",
+                   "upvote": "赞同", "voteup": "赞同", "vote_up": "赞同", "agree": "赞同"]
         if let mapped = map[type] { return mapped }
         if let type = article.contentType, !type.isEmpty { return type }
         let path = ArticleHTML.browserURL(article.url)?.path ?? ""
