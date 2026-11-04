@@ -16,6 +16,7 @@ from myrss.browser_security import (
     safe_url,
     sanitize,
 )
+from myrss.uestc import READ_JS as UESTC_READ_JS
 
 TOOLS = {
     "browser.open_target": "Open only the administrator-assigned target in an owned background tab.",
@@ -54,6 +55,7 @@ def tool_instructions():
 # Only these fixed expressions reach OpenCLI eval. No globals, cookies, storage,
 # form values, response bodies, headers, script text or arbitrary DOM attributes.
 READ_PAGE_JS = """(() => {
+  if (location.hostname === 'bbs.uestc.edu.cn') return """ + UESTC_READ_JS + """;
   const bodyText = (document.querySelector('.Post-RichTextContainer') || document.querySelector('.AnswerItem .RichText') || document.querySelector('.RichContent-inner .RichText') || document.querySelector('article'))?.innerText || '';
   const body = Array.from(bodyText);
   const offset = __BODY_OFFSET__;

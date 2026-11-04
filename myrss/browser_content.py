@@ -13,6 +13,7 @@ from myrss.browser_dates import publication_date, valid_publication
 from myrss.browser_security import safe_url
 from myrss.display import display_metadata, first_image, image_url
 from myrss.models import now
+from myrss.uestc import profile_id, thread_id
 
 
 def normalized(text):
@@ -22,6 +23,8 @@ def normalized(text):
 def content_identity(url):
     parts = urlsplit(safe_url(url) or "")
     path = parts.path.rstrip("/")
+    if thread_id(url):
+        return (parts.hostname, "/thread/" + thread_id(url))
     if parts.hostname in {"www.zhihu.com", "zhihu.com"}:
         answer = re.fullmatch(r"/(?:question/\d+/)?answer/(\d+)", path)
         if answer:
@@ -31,6 +34,8 @@ def content_identity(url):
 
 
 def profile_identity(url):
+    if profile_id(url):
+        return ("bbs.uestc.edu.cn", profile_id(url))
     parts = urlsplit(safe_url(url) or "")
     if parts.hostname == "space.bilibili.com":
         match = re.fullmatch(r"/(\d+)(?:/(?:upload/)?video)?/?", parts.path)
@@ -51,6 +56,8 @@ def author_name(value):
 
 def content_url(url, target):
     source, item = urlsplit(target), urlsplit(url)
+    if profile_id(target):
+        return bool(thread_id(url))
     if source.hostname in {"www.zhihu.com", "zhihu.com"}:
         return (
             item.hostname in {"www.zhihu.com", "zhihu.com"}

@@ -16,6 +16,7 @@ DEFAULT_HOSTS = (
     "zhuanlan.zhihu.com",
     "space.bilibili.com",
     "www.bilibili.com",
+    "bbs.uestc.edu.cn",
 )
 SECRET_KEY = re.compile(
     r"cookie|authorization|password|passwd|secret|token|session|api.?key|signature|credential", re.I

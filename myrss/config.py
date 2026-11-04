@@ -18,7 +18,8 @@ class Settings(BaseSettings):
     translation_max_chars: int = Field(default=24000, ge=1000, le=100000)
     allowed_origins: list[str] = []
     browser_target_hosts: list[str] = [
-        "www.zhihu.com", "zhuanlan.zhihu.com", "zhihu.com", "space.bilibili.com", "www.bilibili.com"
+        "www.zhihu.com", "zhuanlan.zhihu.com", "zhihu.com", "space.bilibili.com", "www.bilibili.com",
+        "bbs.uestc.edu.cn"
     ]
     browser_worker_enabled: bool = False
     browser_create_blank_group: bool = False
@@ -29,7 +30,7 @@ class Settings(BaseSettings):
     trusted_rsshub_id: str = "internal-rsshub"
     trusted_rsshub_url: str | None = None
     trusted_rsshub_alias_host: str = "rsshub.app"
-    trusted_rsshub_route_prefixes: list[str] = ["/zhihu", "/bilibili", "/github"]
+    trusted_rsshub_route_prefixes: list[str] = ["/zhihu", "/bilibili", "/github", "/anthropic", "/openai"]
 
 
 @lru_cache
