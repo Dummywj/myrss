@@ -6,6 +6,7 @@ struct ArticleReaderView: View {
     let library: LibraryModel
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(ReaderPreferences.showTranslationKey) private var showTranslation = true
 
     init(id: String, articles: ArticlesModel, library: LibraryModel) {
         _model = State(initialValue: ArticleDetailModel(id: id, articles: articles))
@@ -27,7 +28,7 @@ struct ArticleReaderView: View {
                 // A representable's ideal/native size must never become the
                 // viewport's minimum. Allocate the remaining height explicitly.
                 GeometryReader { viewport in
-                    ArticleWebView(html: html, lead: ArticleContent.lead(detail), embed: embed, baseURL: ArticleHTML.browserURL(model.article?.url))
+                    ArticleWebView(html: translated(html, detail), lead: ArticleContent.lead(detail), embed: embed, baseURL: ArticleHTML.browserURL(model.article?.url))
                         .frame(width: viewport.size.width, height: viewport.size.height)
                         .clipped()
                 }
@@ -95,6 +96,11 @@ struct ArticleReaderView: View {
         .navigationTitle("阅读")
         .task { await model.load() }
         .onDisappear { model.cancelLoading() }
+    }
+
+    private func translated(_ html: String, _ detail: ArticleDetail) -> String {
+        guard showTranslation, let blocks = detail.translations else { return html }
+        return ArticleHTML.interleaveTranslations(in: html, blocks: blocks)
     }
 
     private func webHTML(_ detail: ArticleDetail, embed: VideoEmbed?) -> String? {

@@ -832,3 +832,12 @@ MyRSS 的 Computer Use 访问仍受前述应用授权拒绝限制，本轮没有
 - **排序 / 横幅**：玄离 199 与 yahah 列表按发表时间倒序，已读不改变位置；侧栏无刷新 / 采集状态文字。
 - **新增范围**：知乎 `upvote`（及 voteup / vote_up / agree）显示 `赞同`，`content_type_label` 仍优先；摘要在与正文不同时作为正文上方 lead 显示，并删除“此订阅只提供摘要”提示；B站 `/video/BV…` 与 YouTube 在 WKWebView 阅读器中以 iframe 内嵌播放器（沿用 Folo `transformVideoUrl` 的 `player.bilibili.com/player.html?isOutside&bvid=…` 与 `youtube-nocookie.com/embed/…`），CSP 仅放行该 frame origin，仅在内嵌时启用 JS，子框架导航限于 bilibili / hdslb / youtube 域。B站播放器在真实窗口中渲染并可播放（点击后画面推进）；YouTube 未用真实数据验证。
 - 验证：136 项测试通过；macOS Release 与 iOS Simulator Debug 构建成功；已重装 `/Applications/MyRSS.app`。生产服务端尚无展示字段，B站封面 / 作者 / 简介仍按降级逻辑显示，列表暂无视频封面。
+
+## 2026-11-04：阅读排版模板与中文翻译（网页模式已撤销）
+
+按用户决定，曾实现的“阅读 / 网页”视图模式（WebPageView、按订阅默认值、持久登录存储、知乎精简规则）已整体撤销，未推送、无残留；阅读器只渲染服务端提取的 `content_html`。
+
+- **排版**：正文宽度随窗格流动，最大行宽 42em，窄窗口左右留白用 `clamp(16px,4vw,28px)`；补充 PingFang / SF Pro 字体栈、h1–h6（`text-wrap: balance`）、列表内段落、`dl`、`kbd`、`mark`、`details`、表格斑马纹、图注，`blockquote` 与图片 / 代码块同宽。保留视频内嵌。
+- **中文翻译**：`ArticleDetail.translations`（暂定字段 `translation_blocks`，字符串或含 `text` / `translation` / `zh` 的对象，缺失或格式错误时解码为 nil，不影响文章）；`ArticleHTML.interleaveTranslations` 把第 n 个非空 `<p>` 与第 n 个译文配对，在其下方插入较淡、左侧细线的 `p.tr`，缺项 / 多余项跳过；设置 → 阅读 → “显示中文翻译”（默认开启，`MyRSS.Reader.ShowTranslation`）。服务端字段名确定前此功能无数据即无影响。
+- **验证**：138 项测试通过（新增翻译对齐与解码 2 项）；macOS Release 与 iOS Simulator Debug 构建成功。视觉验证全部离屏完成：一个独立的小程序（`/tmp/snap`，不在仓库中）用 `NSApplication` 的 `.prohibited` 激活策略与屏幕外窗口，把 `ArticleHTML.document` 渲染到 WKWebView 并用 `takeSnapshot` 输出 PNG，未启动或激活 MyRSS、未使用鼠标键盘。`screenshots/reader-template-{light,dark}-{narrow,medium,wide}.png`（380 / 720 / 1150 宽，含标题、列表、引用、图、图注、代码、表格、翻译段落）已目视检查（该目录被 .gitignore 忽略）。
+- **未做**：未重装 `/Applications/MyRSS.app`（避免替换用户正在使用的应用，Release 产物在 `/tmp/myrss-rel`）；原生 SwiftUI 头部未改；生产 `content_html` 目前多为摘要级短文本，完整正文需服务端 readability / 浏览器采集提交后才能看到真实长文效果。

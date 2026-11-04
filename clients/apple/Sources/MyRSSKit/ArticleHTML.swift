@@ -119,6 +119,30 @@ public enum ArticleHTML {
     /// Reader surface colors, shared with the native reader chrome so the web view blends in.
     public static func readerBackground(dark: Bool) -> String { dark ? "#1c1d21" : "#fbfaf8" }
 
+    /// Insert each paragraph's translation directly after it. The nth non-empty `<p>` pairs with the nth block;
+    /// missing, empty or surplus blocks are skipped so misaligned data never corrupts the article.
+    public static func interleaveTranslations(in html: String, blocks: [String?]) -> String {
+        guard !blocks.isEmpty, let paragraphs = try? NSRegularExpression(pattern: "(?is)<p\\b[^>]*>(.*?)</p>"),
+              let tags = try? NSRegularExpression(pattern: "(?s)<[^>]*>") else { return html }
+        var result = html, index = 0
+        let matches = paragraphs.matches(in: html, range: NSRange(html.startIndex..., in: html))
+        var inserts: [(Int, String)] = []
+        for match in matches {
+            guard let inner = Range(match.range(at: 1), in: html) else { continue }
+            let text = String(html[inner])
+            let visible = tags.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+            guard !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            defer { index += 1 }
+            guard index < blocks.count, let block = blocks[index]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !block.isEmpty, let end = Range(match.range, in: html) else { continue }
+            inserts.append((html.distance(from: html.startIndex, to: end.upperBound), "<p class=\"tr\" lang=\"zh-CN\">\(escape(block))</p>"))
+        }
+        for (offset, markup) in inserts.reversed() {
+            result.insert(contentsOf: markup, at: result.index(result.startIndex, offsetBy: offset))
+        }
+        return result
+    }
+
     public static func document(body: String, fontSize: Double, dark: Bool, lead: String? = nil,
                                 embed: VideoEmbed? = nil) -> String {
         let size = fontSize.isFinite ? min(72, max(12, fontSize)) : 17
@@ -134,10 +158,10 @@ public enum ArticleHTML {
         <style>
         :root { color-scheme: \(dark ? "dark" : "light"); }
         html { background: \(readerBackground(dark: dark)); -webkit-text-size-adjust: 100%; }
-        body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif; font-size: \(size)px; line-height: 1.75;
+        body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif; font-size: \(size)px; line-height: 1.75;
           color: \(ink); background: \(readerBackground(dark: dark));
           /* about 42em keeps roughly 70 mixed Chinese/Latin characters per line */
-          max-width: 42em; margin: 0 auto; padding: 8px 28px 48px; text-wrap: pretty; overflow-wrap: anywhere; line-break: strict; -webkit-font-smoothing: antialiased; }
+          max-width: 42em; margin: 0 auto; padding: 8px clamp(16px, 4vw, 28px) 56px; text-wrap: pretty; overflow-wrap: anywhere; line-break: strict; -webkit-font-smoothing: antialiased; }
         body > :first-child { margin-top: 0; } body > :last-child { margin-bottom: 0; }
         p, ul, ol, pre, blockquote, figure, table { margin-top: 0; margin-bottom: 1.15em; }
         ul, ol { padding-left: 1.6em; } li + li { margin-top: .4em; }
@@ -146,7 +170,7 @@ public enum ArticleHTML {
         figure { margin-left: 0; margin-right: 0; } figcaption { color: \(muted); font-size: .85em; text-align: center; margin-top: -.8em; }
         table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: .94em; }
         th, td { border: 1px solid \(hairline); padding: .4em .7em; text-align: left; } th { background: \(tint); font-weight: 600; }
-        h1, h2, h3, h4 { line-height: 1.35; margin: 1.8em 0 .6em; font-weight: 650; letter-spacing: .01em; }
+        h1, h2, h3, h4, h5, h6 { line-height: 1.35; margin: 1.8em 0 .6em; font-weight: 650; letter-spacing: .01em; text-wrap: balance; } h5, h6 { font-size: .95em; color: \(muted); }
         body > :first-child { margin-top: 0; }
         h1 { font-size: 1.55em; } h2 { font-size: 1.2em; } h3 { font-size: 1.13em; } h4 { font-size: 1em; color: \(muted); }
         a { color: \(accent); text-decoration: none; border-bottom: 1px solid \(accent)55; } a:hover { border-bottom-color: \(accent); }
@@ -154,10 +178,18 @@ public enum ArticleHTML {
         code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .86em; background: \(tint); border-radius: 4px; padding: .12em .35em; }
         pre { padding: 14px 16px; border-radius: 10px; background: \(tint); border: 1px solid \(hairline); overflow-x: auto; white-space: pre-wrap; line-height: 1.55; }
         pre code { background: none; padding: 0; font-size: .85em; }
-        blockquote { margin-left: 0; padding: .5em 1em; border-left: 3px solid \(accent)88; background: \(tint); border-radius: 0 8px 8px 0; color: \(muted); }
+        blockquote { margin-left: 0; margin-right: 0; padding: .5em 1em; border-left: 3px solid \(accent)88; background: \(tint); border-radius: 0 8px 8px 0; color: \(muted); }
         blockquote > :last-child { margin-bottom: 0; }
                 .video { position: relative; aspect-ratio: 16 / 9; margin: 0 0 1.6em; border-radius: 10px; overflow: hidden; background: #000; }
         .video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+        li > p { margin-bottom: .5em; } dl { margin: 0 0 1.15em; } dt { font-weight: 600; } dd { margin: 0 0 .5em 1.4em; }
+        kbd { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .8em; padding: .1em .45em; border: 1px solid \(hairline); border-bottom-width: 2px; border-radius: 5px; }
+        mark { background: \(accent)33; color: inherit; border-radius: 3px; padding: 0 .15em; }
+        figure > img, figure > picture { margin-bottom: .8em; } figcaption { line-height: 1.5; }
+        tbody tr:nth-child(even) td { background: \(tint); } th, td { vertical-align: top; }
+        details { margin: 0 0 1.15em; } summary { cursor: default; font-weight: 600; }
+        sup, sub { line-height: 0; } iframe { max-width: 100%; }
+        p.tr { margin: -.55em 0 1.25em; color: \(muted); font-size: .94em; line-height: 1.7; padding-left: .9em; border-left: 2px solid \(hairline); }
         p.lead { font-size: 1.02em; line-height: 1.7; color: \(muted); margin: 0 0 1.6em; padding-bottom: 1.3em; border-bottom: 1px solid \(hairline); }
         </style></head><body>\(embed.map { "<div class=\"video\"><iframe src=\"\(escape($0.url.absoluteString))\" allowfullscreen allow=\"fullscreen; picture-in-picture; encrypted-media\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></div>" } ?? "")\(lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "")\(body)</body></html>
         """

@@ -20,6 +20,8 @@ public struct AppSettingsView: View {
                 }
             }
             .tabItem { Label("调度", systemImage: "clock") }
+            ReaderSettingsView()
+                .tabItem { Label("阅读", systemImage: "text.book.closed") }
         }
         .navigationTitle("设置")
         #if os(macOS)
@@ -124,5 +126,20 @@ private struct TimezonePicker: View {
                minHeight: 300, idealHeight: 460, maxHeight: .infinity)
         .background(ResizableWindow(minimum: CGSize(width: 360, height: 300)))
         #endif
+    }
+}
+
+private struct ReaderSettingsView: View {
+    @AppStorage(ReaderPreferences.showTranslationKey) private var showTranslation = true
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("显示中文翻译", isOn: $showTranslation)
+            } footer: {
+                Text("英文文章提供逐段翻译时，在每段原文下方以较淡的样式显示译文。文章没有翻译数据时不受影响。")
+            }
+        }
+        .formStyle(.grouped)
     }
 }

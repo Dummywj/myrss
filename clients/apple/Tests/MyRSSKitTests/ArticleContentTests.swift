@@ -77,3 +77,24 @@ struct ArticleContentTests {
         #expect(ArticleContent.lead(try detail(summary: "只有摘要", html: nil)) == nil)
     }
 }
+
+@Suite("Reader translations")
+struct ReaderTranslationTests {
+    @Test func translationsFollowTheirParagraphsAndSkipGaps() {
+        let html = "<h2>T</h2><p>One</p><p> </p><p>Two <b>bold</b></p><p><img src='x'></p><p>Three</p>"
+        let out = ArticleHTML.interleaveTranslations(in: html, blocks: ["一", nil, "三 <&>"])
+        #expect(out == "<h2>T</h2><p>One</p><p class=\"tr\" lang=\"zh-CN\">一</p><p> </p><p>Two <b>bold</b></p><p><img src='x'></p><p>Three</p><p class=\"tr\" lang=\"zh-CN\">三 &lt;&amp;&gt;</p>")
+        #expect(ArticleHTML.interleaveTranslations(in: html, blocks: []) == html)
+        #expect(ArticleHTML.interleaveTranslations(in: "<p>Solo</p>", blocks: ["甲", "乙"]).hasSuffix("甲</p>"))
+    }
+
+    @Test func detailDecodesOptionalTranslationsAndIgnoresMalformedOnes() throws {
+        func decode(_ extras: String) throws -> ArticleDetail {
+            let base = String(articleJSON().dropLast())
+            return try JSONCoding.decoder().decode(ArticleDetail.self, from: Data((base + #", "content_source":"feed""# + extras + "}").utf8))
+        }
+        #expect(try decode("").translations == nil)
+        #expect(try decode(#", "translation_blocks":["一", null, {"text":"三"}, {"translation":"四"}]"#).translations == ["一", nil, "三", "四"])
+        #expect(try decode(#", "translation_blocks":"nonsense""#).translations == nil)
+    }
+}

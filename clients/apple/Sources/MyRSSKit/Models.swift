@@ -378,11 +378,15 @@ public struct ArticleDetail: Decodable, Sendable, Equatable {
     public let contentHtml: String?
     public let contentText: String?
     public let contentSource: String
+    /// Chinese translation per paragraph of `content_html`, in order; nil entries have no translation.
+    /// The server field name is not final, so decoding is optional and tolerant and does nothing until it ships.
+    public let translations: [String?]?
 
     enum CodingKeys: String, CodingKey {
         case contentHtml = "content_html"
         case contentText = "content_text"
         case contentSource = "content_source"
+        case translations = "translation_blocks"
     }
 
     public init(from decoder: Decoder) throws {
@@ -391,6 +395,18 @@ public struct ArticleDetail: Decodable, Sendable, Equatable {
         contentHtml = try c.decodeIfPresent(String.self, forKey: .contentHtml)
         contentText = try c.decodeIfPresent(String.self, forKey: .contentText)
         contentSource = try c.decode(String.self, forKey: .contentSource)
+        translations = (try? c.decodeIfPresent([TranslationBlock?].self, forKey: .translations))?.map { $0?.text }
+    }
+
+    /// A block is a plain string or an object carrying the text as `text`, `translation` or `zh`.
+    private struct TranslationBlock: Decodable {
+        let text: String?
+        enum Keys: String, CodingKey { case text, translation, zh }
+        init(from decoder: Decoder) throws {
+            if let single = try? decoder.singleValueContainer().decode(String.self) { text = single; return }
+            let c = try decoder.container(keyedBy: Keys.self)
+            text = try [Keys.text, .translation, .zh].lazy.compactMap { try c.decodeIfPresent(String.self, forKey: $0) }.first
+        }
     }
 }
 
