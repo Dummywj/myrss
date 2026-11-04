@@ -202,11 +202,11 @@ public enum ArticleHTML {
         *, *::before, *::after { box-sizing: border-box; }
         html { background: \(readerBackground(dark: dark)); -webkit-text-size-adjust: 100%; overflow-x: hidden; }
         body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
-          font-size: var(--fs); line-height: 1.75; letter-spacing: .015em; text-align: left;
+          font-size: var(--fs); line-height: 1.75; letter-spacing: .015em; text-align: justify;
           color: \(ink); background: \(readerBackground(dark: dark));
           /* about 38em is roughly 38 Chinese or 75 Latin characters per line, centered; narrow screens fill the width */
           width: 100%; max-width: calc(38em + 2 * var(--pad)); margin: 0 auto; padding: .5em var(--pad) 4.5em; overflow-x: hidden;
-          text-wrap: pretty; overflow-wrap: break-word; line-break: strict; text-autospace: normal; text-spacing-trim: space-first;
+          overflow-wrap: break-word; line-break: strict; text-autospace: normal; text-spacing-trim: space-first;
           -webkit-font-smoothing: antialiased; }
         @media (min-width: 700px) { body { font-size: calc(var(--fs) * 1.0588); line-height: 1.85; } }
         /* Source HTML may carry fixed widths; nothing may be wider than the column */
@@ -225,7 +225,7 @@ public enum ArticleHTML {
         @media (max-width: 599px) { table { font-size: .9em; } pre { padding: 12px 14px; } }
         th, td { border: 1px solid \(hairline); padding: .4em .7em; text-align: left; vertical-align: top; } th { background: \(tint); font-weight: 600; }
         tbody tr:nth-child(even) td { background: \(tint); }
-        h1, h2, h3, h4, h5, h6 { line-height: 1.35; margin: 2em 0 .6em; font-weight: 650; letter-spacing: .01em; text-wrap: balance; }
+        h1, h2, h3, h4, h5, h6 { line-height: 1.35; margin: 2em 0 .6em; font-weight: 650; letter-spacing: .01em; text-wrap: balance; text-align: left; }
         h1 { font-size: 1.6em; margin: 1.6em 0 .7em; } h2 { font-size: 1.3em; } h3 { font-size: 1.12em; margin: 1.7em 0 .5em; }
         h4 { font-size: 1em; color: \(muted); margin: 1.5em 0 .4em; } h5, h6 { font-size: .95em; color: \(muted); margin: 1.4em 0 .4em; }
         :is(h1, h2, h3, h4, h5, h6) + :is(h1, h2, h3, h4, h5, h6) { margin-top: .9em; }
