@@ -61,3 +61,16 @@ extension ReaderChromeTracker {
     })();
     """
 }
+
+/// Remembers the last document handed to the web view so chrome changes (same document) never reload it.
+public struct DocumentLoadGate: Equatable, Sendable {
+    private var current: String?
+    public init() {}
+
+    /// True only when `document` differs from the one already loaded.
+    public mutating func shouldLoad(_ document: String) -> Bool {
+        guard current != document else { return false }
+        current = document
+        return true
+    }
+}

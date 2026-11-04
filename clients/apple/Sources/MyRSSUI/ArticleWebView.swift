@@ -21,6 +21,9 @@ struct ArticleWebView: View {
         HTMLWebView(document: ArticleHTML.document(body: ArticleHTML.proxyImages(in: html, baseURL: baseURL), fontSize: fontSize, dark: colorScheme == .dark, lead: lead, embed: embed, header: header, topInset: topInset),
                     embedding: embed != nil, client: connection.client, open: { openURL($0) }, onScroll: onScroll)
             .accessibilityLabel("文章正文")
+        #if os(iOS)
+            .ignoresSafeArea(.container, edges: .top)
+        #endif
     }
 }
 
@@ -42,7 +45,11 @@ private struct HTMLWebView {
         #if os(iOS)
         configuration.allowsInlineMediaPlayback = true
         #endif
+        #if os(iOS)
+        let view = ReaderWebView(frame: .zero, configuration: configuration)
+        #else
         let view = WKWebView(frame: .zero, configuration: configuration)
+        #endif
         view.navigationDelegate = context.coordinator
         view.allowsBackForwardNavigationGestures = false
         context.coordinator.observeScrolling(of: view)
@@ -53,8 +60,7 @@ private struct HTMLWebView {
         coordinator.open = open
         coordinator.onScroll = onScroll
         coordinator.embedding = embedding
-        guard coordinator.document != document else { return }
-        coordinator.document = document
+        guard coordinator.loadGate.shouldLoad(document) else { return }
         coordinator.initialDocument = true
         view.loadHTMLString(document, baseURL: nil)
     }
@@ -67,7 +73,7 @@ private struct HTMLWebView {
         #if os(iOS)
         private var offsetObservation: NSKeyValueObservation?
         #endif
-        var document: String?
+        var loadGate = DocumentLoadGate()
         var initialDocument = true
         var embedding = false
 
@@ -170,5 +176,33 @@ extension HTMLWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView { makeWebView(context: context) }
     func updateUIView(_ view: WKWebView, context: Context) { update(view, coordinator: context.coordinator) }
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) { view.stopLoading(); view.navigationDelegate = nil }
+}
+#endif
+
+#if os(iOS)
+/// Keeps the scroll insets constant while the navigation bar hides and shows. The web view extends under
+/// the bar and reserves a fixed top inset itself, so toggling the bar never changes the safe area,
+/// shifts the content offset, or feeds back into the direction the chrome tracker sees.
+private final class ReaderWebView: WKWebView {
+    private static let navigationBarHeight = 44.0
+    private var appliedInset = 0.0
+
+    override init(frame: CGRect, configuration: WKWebViewConfiguration) {
+        super.init(frame: frame, configuration: configuration)
+        scrollView.contentInsetAdjustmentBehavior = .never
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard let window else { return }
+        let inset = window.safeAreaInsets.top + Self.navigationBarHeight
+        guard inset != appliedInset else { return }
+        let atStart = scrollView.contentOffset.y <= -appliedInset
+        appliedInset = inset
+        scrollView.contentInset.top = inset
+        scrollView.verticalScrollIndicatorInsets.top = inset
+        if atStart { scrollView.contentOffset.y = -inset }
+    }
 }
 #endif
