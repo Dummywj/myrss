@@ -8,6 +8,14 @@ struct ArticleReaderView: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(ReaderPreferences.showTranslationKey) private var showTranslation = true
 
+    @State private var translationOverride: (id: String, show: Bool)?
+
+    private var showingTranslation: Bool {
+        guard model.detail?.availableChineseHTML != nil else { return false }
+        if let translationOverride, translationOverride.id == model.id { return translationOverride.show }
+        return showTranslation
+    }
+
     init(id: String, articles: ArticlesModel, library: LibraryModel) {
         _model = State(initialValue: ArticleDetailModel(id: id, articles: articles))
         self.library = library
@@ -28,7 +36,7 @@ struct ArticleReaderView: View {
                 // A representable's ideal/native size must never become the
                 // viewport's minimum. Allocate the remaining height explicitly.
                 GeometryReader { viewport in
-                    ArticleWebView(html: translated(html, detail), lead: ArticleContent.lead(detail), embed: embed, baseURL: ArticleHTML.browserURL(model.article?.url))
+                    ArticleWebView(html: ArticleHTML.readerBody(html: html), lead: showingTranslation ? nil : ArticleContent.lead(detail), embed: embed, baseURL: ArticleHTML.browserURL(model.article?.url))
                         .frame(width: viewport.size.width, height: viewport.size.height)
                         .clipped()
                 }
@@ -101,12 +109,8 @@ struct ArticleReaderView: View {
         .onDisappear { model.cancelLoading() }
     }
 
-    private func translated(_ html: String, _ detail: ArticleDetail) -> String {
-        return ArticleHTML.readerBody(html: html, blocks: showTranslation ? (detail.translation?.blocks ?? []) : [])
-    }
-
     private func webHTML(_ detail: ArticleDetail, embed: VideoEmbed?) -> String? {
-        if let html = ArticlePresentation.readerHTML(detail: detail) { return html }
+        if let html = ArticlePresentation.readerHTML(detail: detail, showTranslation: showingTranslation) { return html }
         guard embed != nil else { return nil }
         // Videos without a collected body still show the player, with the description below it.
         let text = ArticleContent.introductionText(detail)
@@ -137,6 +141,13 @@ struct ArticleReaderView: View {
                     VStack(alignment: .leading, spacing: 12) { actions(article) }
                 }
                 .buttonStyle(.borderless).controlSize(.small)
+                if model.detail?.availableChineseHTML != nil {
+                    Button(showingTranslation ? "查看原文" : "查看译文") {
+                        translationOverride = (model.id, !showingTranslation)
+                    }
+                    .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityHint("切换当前文章的正文语言")
+                }
             }
         }
     }

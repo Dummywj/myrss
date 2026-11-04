@@ -361,7 +361,8 @@ public enum ArticlePresentation {
         return "动态"
     }
 
-    public static func readerHTML(detail: ArticleDetail) -> String? {
+    public static func readerHTML(detail: ArticleDetail, showTranslation: Bool = false) -> String? {
+        if showTranslation, let html = detail.availableChineseHTML { return html }
         if let html = detail.contentHtml, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return html }
         if let html = detail.article.contentHtml, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return html }
         return nil
@@ -378,11 +379,17 @@ public struct ArticleDetail: Decodable, Sendable, Equatable {
     public let contentHtml: String?
     public let contentText: String?
     public let contentSource: String
+    public let contentHtmlZh: String?
+    public var availableChineseHTML: String? {
+        guard let html = contentHtmlZh, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return html
+    }
     /// Translation indices refer to `data-block-index` attributes in this detail's content HTML.
     public let translation: ArticleTranslation?
 
     enum CodingKeys: String, CodingKey {
         case contentHtml = "content_html"
+        case contentHtmlZh = "content_html_zh"
         case contentText = "content_text"
         case contentSource = "content_source"
         case translation
@@ -392,6 +399,7 @@ public struct ArticleDetail: Decodable, Sendable, Equatable {
         article = try Article(from: decoder)
         let c = try decoder.container(keyedBy: CodingKeys.self)
         contentHtml = try c.decodeIfPresent(String.self, forKey: .contentHtml)
+        contentHtmlZh = try c.decodeIfPresent(String.self, forKey: .contentHtmlZh)
         contentText = try c.decodeIfPresent(String.self, forKey: .contentText)
         contentSource = try c.decode(String.self, forKey: .contentSource)
         translation = try c.decodeIfPresent(ArticleTranslation.self, forKey: .translation)

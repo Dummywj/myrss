@@ -10,20 +10,20 @@ func ee35Detail() throws -> ArticleDetail {
 @Suite("Live reader regression")
 @MainActor
 struct ReaderRegressionTests {
-    @Test func liveDetailPreservesImagesAndInterleavesChinese() throws {
+    @Test func legacyDetailPreservesOriginalAndImagesWithoutInterleaving() throws {
         let detail = try ee35Detail()
         #expect(detail.translation?.status == .done)
         #expect(detail.translation?.blocks.count == 129)
         let source = try #require(ArticlePresentation.readerHTML(detail: detail))
-        let body = ArticleHTML.readerBody(html: source, blocks: detail.translation!.blocks)
-        #expect(body.components(separatedBy: "class=\"tr\"").count - 1 == 128)
-        #expect(body.contains("哇，事情变化真大。"))
+        let body = ArticleHTML.readerBody(html: source)
+        #expect(!body.contains("class=\"tr\""))
+        #expect(body.contains("Wow, things have changed."))
         #expect(body.contains("HN</a> · 5 points"))
         #expect(!body.contains("Points: 5"))
         let proxied = ArticleHTML.proxyImages(in: body, baseURL: ArticleHTML.browserURL(detail.article.url))
         #expect(proxied.components(separatedBy: "src=\"myrss-image:").count - 1 == 18)
         #expect(!proxied.contains("src=\"https://"))
-        #expect(body.contains("</p><p class=\"tr\""))
+        #expect(ArticlePresentation.readerHTML(detail: detail, showTranslation: true) == source)
     }
 
     @Test func legacyFooterIsSmallLinkedMetadataAndUnrelatedProseSurvives() {

@@ -135,9 +135,9 @@ private struct ReaderSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Toggle("显示中文翻译", isOn: $showTranslation)
+                Toggle("英文文章显示中文译文", isOn: $showTranslation)
             } footer: {
-                Text("英文文章提供逐段翻译时，在每段原文下方以较淡的样式显示译文。文章没有翻译数据时不受影响。")
+                Text("英文文章提供完整中文译文时，优先显示译文正文；可在文章标题下切换查看原文。没有译文时显示原文。")
             }
         }
         .formStyle(.grouped)

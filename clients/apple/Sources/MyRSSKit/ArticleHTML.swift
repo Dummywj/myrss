@@ -119,8 +119,8 @@ public enum ArticleHTML {
     /// Reader surface colors, shared with the native reader chrome so the web view blends in.
     public static func readerBackground(dark: Bool) -> String { dark ? "#1c1d21" : "#fbfaf8" }
 
-    public static func readerBody(html: String, blocks: [TranslationBlock] = []) -> String {
-        interleaveTranslations(in: formatHNFooter(in: html), blocks: blocks)
+    public static func readerBody(html: String) -> String {
+        formatHNFooter(in: html)
     }
 
     /// Recognize only the trailing RSS Hacker News metadata, never prose in the article.
@@ -141,51 +141,6 @@ public enum ArticleHTML {
             return html.replacingCharacters(in: range, with: footer)
         }
         return html
-    }
-
-    /// Insert escaped translations after the matching indexed block, including nested source markup.
-    public static func interleaveTranslations(in html: String, blocks: [TranslationBlock]) -> String {
-        var translations: [Int: String] = [:]
-        for block in blocks {
-            guard block.index >= 0, let text = block.translatedText,
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            translations[block.index] = text
-        }
-        guard !translations.isEmpty else { return html }
-        let tags = try! NSRegularExpression(pattern: #"(?is)<!--[\s\S]*?-->|</?([a-z][a-z0-9]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>"#)
-        let indexAttribute = try! NSRegularExpression(pattern: #"(?i)\sdata-block-index\s*=\s*(?:"([0-9]+)"|'([0-9]+)'|([0-9]+)(?=\s|>))"#)
-        let blockTags: Set<String> = ["p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "figcaption"]
-        var stack: [(tag: String, index: Int?)] = []
-        var inserts: [(offset: Int, text: String)] = []
-        for match in tags.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
-            guard let nameRange = Range(match.range(at: 1), in: html),
-                  let range = Range(match.range, in: html) else { continue }
-            let name = html[nameRange].lowercased()
-            guard blockTags.contains(name) else { continue }
-            let tag = String(html[range])
-            if tag.hasPrefix("</") {
-                guard let position = stack.lastIndex(where: { $0.tag == name }) else { continue }
-                let block = stack[position]
-                stack.removeSubrange(position...)
-                if let index = block.index, let text = translations[index] {
-                    inserts.append((NSMaxRange(match.range), "<p class=\"tr\" lang=\"zh-CN\">\(escape(text))</p>"))
-                }
-            } else {
-                var index: Int?
-                if let attribute = indexAttribute.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)) {
-                    for group in 1...3 {
-                        if let value = Range(attribute.range(at: group), in: tag) { index = Int(tag[value]); break }
-                    }
-                }
-                stack.append((name, index))
-            }
-        }
-        var result = html
-        for insert in inserts.reversed() {
-            guard let range = Range(NSRange(location: insert.offset, length: 0), in: result) else { continue }
-            result.insert(contentsOf: insert.text, at: range.lowerBound)
-        }
-        return result
     }
 
     public static func document(body: String, fontSize: Double, dark: Bool, lead: String? = nil,
@@ -211,8 +166,8 @@ public enum ArticleHTML {
         p, ul, ol, pre, blockquote, figure, table { margin-top: 0; margin-bottom: 1.15em; }
         ul, ol { padding-left: 1.6em; } li + li { margin-top: .4em; }
         img, video, svg { max-width: 100%; height: auto; }
-        img { display: block; margin: 1.4em auto; border-radius: 8px; }
-        figure { margin-left: 0; margin-right: 0; } figcaption { color: \(muted); font-size: .85em; text-align: center; margin-top: -.8em; }
+        img { max-width: 75% !important; height: auto !important; display: block; margin: 1.4em auto; border-radius: 8px; }
+        figure { margin-left: 0; margin-right: 0; } figcaption { max-width: 75%; margin-left: auto; margin-right: auto; color: \(muted); font-size: .85em; text-align: center; margin-top: -.8em; }
         table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: .94em; }
         th, td { border: 1px solid \(hairline); padding: .4em .7em; text-align: left; } th { background: \(tint); font-weight: 600; }
         h1, h2, h3, h4, h5, h6 { line-height: 1.35; margin: 1.8em 0 .6em; font-weight: 650; letter-spacing: .01em; text-wrap: balance; } h5, h6 { font-size: .95em; color: \(muted); }
@@ -234,7 +189,6 @@ public enum ArticleHTML {
         tbody tr:nth-child(even) td { background: \(tint); } th, td { vertical-align: top; }
         details { margin: 0 0 1.15em; } summary { cursor: default; font-weight: 600; }
         sup, sub { line-height: 0; } iframe { max-width: 100%; }
-        p.tr { margin: -.55em 0 1.25em; color: \(muted); font-size: .94em; line-height: 1.7; padding-left: .9em; border-left: 2px solid \(hairline); }
         p.lead { font-size: 1.02em; line-height: 1.7; color: \(muted); margin: 0 0 1.6em; padding-bottom: 1.3em; border-bottom: 1px solid \(hairline); }
         .hn-meta { font-size: .78em; color: \(muted); border-top: 1px solid \(hairline); padding-top: 1em; margin-top: 2em; }
         .hn-meta a { color: inherit; }
