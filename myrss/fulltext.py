@@ -7,6 +7,7 @@ from urllib.robotparser import RobotFileParser
 
 from lxml import html as lxml_html
 from readability import Document
+from readability.readability import Unparseable
 from sqlalchemy import and_, func, or_
 
 from myrss.aggregator import article_url, footer, hn_item, self_post_body, stub
@@ -67,7 +68,15 @@ def summary_candidate_filter(article):
 
 def complete_body(content, document):
     """Prefer a plausible single semantic article without readability's pruning."""
-    fallback = document.summary(html_partial=True, keep_all_images=True)
+    try:
+        fallback = document.summary(html_partial=True, keep_all_images=True)
+    except Unparseable as exc:
+        if not isinstance(exc.__context__, LookupError):
+            raise
+        # Malformed charset declarations can accidentally contain data-URI text.
+        # Retry only this decoder failure, leaving ordinary extraction failures visible.
+        content = content.decode("utf-8", errors="replace")
+        fallback = Document(content).summary(html_partial=True, keep_all_images=True)
     root = lxml_html.fromstring(content)
     articles = root.xpath("//article")
     if len(articles) != 1:

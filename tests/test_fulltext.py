@@ -496,3 +496,12 @@ def test_semantic_article_keeps_aside_details_code_and_responsive_images():
         assert url in body
     assert "Site navigation" not in body and "Outside footer" not in body
     assert "bad()" not in body and "onerror" not in body
+
+
+def test_malformed_charset_declaration_does_not_prevent_extraction():
+    page = PAGE.replace(b"<html>", b'<html><head><meta charset="utf-8,%3csvg width="></head>')
+    worker, _, _ = extractor(page=page)
+    result = worker.enrich(entry())
+    assert result["fulltext_error"] is None
+    assert BODY in result["content_text"]
+    assert "https://example.com/photo.jpg" in result["content_html"]
