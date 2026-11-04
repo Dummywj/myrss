@@ -71,7 +71,7 @@ CLI 校验浏览器目标为白名单内的公网 HTTP(S) 地址，切换时使�
 .venv/bin/alembic check
 ```
 
-依赖版本固定在 `requirements.lock`，包含开发验证工具。测试使用独立的 `myrss_test` 数据库并在每个用例前清空该测试库中的业务表，不清空运行库。可用 `MYRSS_TEST_DATABASE_URL` 指定专用数据库，但库名必须以 `_test` 结尾。
+依赖版本及其下载哈希固定在 `requirements.lock`，包含开发验证工具。修改 `pyproject.toml` 的依赖后，使用 `uv pip compile --generate-hashes --extra dev --python-version 3.12 --constraint requirements.lock --no-annotate --output-file requirements.lock pyproject.toml` 更新锁文件并保留现有版本；镜像构建会检查依赖关系并导入所有运行依赖。测试使用独立的 `myrss_test` 数据库并在每个用例前清空该测试库中的业务表，不清空运行库。可用 `MYRSS_TEST_DATABASE_URL` 指定专用数据库，但库名必须以 `_test` 结尾。
 
 当前检查覆盖健康状态、OpenAPI、认证与撤销、Worker 心跳、OPML 导入与去重、分组、任务复用、定时调度、夏令时、RSS / Atom 解析、正文净化、增量更新、条件请求、重试、部分失败、租约恢复与过期结果隔离、文章分页、阅读状态和用户权限。
 
