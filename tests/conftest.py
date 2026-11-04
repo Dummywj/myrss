@@ -78,3 +78,9 @@ def auth(db):
 def offline_translation(monkeypatch):
     # Never spend host provider credentials during database/API tests.
     monkeypatch.setattr("myrss.translation.credentials", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def offline_precheck(monkeypatch):
+    # Browser protocol tests never use host session cookies or external HTTP.
+    monkeypatch.setattr("myrss.precheck.precheck.check", lambda *args: ("unsupported", 0))

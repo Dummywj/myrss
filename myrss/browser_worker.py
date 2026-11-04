@@ -4,6 +4,7 @@ import logging
 import signal
 import threading
 import uuid
+from datetime import timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -44,6 +45,24 @@ def execute_browser_task(claimed, runner=None):
                 .limit(2000)
             )
         )
+    from myrss.precheck import precheck
+
+    decision, retry = precheck.check(target, watermark)
+    log.info("precheck_task task_id=%s decision=%s", task_id, decision)
+    if decision == "skip":
+        complete_task(claimed, None, {"unchanged": True}, None, mode="browser")
+        return
+    if decision == "defer":
+        with Session(engine()) as db:
+            task = db.scalar(select(FeedTask).where(FeedTask.id == task_id).with_for_update())
+            if task and task.generation == generation and task.status == "running":
+                task.status = "queued"
+                task.attempts -= 1
+                task.lease_until = None
+                task.available_at = now() + timedelta(seconds=retry)
+                db.commit()
+        return
+    log.info("browser_dispatched task_id=%s reason=%s", task_id, decision)
     error = parsed = report = None
     try:
         task = make_task(

@@ -99,3 +99,28 @@
 先停宿主用户服务等清理；API/RSS Worker 的 enabled 恢复 false，部署检出/镜像恢复记录的旧版本。旧代码恢复前，对未终结 browser queued/running 任务用受审查事务明确 failed 并推进代次，避免旧 Worker 重新领取未知结果；不删除订阅、文章或阅读状态，不自动重试。没有 schema downgrade。仅回滚宿主代码时，current 与 venv 的项目包均恢复至同一旧 release。
 
 边界仍为 top_level_pre_post_only，不保证事前拦截子资源/中间重定向或 DNS rebinding。原生 fresh-only/原子所有权、证据和候选持久化恢复、完整媒体策略及一般真实性验证仍待后续实现。
+
+## Lightweight update pre-check (host worker)
+
+The host browser worker checks Bilibili video publication times using WBI-signed
+`/x/space/wbi/arc/search` (key from `/x/web-interface/nav`) and Zhihu member
+`/api/v4/members/{slug}/{answers,articles,pins}` using the authenticated session. Signing reuses
+the algorithm/permutation from the installed bilibili_api.utils.network module.
+Credentials remain in host-only `~/.config/myrss/cli/{bilibili,zhihu}.json`, mode
+0600; no credentials are mounted into Docker or passed to the browser agent.
+Queued FeedTasks are lightweight scheduling placeholders: the gate runs before
+any browser runner/LLM dispatch, after claim fencing and outside DB transactions.
+
+Latest timestamps <= the trusted browser watermark (including collect_since) mark
+the check successful with zero articles. An absent boundary requires collection.
+Zhihu checks the latest authored answer, article and pin (created order, limit 1);
+all three checks must succeed before an unchanged result can suppress collection. Malformed/unknown API
+responses fail open to browser collection. HTTP redirects are refused to prevent
+cookie forwarding. Each platform has one request at a time and 1–2 seconds of
+jitter between calls, including the WBI nav request. HTTP 403/412/429 and Bilibili
+risk codes open a 30-minute circuit; errors/circuit-open calls allow one fallback
+per platform per minute. Other tasks are deferred with released leases rather
+than failed or incorrectly marked unchanged. Gate state is process-local; the
+single production host worker owns browser execution and a service restart resets
+circuit/fallback state. Logs include platform, decision and sanitized reason only;
+task dispatch/skip logs correlate to FeedTask IDs. No response/cookie is logged.
