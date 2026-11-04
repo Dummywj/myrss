@@ -429,6 +429,8 @@ def store_entries(db, feed_id, entries, *, match_url=False):
     )
     new_count = 0
     for entry in entries:
+        if entry.get("platform") == "zhihu" and entry.get("content_type") == "upvote":
+            continue
         if match_url:
             date = entry.get("published_at")
             if date is not None and (

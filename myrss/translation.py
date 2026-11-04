@@ -22,6 +22,7 @@ from myrss.models import Article, FeedTask, Job, JobItem, TranslationBudget, Tra
 from myrss.schedule import latest_slot
 from myrss.translation_dom import MARKER, prepare, render, validate_markers
 from myrss.translation_dom import fingerprint as dom_fingerprint
+from myrss.zh_spacing import space_zh_html, space_zh_marked, space_zh_text, space_zh_translation
 
 DetectorFactory.seed = 0
 TAGS = {"p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "figcaption"}
@@ -123,6 +124,9 @@ def request_batch(batch, key, usage_callback=None):
                 'into idiomatic Chinese while keeping marker order. Avoid English grammatical '
                 'calques, unnecessary pronouns and mechanical literal wording. Use cohesive, '
                 'polished Chinese prose; keep technical terms in English when idiomatic. '
+                'Put exactly one space between CJK characters and adjacent Latin letters or digits '
+                '(for example, 使用 AI 工具 and 3000 美元), including across slot markers. '
+                'Preserve URLs and code unchanged. '
                 'For example, [[N0]]This keeps the [[/N0]][[N1]]reading experience[[/N1]]'
                 '[[N2]] fast and predictable.[[/N2]] should become '
                 '[[N0]]这样，[[/N0]][[N1]]阅读体验[[/N1]][[N2]]就能保持流畅稳定。[[/N2]]。 '
@@ -179,7 +183,7 @@ def validate(value, batch):
         prose = MARKER.sub("", translated)
         if re.search(r"(?:[A-Za-z][A-Za-z'’-]*[ ,;:]+){7,}[A-Za-z]", prose):
             raise ValueError("untranslated English prose")
-        result[index] = translated.strip()
+        result[index] = space_zh_marked(translated.strip())
     if set(result) != {b["index"] for b in batch}:
         raise ValueError("indices mismatch")
     return result
@@ -226,7 +230,7 @@ def translate_blocks(blocks, key, sender=None):
                     time.sleep(attempt + 1)
     for index, indices in parts.items():
         if all(part in completed for part in indices):
-            result[index]["translated_text"] = "\n".join(completed[part] for part in indices)
+            result[index]["translated_text"] = space_zh_text("\n".join(completed[part] for part in indices))
     return result
 
 
@@ -312,7 +316,7 @@ def translate_document(blocks, key, title, sender=None):
                 for row in batch:
                     target = result[row["index"]]
                     target["translated_marked"] = values[row["index"]]
-                    target["translated_text"] = MARKER.sub("", values[row["index"]])
+                    target["translated_text"] = space_zh_text(MARKER.sub("", values[row["index"]]))
                 previous_chinese = " ".join(values.values())[-1500:]
                 break
             except BudgetExceeded:
@@ -337,7 +341,7 @@ def detail_translation(article):
                 block["translated_text"] = translated["source_text"]
     return {"content_html": annotated,
             "content_html_zh": article.content_html_zh if cached["status"] == "done" else None,
-            "title_zh": article.title_zh,
+            "title_zh": space_zh_text(article.title_zh),
             "translation": {"lang": cached["lang"], "status": cached["status"], "blocks": legacy}}
 
 
@@ -390,14 +394,15 @@ def run_translation(run_id, limit, feed_id=None, key=None):
                         "blocks": blocks,
                     }
                     db.commit()  # Persist pending state; each provider request reserves spend separately.
-                    translated = translate_document(blocks, key, article.title)
+                    translated = space_zh_translation({"blocks": translate_document(blocks, key, article.title)})["blocks"]
                     db.expire_all()
                     article = db.get(Article, ident)
                     if article and dom_fingerprint(article.content_html) == fingerprint:
                         state = status(translated)
                         if state == "failed" and any(b.get("budget_exhausted") for b in translated):
                             state = "pending"
-                        article.content_html_zh = (render(article.content_html, translated)
+                        article.title_zh = space_zh_text(article.title_zh)
+                        article.content_html_zh = (space_zh_html(render(article.content_html, translated))
                                                    if state == "done" else None)
                         article.translation = {
                             "fingerprint": fingerprint, "lang": "zh-CN", "status": state,
