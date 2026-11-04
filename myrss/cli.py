@@ -87,7 +87,7 @@ def main():
     fulltext.add_argument("--limit", type=int, default=100)
     translation = commands.add_parser("translation-backfill", help="Admin: translate existing English articles")
     translation.add_argument("--feed-id")
-    translation.add_argument("--limit", type=int, default=20)
+    translation.add_argument("--limit", type=int, default=0, help="0: all English articles, daily budget applies")
     mode_command = commands.add_parser("feed-mode")
     mode_command.add_argument("feed")
     mode_command.add_argument("--mode", choices=("rss", "browser"), required=True)
@@ -103,8 +103,8 @@ def main():
 
         from myrss.translation import backfill
 
-        if not 1 <= args.limit <= 10000:
-            parser.error("--limit must be between 1 and 10000")
+        if args.limit < 0:
+            parser.error("--limit must be nonnegative")
         print(json.dumps(backfill(feed_id=args.feed_id, limit=args.limit)))
         return
     if args.command == "fulltext-backfill":

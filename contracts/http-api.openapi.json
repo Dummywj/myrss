@@ -12591,6 +12591,28 @@
             "type": "boolean",
             "title": "Is Starred"
           },
+          "content_html_zh": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Html Zh"
+          },
+          "title_zh": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Zh"
+          },
           "translation": {
             "anyOf": [
               {

@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 from sqlalchemy import select
@@ -11,6 +12,7 @@ from myrss.translation import (
     run_translation,
     split_blocks,
     translate_blocks,
+    translate_document,
     validate,
 )
 from myrss.worker import claim_task, execute_task
@@ -31,7 +33,14 @@ def make_article(db, body=HTML):
 
 
 def fake_sender(batch, key):
-    return {"blocks": [{"index": b["index"], "translated_text": "研究结果及其意义。"} for b in batch]}
+    return {"blocks": [{"index": b["index"], "translated_text": (
+        re.sub(r"(\[\[N\d+\]\]).*?(\[\[/N\d+\]\])", r"\1研究结果及其意义。\2",
+               b["source_text"], flags=re.S) if "[[N" in b["source_text"] else "研究结果及其意义。"
+    )} for b in batch]}
+
+
+def translated_rows(blocks, *args):
+    return translate_document(blocks, 'fake', 'Title', sender=fake_sender)
 
 
 def test_blocks_nested_code_links_and_stable_indices():
@@ -78,11 +87,11 @@ def test_cache_budget_content_invalidation_and_retry(db, monkeypatch):
     article = make_article(db)
     calls = []
 
-    def translate(blocks, key):
+    def translate(blocks, key, title):
         calls.append(blocks)
-        return [{**b, 'translated_text': '中文译文'} for b in blocks]
+        return translated_rows(blocks)
 
-    monkeypatch.setattr('myrss.translation.translate_blocks', translate)
+    monkeypatch.setattr('myrss.translation.translate_document', translate)
     assert run_translation('slot', 1, key='fake')['done'] == 1
     assert run_translation('slot', 1, key='fake')['done'] == 0
     db.refresh(article)
@@ -92,7 +101,7 @@ def test_cache_budget_content_invalidation_and_retry(db, monkeypatch):
     assert 'data-block-index="0"' in detail['content_html']
     article.content_html = '<p>' + BODY * 2 + '</p>'
     db.commit()
-    assert detail_translation(article) == {'translation': None}
+    assert detail_translation(article) == {'translation': None, 'content_html_zh': None, 'title_zh': None}
     run_translation('slot', 1, key='fake')
     db.refresh(article)
     assert article.translation['status'] == 'pending'
@@ -107,12 +116,13 @@ def test_failures_and_partial_retry_only_missing_blocks(db, monkeypatch):
     monkeypatch.setattr('myrss.translation.time.sleep', lambda _: None)
     monkeypatch.setattr('myrss.translation.request_batch', fake_sender)
     import myrss.translation as module
-    original = module.translate_blocks
-    monkeypatch.setattr(module, 'translate_blocks', lambda b, k: original(b, k, fake_sender))
+    original = module.translate_document
+    monkeypatch.setattr(module, 'translate_document', lambda b, k, t: original(b, k, t, fake_sender))
     run_translation('first', 1, key='fake')
     db.refresh(article)
     cached = article.translation
     cached['blocks'][1]['translated_text'] = None
+    cached['blocks'][1].pop('translated_marked', None)
     article.translation = {**cached, 'status': 'partial'}
     db.commit()
     requested = []
@@ -121,7 +131,7 @@ def test_failures_and_partial_retry_only_missing_blocks(db, monkeypatch):
         requested.extend(b['index'] for b in batch)
         return fake_sender(batch, key)
 
-    monkeypatch.setattr(module, 'translate_blocks', lambda b, k: original(b, k, sender))
+    monkeypatch.setattr(module, 'translate_document', lambda b, k, t: original(b, k, t, sender))
     assert run_translation('second', 1, key='fake')['done'] == 1
     assert requested == [1]
 
@@ -131,8 +141,7 @@ def test_scheduled_after_extraction_manual_and_read_are_free(client, auth, db, m
                                json={'feed_url': 'https://example.com/feed'}).json()
     sub = db.get(Subscription, subscription['id'])
     monkeypatch.setattr('myrss.translation.credentials', lambda: 'fake')
-    monkeypatch.setattr('myrss.translation.translate_blocks',
-                        lambda blocks, key: [{**b, 'translated_text': '中文'} for b in blocks])
+    monkeypatch.setattr('myrss.translation.translate_document', translated_rows)
     rss = ('<rss version="2.0"><channel><title>Blog</title><item><guid>1</guid>'
            '<title>Title</title><description>' + BODY + '</description>'
            '</item></channel></rss>').encode()
@@ -207,24 +216,23 @@ def test_global_budget_across_feeds_and_stale_response(db, monkeypatch):
                      content_html=HTML, content_source='feed')
     db.add(second)
     db.commit()
-    monkeypatch.setattr('myrss.translation.translate_blocks',
-                        lambda b, k: [{**v, 'translated_text': '中文'} for v in b])
+    monkeypatch.setattr('myrss.translation.translate_document', translated_rows)
     assert run_translation('shared', 1, first.feed_id, key='fake')['done'] == 1
     assert run_translation('shared', 1, second.feed_id, key='fake')['done'] == 0
     db.refresh(second)
     assert second.translation['status'] == 'pending'
 
-    def changing(blocks, key):
+    def changing(blocks, key, title):
         with Session(engine()) as other:
             article = other.get(Article, second.id)
             article.content_html = '<p>' + BODY * 3 + '</p>'
             other.commit()
         return [{**v, 'translated_text': '旧译文'} for v in blocks]
 
-    monkeypatch.setattr('myrss.translation.translate_blocks', changing)
+    monkeypatch.setattr('myrss.translation.translate_document', changing)
     assert run_translation('new', 1, second.feed_id, key='fake')['done'] == 0
     db.refresh(second)
-    assert detail_translation(second) == {'translation': None}
+    assert detail_translation(second) == {'translation': None, 'content_html_zh': None, 'title_zh': None}
 
 
 def test_provider_preserves_numeric_and_name_labels():
@@ -235,3 +243,170 @@ def test_provider_preserves_numeric_and_name_labels():
     with pytest.raises(ValueError):
         validate({'blocks': [{'index': 0, 'translated_text': BODY}]},
                  [{'index': 0, 'source_text': BODY}])
+
+
+def test_full_dom_images_inline_table_bare_text_and_code():
+    from lxml import html
+
+    from myrss.translation_dom import prepare, render
+
+    content = ('Opening words <a href="/start">link label</a>'
+               '<h2>A heading</h2><p>Hello <em>beautiful world</em>!'
+               '<picture><source srcset="a.webp"><img src="a.png" width="42"></picture>'
+               'After image <code>print("English code")</code> final words.</p>'
+               '<figure><img src="b.png"><figcaption>Photo caption</figcaption></figure>'
+               '<table><tr><th>Column</th><td>A cell</td></tr></table>'
+               '<ul><li>First item<ul><li>Nested item</li></ul></li></ul>'
+               '<pre>Untouched English code</pre><!-- retained -->')
+    _, blocks, _ = prepare(content)
+    translated = translate_document(blocks, 'fake', 'Article title', sender=fake_sender)
+    output = render(content, translated)
+    original = html.fragment_fromstring(content, create_parent='div')
+    chinese = html.fragment_fromstring(output, create_parent='div')
+    assert [(e.tag, dict(e.attrib)) for e in original.iter() if isinstance(e.tag, str)] == [
+        (e.tag, dict(e.attrib)) for e in chinese.iter() if isinstance(e.tag, str)]
+    assert chinese.xpath('//pre/text()') == original.xpath('//pre/text()')
+    assert chinese.xpath('//code/text()') == original.xpath('//code/text()')
+    assert 'After image' not in output and 'Opening words' not in output
+    assert '[[N' not in output
+    assert chinese.xpath('//p/picture/following-sibling::code')
+
+
+def test_placeholder_validation_and_leftover_english():
+    from myrss.translation_dom import validate_markers
+
+    source = '[[N0]]Hello [[/N0]][[N1]]world[[/N1]]'
+    assert validate_markers(source, '[[N0]]你好[[/N0]][[N1]]世界[[/N1]]') == {0: '你好', 1: '世界'}
+    for bad in ('[[N0]]你好[[/N0]]', '[[N1]]世界[[/N1]][[N0]]你好[[/N0]]',
+                '[[N0]][[/N0]][[N1]]世界[[/N1]]',
+                'Extra [[N0]]你好[[/N0]][[N1]]世界[[/N1]]'):
+        with pytest.raises(ValueError):
+            validate_markers(source, bad)
+    with pytest.raises(ValueError, match='English prose'):
+        validate({'blocks': [{'index': 0, 'translated_text': '中文。 ' + BODY}]},
+                 [{'index': 0, 'source_text': BODY}])
+
+
+def test_full_document_no_length_cap_context_and_retry(monkeypatch):
+    from myrss.translation_dom import prepare, render
+
+    monkeypatch.setattr('myrss.translation.time.sleep', lambda _: None)
+    content = '<h2>Heading</h2><p>' + BODY * 500 + '</p>'
+    _, blocks, _ = prepare(content)
+    calls = []
+
+    def sender(batch, key):
+        calls.append(batch)
+        assert all(b['article_title'] == 'English title' for b in batch)
+        if len(calls) == 1:
+            return {'blocks': []}
+        return fake_sender(batch, key)
+
+    translated = translate_document(blocks, 'fake', 'English title', sender=sender)
+    assert all(b['translated_text'] for b in translated)
+    assert len(calls) > 4 and calls[-1][0]['previous_context']
+    assert BODY not in render(content, translated)
+    assert sum(len(b['source_text']) for b in blocks) == len('Heading' + BODY * 500)
+
+
+def test_daily_ceiling_is_shared_durable_and_counts_failed_requests(db, monkeypatch):
+    from myrss.config import settings
+    from myrss.models import TranslationBudget
+    from myrss.translation import BudgetExceeded, budgeted_request, request_cost
+
+    batch = [{'index': 0, 'source_text': BODY}]
+    cost = request_cost(batch)
+    monkeypatch.setattr(settings(), 'translation_daily_usd', cost * 1.5)
+    calls = []
+
+    def failed(*args, **kwargs):
+        calls.append(1)
+        raise RuntimeError('offline provider')
+
+    monkeypatch.setattr('myrss.translation.request_batch', failed)
+    with pytest.raises(RuntimeError):
+        budgeted_request(batch, 'fake')
+    with pytest.raises(BudgetExceeded):
+        budgeted_request(batch, 'fake')
+    assert len(calls) == 1
+    assert db.scalar(select(TranslationBudget)).reserved_usd == pytest.approx(cost)
+
+
+def test_detail_full_body_status_and_stale_geometry(client, auth, db, monkeypatch):
+    subscription = client.post('/api/v1/subscriptions', headers=auth,
+                               json={'feed_url': 'https://example.com/feed'}).json()
+    feed_id = db.get(Subscription, subscription['id']).feed_id
+    article = Article(feed_id=feed_id, dedupe_key='full', title='English title', summary='',
+                      content_html=f'<p>{BODY}</p><img src="first.png">', content_source='feed')
+    db.add(article)
+    db.commit()
+    monkeypatch.setattr('myrss.translation.translate_document', translated_rows)
+    assert run_translation('unlimited', 0, key='fake')['done'] == 1
+    payload = client.get('/api/v1/articles/' + article.id, headers=auth).json()
+    assert payload['content_html_zh'] and 'first.png' in payload['content_html_zh']
+    assert payload['title'] == 'English title' and payload['title_zh'] is None
+    assert payload['translation']['status'] == 'done'
+    db.refresh(article)
+    article.content_html = article.content_html.replace('first.png', 'second.png')
+    db.commit()
+    stale = client.get('/api/v1/articles/' + article.id, headers=auth).json()
+    assert stale['content_html_zh'] is None and stale['translation'] is None
+
+
+def test_provider_usage_releases_unused_reservation(db, monkeypatch):
+    from myrss.config import settings
+    from myrss.models import TranslationBudget
+    from myrss.translation import budgeted_request
+
+    def sender(batch, key, usage_callback):
+        usage_callback({'prompt_tokens': 100, 'completion_tokens': 200})
+        return fake_sender(batch, key)
+
+    monkeypatch.setattr('myrss.translation.request_batch', sender)
+    budgeted_request([{'index': 0, 'source_text': BODY}], 'fake')
+    config = settings()
+    actual = (100 * config.translation_input_usd_per_million
+              + 200 * config.translation_output_usd_per_million) / 1_000_000
+    assert db.scalar(select(TranslationBudget)).reserved_usd == pytest.approx(actual)
+
+
+def test_default_slot_has_no_twenty_article_cap(db, monkeypatch):
+    first = make_article(db)
+    for number in range(21):
+        db.add(Article(feed_id=first.feed_id, dedupe_key=str(number + 2), title='Title',
+                       summary='', content_html=HTML, content_source='feed'))
+    db.commit()
+    monkeypatch.setattr('myrss.translation.translate_document', translated_rows)
+    from myrss.config import settings
+    assert settings().translation_max_articles == 0
+    assert run_translation('all', 0, key='fake')['done'] == 22
+
+
+def test_budget_exhaustion_never_exposes_incomplete_chinese_body(db, monkeypatch):
+    from myrss.translation import BudgetExceeded
+
+    article = make_article(db)
+
+    def exhausted(*args, **kwargs):
+        raise BudgetExceeded()
+
+    monkeypatch.setattr('myrss.translation.budgeted_request', exhausted)
+    assert run_translation('budget', 0, key='fake')['pending'] == 1
+    db.refresh(article)
+    assert article.content_html_zh is None
+    assert detail_translation(article)['translation']['status'] == 'pending'
+    monkeypatch.setattr('myrss.translation.translate_document', translated_rows)
+    assert run_translation('resume', 0, key='fake')['done'] == 1
+
+
+def test_dom_chunks_follow_reading_order_and_include_comment_tails():
+    from myrss.translation_dom import prepare, render
+
+    content = ('Opening<p>First <em>emphasized</em> tail.</p>Between'
+               '<ul><li>Outer<ul><li>Inner</li></ul>After nested</li></ul>'
+               '<!-- comment -->Closing')
+    _, blocks, _ = prepare(content)
+    assert ''.join(b['source_text'] for b in blocks) == (
+        'OpeningFirst emphasized tail.BetweenOuterInnerAfter nestedClosing')
+    translated = translate_document(blocks, 'fake', 'Title', sender=fake_sender)
+    assert 'Closing' not in render(content, translated)

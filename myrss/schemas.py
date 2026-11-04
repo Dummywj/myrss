@@ -119,6 +119,8 @@ class TranslationOut(BaseModel):
 
 
 class ArticleDetail(ArticleOut):
+    content_html_zh: str | None = None
+    title_zh: str | None = None
     translation: TranslationOut | None = None
     content_html: str | None
     content_text: str | None

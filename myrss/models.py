@@ -205,6 +205,8 @@ class Article(Base):
     media_kind: Mapped[str | None] = mapped_column(String(16))
     platform: Mapped[str | None] = mapped_column(String(64))
     content_type: Mapped[str | None] = mapped_column(String(64))
+    content_html_zh: Mapped[str | None] = mapped_column(Text)
+    title_zh: Mapped[str | None] = mapped_column(Text)
     translation: Mapped[dict | None] = mapped_column(JSON)
     fulltext_error: Mapped[dict | None] = mapped_column(JSON)
     content_extent: Mapped[str | None] = mapped_column(String(16))
@@ -225,3 +227,9 @@ class TranslationRun(Base):
     __tablename__ = "translation_runs"
     id: Mapped[str] = mapped_column(String(80), primary_key=True)
     articles: Mapped[int] = mapped_column(default=0)
+
+
+class TranslationBudget(Base):
+    __tablename__ = "translation_budgets"
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)
+    reserved_usd: Mapped[float] = mapped_column(default=0.0)

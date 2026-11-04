@@ -11,7 +11,10 @@ class Settings(BaseSettings):
     deepseek_api_key: SecretStr | None = None
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-v4-pro"
-    translation_max_articles: int = Field(default=20, ge=0, le=10000)
+    translation_max_articles: int = Field(default=0, ge=0)
+    translation_daily_usd: float = Field(default=1.0, ge=0)
+    translation_input_usd_per_million: float = Field(default=1.32, gt=0)
+    translation_output_usd_per_million: float = Field(default=3.96, gt=0)
     translation_max_chars: int = Field(default=24000, ge=1000, le=100000)
     allowed_origins: list[str] = []
     browser_target_hosts: list[str] = [
