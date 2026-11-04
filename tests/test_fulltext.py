@@ -344,3 +344,115 @@ def test_article_transport_never_uses_trusted_rsshub_channel(monkeypatch):
     monkeypatch.setattr('myrss.collector.resolved_addresses', public_resolver)
     with pytest.raises(FetchError, match='test stops'):
         fetch('https://rsshub.app/zhihu/people/activities/test', public_only=True)
+
+
+HN_STUB = '''<p>Article URL: <a href="https://example.com/posts/1">https://example.com/posts/1</a></p>
+<p>Comments URL: <a href="https://news.ycombinator.com/item?id=123">https://news.ycombinator.com/item?id=123</a></p>
+<p>Points: 42</p><p># Comments: 7</p>'''
+
+
+def hn_entry(url="https://example.com/posts/1", extent="full"):
+    from myrss.collector import plain
+
+    return {**entry(), "url": url, "content_html": HN_STUB, "content_text": plain(HN_STUB),
+            "summary": plain(HN_STUB), "content_extent": extent}
+
+
+@pytest.mark.parametrize("extent", [None, "full", "summary"])
+def test_hn_stub_external_url_footer_and_snippet(extent):
+    worker, calls, _ = extractor()
+    value = worker.enrich(hn_entry(extent=extent))
+    assert calls[-1] == "https://example.com/posts/1"
+    assert value["content_extent"] == "full"
+    assert value["summary"].startswith("Original")
+    assert "Article URL:" not in value["content_html"]
+    assert 'Points: 42' in value["content_html"]
+    assert 'item?id=123' in value["content_html"]
+    assert "Points:" not in value["content_text"]
+
+
+@pytest.mark.parametrize("url", [None, "https://news.ycombinator.com/item?id=123"])
+def test_hn_article_url_fallback(url):
+    worker, calls, _ = extractor()
+    assert worker.enrich(hn_entry(url))["content_source"] == "web"
+    assert calls[-1] == "https://example.com/posts/1"
+
+
+def test_content_encoded_link_metadata_is_not_full():
+    rss = RSS.replace(b'<rss version="2.0">', b'<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">')
+    rss = rss.replace(b'</item>', ('<content:encoded><![CDATA[' + HN_STUB + ']]></content:encoded></item>').encode())
+    assert parse_feed(rss, "https://hnrss.org/frontpage")["entries"][0]["content_extent"] == "summary"
+
+
+@pytest.mark.parametrize("title", ["Ask HN: A question", "Show HN: My project"])
+def test_hn_self_posts_extract_only_item_text(title):
+    value = hn_entry("https://news.ycombinator.com/item?id=123")
+    value["content_html"] = HN_STUB.replace("https://example.com/posts/1", value["url"])
+    page = b'<html><div class="toptext">My short question?</div><table><tr><td>Comment must not be body</td></tr></table></html>'
+    worker, calls, _ = extractor(page=page)
+    result = worker.enrich({**value, "title": title})
+    assert calls[-1] == value["url"]
+    assert result["content_text"] == "My short question?"
+    assert result["content_extent"] == "full"
+
+
+def test_empty_hn_self_post_does_not_extract_comments():
+    value = hn_entry("https://news.ycombinator.com/item?id=123")
+    value["content_html"] = HN_STUB.replace("https://example.com/posts/1", value["url"])
+    worker, _, _ = extractor(page=PAGE)
+    assert worker.enrich(value)["fulltext_error"]["code"] == "hn_item_empty"
+
+
+def test_link_dense_aggregator_stub_and_real_prose():
+    from myrss.aggregator import stub
+
+    assert stub('<p><a href="https://example.com">An article link with details</a> · 42</p>')
+    assert not stub('<p>' + BODY + '<a href="https://example.com">source</a></p>')
+
+
+def test_hn_backfill_full_misclassified_stub_and_refresh(client, auth, db, monkeypatch):
+    from myrss.fulltext_backfill import backfill
+    from myrss.worker import preserve_extracted_body
+
+    sub = client.post('/api/v1/subscriptions', headers=auth,
+                      json={"feed_url": "https://hnrss.org/frontpage"}).json()
+    subscription = db.get(Subscription, sub["id"])
+    article = Article(feed_id=subscription.feed_id, **hn_entry())
+    db.add(article)
+    db.commit()
+    worker, _, _ = extractor()
+    monkeypatch.setattr('myrss.fulltext_backfill.extractor', worker)
+    assert backfill(feed_id=subscription.feed_id) == {"succeeded": 1, "failed": 0}
+    db.refresh(article)
+    assert article.summary.startswith("Original")
+    update = preserve_extracted_body(db, article.feed_id, hn_entry(extent="summary"))
+    assert update["summary"].startswith("Original")
+    assert 'content_html' not in update
+    # Also repair list display for articles extracted before this fix.
+    article.summary = hn_entry()["summary"]
+    db.commit()
+    listing = client.get('/api/v1/articles', headers=auth).json()["items"][0]
+    detail = client.get('/api/v1/articles/' + article.id, headers=auth).json()
+    assert listing["summary"].startswith("Original")
+    assert BODY in detail["content_html"]
+
+
+def test_backfill_limit_ignores_full_prose_with_links(db, monkeypatch):
+    from myrss.fulltext_backfill import backfill
+
+    feed = Feed(feed_url="https://hnrss.org/frontpage")
+    db.add(feed)
+    db.flush()
+    full = Article(feed_id=feed.id, **{**entry(), "content_extent": "full",
+                   "content_html": '<p>' + BODY + '<a href="https://example.com">Source</a></p>'})
+    db.add(full)
+    db.commit()
+    target = Article(feed_id=feed.id, **{**hn_entry(), "dedupe_key": "target"})
+    db.add(target)
+    db.commit()
+    worker, _, _ = extractor()
+    monkeypatch.setattr('myrss.fulltext_backfill.extractor', worker)
+    assert backfill(feed_id=feed.id, limit=1) == {"succeeded": 1, "failed": 0}
+    db.refresh(target)
+    db.refresh(full)
+    assert target.content_source == "web" and full.content_source == "feed"

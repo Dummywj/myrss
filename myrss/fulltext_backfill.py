@@ -11,14 +11,18 @@ from myrss.models import Article
 def backfill(*, feed_id=None, limit=100):
     with Session(engine()) as db:
         query = (
-            select(Article.id)
+            select(Article)
             .where(summary_candidate_filter(Article))
             .order_by(Article.first_seen_at, Article.id)
-            .limit(limit)
         )
         if feed_id:
             query = query.where(Article.feed_id == feed_id)
-        ids = list(db.scalars(query))
+        ids = []
+        for article in db.scalars(query).yield_per(100):
+            if summary_candidate(article.__dict__):
+                ids.append(article.id)
+                if len(ids) >= limit:
+                    break
     succeeded = failed = 0
     for ident in ids:
         with Session(engine()) as db:
@@ -44,6 +48,7 @@ def backfill(*, feed_id=None, limit=100):
             if article is None or not summary_candidate(article.__dict__):
                 continue
             for key in (
+                "summary",
                 "content_html",
                 "content_text",
                 "content_source",

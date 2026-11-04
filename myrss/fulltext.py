@@ -5,9 +5,11 @@ import time
 from urllib.parse import urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 
+from lxml import html as lxml_html
 from readability import Document
 from sqlalchemy import and_, func, or_
 
+from myrss.aggregator import article_url, footer, hn_item, stub
 from myrss.collector import FetchError, fetch, plain
 from myrss.display import first_image, sanitize_html
 
@@ -21,6 +23,8 @@ def summary_candidate(entry):
     """Include old feed summaries whose display columns were never backfilled."""
     if entry.get("media_kind") not in (None, "text"):
         return False
+    if entry.get("content_source") == "feed" and stub(entry.get("content_html")):
+        return True
     if entry.get("content_extent") == "summary":
         return True
     body = entry.get("content_text") or ""
@@ -36,11 +40,15 @@ def summary_candidate(entry):
 
 
 def summary_candidate_filter(article):
-    """SQL equivalent of summary_candidate, applied before backfill LIMIT."""
+    """SQL prefilter; link-density candidates are checked in Python before LIMIT."""
     return and_(
         or_(article.media_kind == "text", article.media_kind.is_(None)),
         or_(
             article.content_extent == "summary",
+            and_(article.content_source == "feed",
+                 or_(article.content_html.ilike("%<a %"),
+                     article.content_html.ilike("%Article URL:%"),
+                     article.content_html.ilike("%Comments URL:%"))),
             and_(
                 article.content_extent.is_(None),
                 article.content_source == "feed",
@@ -147,29 +155,42 @@ class ArticleExtractor:
     def enrich(self, entry):
         if not summary_candidate(entry):
             return entry
-        if entry.get("content_extent") is None:
+        is_stub = stub(entry.get("content_html"))
+        if entry.get("content_extent") != "summary":
             entry = {**entry, "content_extent": "summary"}
         try:
-            if not entry.get("url"):
+            target = article_url(entry)
+            if not target:
                 raise FetchError("missing_article_url", "摘要条目没有原文地址")
             response = self.request(
-                entry["url"], self.allowed_request, "text/html,application/xhtml+xml"
+                target, self.allowed_request, "text/html,application/xhtml+xml"
             )
             if response.get("content_type") not in {"text/html", "application/xhtml+xml"}:
                 raise FetchError("invalid_article_type", "原文响应不是 HTML")
             try:
-                document = Document(response["content"], url=response["url"])
-                html = sanitize_html(
-                    document.summary(html_partial=True, keep_all_images=True), response["url"]
-                )
+                if hn_item(target):
+                    root = lxml_html.fromstring(response["content"])
+                    nodes = root.xpath('//*[contains(concat(" ", normalize-space(@class), " "), " toptext ")]')
+                    if not nodes:
+                        raise FetchError("hn_item_empty", "HN 自述条目没有正文")
+                    body = lxml_html.tostring(nodes[0], encoding="unicode")
+                else:
+                    document = Document(response["content"], url=response["url"])
+                    body = document.summary(html_partial=True, keep_all_images=True)
+                html = sanitize_html(body, response["url"])
                 text = plain(html)
+            except FetchError:
+                raise
             except Exception:
                 raise FetchError("extraction_failed", "无法提取原文正文") from None
-            if len(text) < 80 or len(text) <= len(entry.get("content_text") or ""):
+            if not text or (not hn_item(target) and (len(text) < 80 or (
+                not is_stub and len(text) <= len(entry.get("content_text") or "")
+            ))):
                 raise FetchError("extraction_incomplete", "未提取到比摘要更完整的正文")
             return {
                 **entry,
-                "content_html": html,
+                "content_html": html + (footer(entry) if is_stub else ""),
+                "summary": text[:2000] if is_stub else entry.get("summary", ""),
                 "content_text": text,
                 "content_source": "web",
                 "cover_image_url": first_image(html),

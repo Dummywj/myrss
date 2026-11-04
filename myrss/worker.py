@@ -295,6 +295,10 @@ def preserve_extracted_body(db, feed_id, entry):
     ))
     if (existing and existing.content_source == "web" and existing.content_extent == "full"
             and entry.get("content_extent") != "full"):
+        from myrss.aggregator import stub
+
+        if stub(entry.get("content_html")):
+            entry = {**entry, "summary": (existing.content_text or "")[:2000]}
         return {k: v for k, v in entry.items() if k not in {
             "content_html", "content_text", "content_source", "content_extent", "cover_image_url",
             "fulltext_error",

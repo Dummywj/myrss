@@ -64,6 +64,10 @@ def article_json(row, detail=False):
             "fulltext_error",
         )
     }
+    from myrss.aggregator import stub
+
+    if article.content_source == "web" and article.content_extent == "full" and stub(article.summary):
+        value["summary"] = (article.content_text or "")[:2000]
     value.update(
         content_type_label=CONTENT_LABELS.get(article.content_type, article.content_type),
         subscription_id=subscription.id if subscription else None,
