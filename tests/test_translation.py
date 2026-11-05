@@ -433,3 +433,21 @@ def test_short_leading_article_may_be_absorbed_but_whole_blocks_may_not_be_empty
     long = "[[N0]]a long sentence with many words[[/N0]][[N1]]tail text here[[/N1]]"
     with pytest.raises(ValueError):
         validate_markers(long, "[[N0]][[/N0]][[N1]]尾部文字[[/N1]]")
+
+
+def test_title_like_labels_may_stay_unchanged_but_sentences_may_not():
+    labels = ["[[N0]]How Ethernet Sends Data[[/N0]]", "[[N0]]What is Bootstrapping Anyway?[[/N0]]"]
+    for source in labels:
+        batch = [{"index": 0, "source_text": source}]
+        assert validate({"blocks": [{"index": 0, "translated_text": source}]}, batch)[0] == source
+    sentence = "[[N0]]This is one sentence. And here is a second one.[[/N0]]"
+    with pytest.raises(ValueError):
+        validate({"blocks": [{"index": 0, "translated_text": sentence}]},
+                 [{"index": 0, "source_text": sentence}])
+
+
+def test_stale_budget_flag_is_cleared_when_translation_resumes():
+    blocks = [{"index": 0, "source_text": "Hi", "marked_source": "[[N0]]Hello there[[/N0]]",
+               "translated_text": None, "budget_exhausted": True}]
+    out = translate_document(blocks, "fake", "Title", sender=fake_sender)
+    assert out[0]["translated_marked"] and "budget_exhausted" not in out[0]

@@ -185,11 +185,16 @@ def validate(value, batch):
         # Numbers and proper names can legitimately remain unchanged.
         label = MARKER.sub("", translated)
         # Identifiers, package names and table labels (base64, pybase64) legitimately stay as is.
-        unchanged_label = translated == sources.get(index) and len(label.split()) <= 2
+        # A title-like label (a course name, a link text) may stay as written: unchanged,
+        # short and a single sentence. Longer or multi-sentence English is still rejected.
+        tokens = [w for w in re.findall(r"[A-Za-z][\w'’-]*", label)]
+        title_case = len(tokens) <= 2 or sum(w[0].isupper() for w in tokens) * 2 >= len(tokens)
+        unchanged_label = (translated == sources.get(index) and len(label.split()) <= 10
+                           and title_case and not re.search(r"[.!?]\s+\S", label))
         if not CJK.search(translated) and not unchanged_label:
             raise ValueError("translation is not Chinese")
         prose = MARKER.sub("", translated)
-        if re.search(r"(?:[A-Za-z][A-Za-z'’-]*[ ,;:]+){7,}[A-Za-z]", prose):
+        if not unchanged_label and re.search(r"(?:[A-Za-z][A-Za-z'’-]*[ ,;:]+){7,}[A-Za-z]", prose):
             raise ValueError("untranslated English prose")
         result[index] = space_zh_marked(translated.strip())
     if set(result) != {b["index"] for b in batch}:
@@ -295,7 +300,8 @@ def budgeted_request(batch, key):
 
 def translate_document(blocks, key, title, sender=None):
     sender = sender or budgeted_request
-    result = [dict(b) for b in blocks]
+    # A fuse trip from an earlier run must not stick to the cached blocks forever.
+    result = [{k: v for k, v in b.items() if k != "budget_exhausted"} for b in blocks]
     batches, batch, size = [], [], 0
     previous = ""
     for block in result:
