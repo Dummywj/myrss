@@ -354,28 +354,45 @@ def translate_document(blocks, key, title, sender=None):
         size += len(source)
     if batch:
         batches.append(batch)
-    previous_chinese = ""
-    for batch in batches:
+    def attempt(batch, previous_chinese):
+        """Translate one batch with retries; None when every attempt was rejected."""
         for row in batch:
-            row["previous_context"] += "\nPrevious Chinese: " + previous_chinese
-        for attempt in range(3):
+            row["previous_context"] = row["previous_context"].split("\nPrevious Chinese: ")[0] \
+                + "\nPrevious Chinese: " + previous_chinese
+        for tries in range(3):
             try:
                 values = validate(sender(batch, key), batch)
                 for row in batch:
                     validate_markers(row["source_text"], values[row["index"]])
-                for row in batch:
-                    target = result[row["index"]]
-                    target["translated_marked"] = values[row["index"]]
-                    target["translated_text"] = space_zh_text(MARKER.sub("", values[row["index"]]))
-                previous_chinese = " ".join(values.values())[-1500:]
-                break
             except BudgetExceeded:
-                for row in result:
-                    row["budget_exhausted"] = True
-                return result
+                raise
             except Exception:
-                if attempt < 2:
-                    time.sleep(attempt + 1)
+                if tries < 2:
+                    time.sleep(tries + 1)
+                continue
+            for row in batch:
+                target = result[row["index"]]
+                target["translated_marked"] = values[row["index"]]
+                target["translated_text"] = space_zh_text(MARKER.sub("", values[row["index"]]))
+            return " ".join(values.values())[-1500:]
+        return None
+
+    def solve(batch, previous_chinese):
+        """A model that drops one slot in a 30-block batch must not sink the whole article:
+        halve a rejected batch until the failing block stands alone."""
+        done = attempt(batch, previous_chinese)
+        if done is not None or len(batch) == 1:
+            return done if done is not None else previous_chinese
+        middle = len(batch) // 2
+        return solve(batch[middle:], solve(batch[:middle], previous_chinese))
+
+    previous_chinese = ""
+    try:
+        for batch in batches:
+            previous_chinese = solve(batch, previous_chinese)
+    except BudgetExceeded:
+        for row in result:
+            row["budget_exhausted"] = True
     return result
 
 

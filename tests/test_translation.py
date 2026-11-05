@@ -494,3 +494,38 @@ def test_validate_tolerates_extra_row_keys_and_absorbs_stray_text_without_loss()
         validate_markers(row["source_text"], result[row["index"]])
     with pytest.raises(ValueError):
         validate({"blocks": [{"index": 0}]}, batch[:1])
+
+
+def test_rejected_batch_is_split_so_one_bad_block_does_not_sink_the_article(monkeypatch):
+    monkeypatch.setattr('myrss.translation.time.sleep', lambda _: None)
+    content = ''.join(f'<p>{BODY}{i}</p>' for i in range(6))
+    from myrss.translation_dom import prepare
+
+    _, blocks, _ = prepare(content)
+    calls = []
+
+    def sender(batch, key):
+        calls.append(len(batch))
+        if len(batch) > 1 and any(b['index'] == 3 for b in batch):
+            return {'blocks': []}
+        if len(batch) == 1 and batch[0]['index'] == 3:
+            return {'blocks': []}
+        return fake_sender(batch, key)
+
+    out = translate_document(blocks, 'fake', 'Title', sender=sender)
+    done = [b['index'] for b in out if b.get('translated_marked')]
+    assert done == [0, 1, 2, 4, 5] and out[3].get('translated_marked') is None
+    assert 1 in calls and max(calls) == 6
+
+
+def test_split_recovers_when_only_the_multi_block_request_is_rejected(monkeypatch):
+    monkeypatch.setattr('myrss.translation.time.sleep', lambda _: None)
+    from myrss.translation_dom import prepare
+
+    _, blocks, _ = prepare(''.join(f'<p>{BODY}{i}</p>' for i in range(4)))
+
+    def sender(batch, key):
+        return {'blocks': []} if len(batch) > 2 else fake_sender(batch, key)
+
+    out = translate_document(blocks, 'fake', 'Title', sender=sender)
+    assert all(b.get('translated_marked') for b in out)
