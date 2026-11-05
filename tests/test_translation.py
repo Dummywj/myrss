@@ -456,6 +456,8 @@ def test_stale_budget_flag_is_cleared_when_translation_resumes():
 @pytest.mark.parametrize("text,ok", [
     ("[[N0]]GCC：x / d[[/N0]]", True), ("[[N0]]2.0 (10.0)[[/N0]]", True),
     ("[[N0]]RSI（[[/N0]][[N1]]Extrapolate[[/N1]]", True), ("[[N0]]Emerald Rapids[[/N0]]", True),
+    ("[[N0]]GCC：div32[[/N0]]", True), ("[[N0]]Intel，clang 21[[/N0]]", True),
+    ("[[N0]]I have 3 apples today[[/N0]]", False),
     ("[[N0]]This works fine[[/N0]]", False), ("[[N0]]This is fine[[/N0]]", False),
     ("[[N0]]the quick brown fox jumps over[[/N0]]", False),
 ])
@@ -469,3 +471,9 @@ def test_non_prose_blocks_pass_but_short_untranslated_sentences_fail(text, ok):
     else:
         with pytest.raises(ValueError):
             call()
+
+
+def test_bare_url_blocks_may_stay_unchanged():
+    text = "[[N0]]https://www.flickr.com/photos/130561288@N04/33028871972/in/photostream/[[/N0]]"
+    assert validate({"blocks": [{"index": 0, "translated_text": text}]},
+                    [{"index": 0, "source_text": text}])

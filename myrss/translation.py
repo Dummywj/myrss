@@ -185,13 +185,17 @@ def validate(value, batch):
         label = MARKER.sub("", translated)
         # Non-prose blocks (names, numbers, formulas, table cells, title-like labels) may carry
         # no Chinese. Judge the content, not equality: the model often reformats punctuation.
-        tokens = [w for w in re.findall(r"[A-Za-z][\w'’-]*", label) if len(w) >= 3]
+        bare = re.sub(r"(?:https?://|www\.)\S+", " ", label)
+        tokens = [w for w in re.findall(r"[A-Za-z][\w'’-]*", bare) if len(w) >= 3]
         capitals = sum(w[0].isupper() for w in tokens)
         # One token is an identifier or name; up to three must all be capitalized so a short
         # untranslated sentence ("This works fine") fails; longer labels need a majority.
         title_case = len(tokens) <= 1 or (
             capitals == len(tokens) if len(tokens) <= 3 else capitals * 2 >= len(tokens))
-        unchanged_label = (len(label.split()) <= 10 and title_case
+        # Product and identifier labels with digits (GCC：div32, clang 21) keep their Latin text.
+        lowercase_words = [w for w in tokens if w.isalpha() and w.islower()]
+        title_case = title_case or (bool(re.search(r"\d", bare)) and len(lowercase_words) <= 1)
+        unchanged_label = (len(bare.split()) <= 10 and title_case
                            and not re.search(r"[.!?]\s+\S", label))
         if not CJK.search(translated) and not unchanged_label:
             raise ValueError("translation is not Chinese")
