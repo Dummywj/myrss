@@ -356,3 +356,30 @@ def test_budget_fuse_default_is_a_high_safety_limit():
     from myrss.config import settings
 
     assert settings().translation_daily_usd == 20.0 and settings().translation_concurrency == 6
+
+
+def test_paywall_stub_is_not_a_complete_body_and_never_publishes(db, feed, monkeypatch):
+    stub = "Continue reading this post for free, courtesy of Someone. Claim my free post Or purchase a paid subscription."
+    monkeypatch.setattr(pipeline, "enrich", lambda entry: dict(entry))
+    article = make(db, feed, f"<p>{stub}</p>", content_text=stub)
+    pipeline.advance(article.id)
+    db.expire_all()
+    stored = db.get(Article, article.id)
+    assert stored.stage == "failed_retryable" and stored.stage_error["code"] != "publish_gate"
+    assert pipeline.paywalled(stub) and not pipeline.paywalled(ZH * 40)
+    assert not pipeline.body_complete(stored)
+
+
+def test_svg_images_are_stored_and_served_sandboxed(client, auth, db, feed, downloads):
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+    url = "http://img.example.com/chart.svg"
+    downloads.responses[url] = (svg, "image/svg+xml")
+    article = make(db, feed, f'<p>{ZH}</p><img src="{url}">')
+    pipeline.advance(article.id)
+    db.expire_all()
+    body = db.get(Article, article.id).content_html
+    assert "/api/v1/images/" in body and "http://" not in body
+    name = body.split("/api/v1/images/")[1].split('"')[0]
+    response = client.get("/api/v1/images/" + name, headers=auth)
+    assert response.status_code == 200 and response.headers["content-type"].startswith("image/svg+xml")
+    assert "sandbox" in response.headers["content-security-policy"]

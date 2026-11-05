@@ -345,7 +345,7 @@ def fetch(url, etag=None, last_modified=None, *, image=False, public_only=False,
                 )
             content_type = response.getheader("Content-Type", "").split(";")[0].lower()
             if image and content_type not in {
-                "image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"
+                "image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/svg+xml"
             }:
                 raise FetchError("invalid_image", "图片响应类型不受支持")
             encoding = response.getheader("Content-Encoding", "identity").lower()

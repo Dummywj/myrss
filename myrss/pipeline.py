@@ -6,6 +6,7 @@ crashed or restarted worker simply claims the article again and repeats the chea
 """
 
 import logging
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -126,10 +127,22 @@ def entry_of(article):
             if c.name not in {"id", "feed_id", "first_seen_at"}}
 
 
+PAYWALL = re.compile(
+    r"continue reading this post for free|paid subscri|subscribe to (?:continue|read|keep)|"
+    r"this post is for (?:paid )?subscribers|to keep reading|upgrade to paid|"
+    r"already a (?:paid )?subscriber|付费(?:订阅|阅读)|订阅后(?:继续)?阅读", re.I)
+
+
+def paywalled(text):
+    """A short body that is mostly a subscription prompt is a stub, not the article."""
+    text = text or ""
+    return len(text) < 1200 and bool(PAYWALL.search(text))
+
+
 def body_complete(article):
     if article.media_kind == "video":
         return bool((article.title or "").strip())
-    return (article.content_extent == "full"
+    return (article.content_extent == "full" and not paywalled(article.content_text)
             and bool((article.content_html or "").strip())
             and bool((article.content_text or "").strip()))
 
@@ -149,6 +162,9 @@ def step_body(ident):
         # Page requests, robots checks and pacing happen outside any transaction.
         result = enrich({**entry, "content_extent": entry.get("content_extent") or "summary",
                          "content_source": entry.get("content_source") or "feed"})
+        if result.get("content_extent") == "full" and paywalled(result.get("content_text")):
+            result = {**result, "content_extent": "summary", "fulltext_error": {
+                "code": "paywalled", "message": "原文需要订阅才能阅读"}}
         if result.get("content_extent") != "full":
             raise StageFailure(result.get("fulltext_error") or {
                 "code": "body_incomplete", "message": "未获取到完整正文"})

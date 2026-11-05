@@ -11868,6 +11868,12 @@
                   "type": "string",
                   "format": "binary"
                 }
+              },
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
               }
             }
           },
@@ -12426,6 +12432,12 @@
                 }
               },
               "image/avif": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/svg+xml": {
                 "schema": {
                   "type": "string",
                   "format": "binary"

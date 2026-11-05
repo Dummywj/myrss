@@ -18,9 +18,10 @@ EXTENSIONS = {
     "image/gif": "gif",
     "image/webp": "webp",
     "image/avif": "avif",
+    "image/svg+xml": "svg",
 }
 MEDIA_TYPES = {ext: media for media, ext in EXTENSIONS.items()}
-NAME = re.compile(r"^([0-9a-f]{64})\.(jpg|png|gif|webp|avif)$")
+NAME = re.compile(r"^([0-9a-f]{64})\.(jpg|png|gif|webp|avif|svg)$")
 PERMANENT_CODES = {
     "invalid_image", "response_too_large", "blocked_address", "unsupported_encoding",
 }

@@ -23,7 +23,12 @@ def serve(name):
     data = read(name)
     if data is None:
         raise Problem(404, "image_not_found", "图片不存在")
-    return Response(data, media_type=MEDIA_TYPES[NAME.match(name)[2]], headers=HEADERS)
+    kind = MEDIA_TYPES[NAME.match(name)[2]]
+    headers = HEADERS
+    if kind == "image/svg+xml":
+        # SVG may embed script; the sandbox CSP keeps it inert even if opened directly.
+        headers = {**HEADERS, "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'"}
+    return Response(data, media_type=kind, headers=headers)
 
 
 # Registered first so "proxy" is never taken for an image name.

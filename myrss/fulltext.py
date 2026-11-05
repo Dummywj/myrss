@@ -238,6 +238,15 @@ class ArticleExtractor:
                             body = recovered
                 html = sanitize_html(body, response["url"])
                 text = plain(html)
+                if not hn_item(target):
+                    # A body under 70% of the recall extraction is probably truncated.
+                    try:
+                        alt = sanitize_html(recall_body(response["content"], response["url"]),
+                                            response["url"])
+                    except Exception:
+                        alt = None
+                    if alt and len(plain(alt)) > 0 and len(text) < 0.7 * len(plain(alt)):
+                        html, text = alt, plain(alt)
             except FetchError:
                 raise
             except Exception:
