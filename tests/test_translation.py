@@ -410,3 +410,14 @@ def test_english_detection_is_safe_on_concurrent_first_use():
     blocks = split_blocks('<p>' + BODY * 3 + '</p>')[1]
     with ThreadPoolExecutor(8) as pool:
         assert set(pool.map(lambda _: english(blocks), range(32))) == {True}
+
+
+def test_short_unchanged_identifiers_pass_validation_but_prose_does_not():
+    batch = [{"index": 0, "source_text": "[[N0]]pybase64[[/N0]]"},
+             {"index": 1, "source_text": "[[N1]]the quick brown fox jumps over[[/N1]]"}]
+    ok = {"blocks": [{"index": 0, "translated_text": "[[N0]]pybase64[[/N0]]"},
+                     {"index": 1, "translated_text": "[[N1]]敏捷的棕色狐狸跳过[[/N1]]"}]}
+    assert validate(ok, batch)[0] == "[[N0]]pybase64[[/N0]]"
+    bad = {"blocks": [ok["blocks"][0], {"index": 1, "translated_text": batch[1]["source_text"]}]}
+    with pytest.raises(ValueError):
+        validate(bad, batch)

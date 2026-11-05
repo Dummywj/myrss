@@ -184,9 +184,8 @@ def validate(value, batch):
             raise ValueError("invalid translation")
         # Numbers and proper names can legitimately remain unchanged.
         label = MARKER.sub("", translated)
-        words = re.findall(r"[A-Za-z]+", label)
-        unchanged_label = (translated == sources.get(index) and len(label.split()) <= 2
-                           and all(word[0].isupper() for word in words))
+        # Identifiers, package names and table labels (base64, pybase64) legitimately stay as is.
+        unchanged_label = translated == sources.get(index) and len(label.split()) <= 2
         if not CJK.search(translated) and not unchanged_label:
             raise ValueError("translation is not Chinese")
         prose = MARKER.sub("", translated)
