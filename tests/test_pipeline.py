@@ -405,3 +405,61 @@ def test_image_requests_use_their_own_rate_limit_bucket(client, auth, monkeypatc
     statuses = [client.get("/api/v1/subscriptions", headers=auth).status_code for _ in range(4)]
     assert 429 in statuses
     settings.cache_clear()
+
+
+def short_article(db, feed, **changes):
+    return make(db, feed, "<p>Short teaser text.</p>", content_text="Short teaser text.",
+                content_source="feed", **changes)
+
+
+def test_short_feed_body_is_a_teaser_and_is_re_extracted(db, feed, monkeypatch):
+    article = short_article(db, feed)
+    assert pipeline.too_short(article) and not pipeline.body_complete(article)
+    seen = []
+
+    def fake(entry):
+        seen.append(entry["content_extent"])
+        return {**entry, "content_html": f"<p>{ZH}</p>", "content_text": ZH * 6,
+                "content_extent": "full", "content_source": "web", "fulltext_error": None}
+
+    monkeypatch.setattr(pipeline, "enrich", fake)
+    pipeline.advance(article.id)
+    assert seen == ["summary"] and stage(db, article) == "published"
+
+
+def test_short_page_confirmed_by_web_extraction_is_complete(db, feed, monkeypatch):
+    text = ZH  # a page that is itself short and carries no subscription prompt
+    article = short_article(db, feed)
+    monkeypatch.setattr(pipeline, "enrich", lambda entry: {
+        **entry, "content_html": f"<p>{text}</p>", "content_text": text, "content_extent": "full",
+        "content_source": "web", "fulltext_error": None})
+    pipeline.advance(article.id)
+    db.expire_all()
+    stored = db.get(Article, article.id)
+    assert stored.stage == "published" and len(stored.content_text) < 200
+    assert not pipeline.too_short(stored)
+
+
+def test_short_feed_body_with_failed_extraction_never_publishes(db, feed, monkeypatch):
+    article = short_article(db, feed)
+    monkeypatch.setattr(pipeline, "enrich", lambda entry: {
+        **entry, "fulltext_error": {"code": "http_error", "message": "403"}})
+    pipeline.advance(article.id)
+    assert stage(db, article) == "failed_retryable"
+
+
+@pytest.mark.parametrize("changes", [
+    {"media_kind": "video"}, {"platform": "uestc"}, {"browser_metadata": {"publication_verified": True}},
+])
+def test_short_form_sources_are_exempt_from_the_minimum_length(db, feed, changes):
+    article = short_article(db, feed, **changes)
+    assert pipeline.short_form(article) and not pipeline.too_short(article)
+    assert pipeline.body_complete(article)
+
+
+def test_bodies_at_the_minimum_length_pass(db, feed):
+    text = "x" * pipeline.MIN_BODY_CHARS
+    article = make(db, feed, f"<p>{text}</p>", content_text=text, content_source="feed")
+    assert pipeline.body_complete(article)
+    article.content_text = text[:-1]
+    assert not pipeline.body_complete(article)

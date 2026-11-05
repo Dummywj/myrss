@@ -139,10 +139,29 @@ def paywalled(text):
     return len(text) < 1200 and bool(PAYWALL.search(text))
 
 
+MIN_BODY_CHARS = 200
+SHORT_FORM_PLATFORMS = {"uestc", "zhihu", "bilibili"}
+
+
+def short_form(article):
+    """Forum posts, social posts and video descriptions are short by nature."""
+    return (article.media_kind == "video" or article.browser_metadata is not None
+            or article.platform in SHORT_FORM_PLATFORMS)
+
+
+def too_short(article):
+    """A feed body under ~200 chars is a teaser until the page itself confirms it is that short:
+    only a body extracted from the page (content_source "web") may stay this short."""
+    if short_form(article) or article.content_source == "web":
+        return False
+    return len((article.content_text or "").strip()) < MIN_BODY_CHARS
+
+
 def body_complete(article):
     if article.media_kind == "video":
         return bool((article.title or "").strip())
     return (article.content_extent == "full" and not paywalled(article.content_text)
+            and not too_short(article)
             and bool((article.content_html or "").strip())
             and bool((article.content_text or "").strip()))
 
