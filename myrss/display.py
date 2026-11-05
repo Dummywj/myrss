@@ -3,7 +3,7 @@
 import re
 from html import escape
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 import bleach
 
@@ -21,9 +21,16 @@ CONTENT_LABELS = {
 }
 
 
+ENCODED_ORIGIN = re.compile(r"/(https?%3A%2F%2F[^/?#]+)", re.I)
+
+
 def image_url(value, base=""):
     if not value:
         return None
+    # Image CDNs such as Substack's wrap the real origin URL, percent-encoded, in the path.
+    # An older srcset split cut these URLs at their commas and left only the tail fragment.
+    if (wrapped := ENCODED_ORIGIN.search(value)) and not value.lower().startswith(("http%3a", "data:")):
+        value = unquote(value[wrapped.start(1):])
     value = urljoin(base, value)
     try:
         parts = urlsplit(value)
@@ -78,7 +85,8 @@ class HTMLImages(HTMLParser):
     def srcset(self, attrs):
         # Emit one ordinary absolute img URL for clients without picture support.
         for key in ("data-srcset", "srcset"):
-            for candidate in reversed((attrs.get(key) or "").split(",")):
+            # Commas inside CDN URLs (w_1456,c_limit) are not candidate separators.
+            for candidate in reversed(re.split(r"(?<=\d[wx]),|,\s+", attrs.get(key) or "")):
                 parts = candidate.split()
                 if parts and (value := image_url(parts[0], self.base)):
                     return value

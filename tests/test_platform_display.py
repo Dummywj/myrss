@@ -275,3 +275,17 @@ def test_browser_full_body_replaces_legacy_introduction_and_survives_partial(db)
         match_url=True,
     )
     assert article.content_extent == "full" and article.content_html == "<p>完整正文</p>"
+
+
+def test_srcset_keeps_commas_inside_cdn_urls_and_recovers_wrapped_origin():
+    from myrss.display import image_url, sanitize_html
+
+    cdn = "https://substackcdn.com/image/fetch/w_1456,c_limit,f_auto/https%3A%2F%2Fs3.example.com%2Fa_1.png"
+    html = sanitize_html(f'<img srcset="{cdn} 1456w, {cdn} 848w">', "https://blog.example.com/p/x")
+    # The commas survive the srcset split and the wrapped origin image is what gets stored.
+    assert html == '<img src="https://s3.example.com/a_1.png" alt="">'
+    assert sanitize_html('<img srcset="a.jpg 1x,b.jpg 2x">', "https://e.com/")  == '<img src="https://e.com/b.jpg" alt="">'
+    # Already-stored tail fragments still resolve to the real origin image.
+    broken = "/p/fl_progressive:steep/https%3A%2F%2Fs3.example.com%2Fa_1.png"
+    assert image_url(broken, "https://blog.example.com/p/x") == "https://s3.example.com/a_1.png"
+    assert image_url("/img/a.png", "https://blog.example.com/p/x") == "https://blog.example.com/img/a.png"
