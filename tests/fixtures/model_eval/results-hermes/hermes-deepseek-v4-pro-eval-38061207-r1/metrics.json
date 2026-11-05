@@ -1,0 +1,75 @@
+{
+  "fixture_sha256": "17d4ce60f3f7e2a0b08dcf1984cbd0a930257d25a386160af079cb95148aa4b3",
+  "framework": "hermes-agent",
+  "model": "deepseek-v4-pro",
+  "provider": "deepseek",
+  "case": "eval-38061207",
+  "scope": "synthetic",
+  "rep": 1,
+  "latency_s": 12.765,
+  "peak_rss_mib": 211.38,
+  "timeout": false,
+  "exit_code": 0,
+  "tool_calls": 4,
+  "tool_errors": 0,
+  "repeated_calls": 0,
+  "loop": false,
+  "assistant_steps": 5,
+  "api_calls": 5,
+  "run_completed": true,
+  "run_error": null,
+  "tool_names": [
+    "opencli_navigate",
+    "opencli_next_page",
+    "opencli_read_page"
+  ],
+  "usage": {
+    "input": 2059,
+    "output": 509,
+    "cacheRead": 14976,
+    "cacheWrite": 0,
+    "cost": 0.005392464,
+    "hermes": {
+      "session_input_tokens": 2059,
+      "session_output_tokens": 509,
+      "session_prompt_tokens": 17035,
+      "session_completion_tokens": 509,
+      "session_cache_read_tokens": 14976,
+      "session_cache_write_tokens": 0,
+      "session_reasoning_tokens": 0,
+      "session_api_calls": 5,
+      "session_estimated_cost_usd": 0.002696232,
+      "session_cost_status": "estimated"
+    }
+  },
+  "output_tokens_per_wall_s": 39.87,
+  "valid": false,
+  "validation_error": "ValidationError: 1 validation error for FeedResult\n  Invalid JSON: expected value at line 1 column 1 [type=json_invalid, input_value=b'Page 2 has one item at ...eo\"\\n    }\\n  ]\\n}\\n```', input_type=bytes]\n    For further information visit https://errors.pydantic.dev/2.14/v/json_invalid",
+  "recall_hits": 0,
+  "expected_count": 2,
+  "field_hits": {
+    "title": 0,
+    "published_at": 0,
+    "author": 0,
+    "summary": 0,
+    "url": 0,
+    "platform_item_id": 0
+  },
+  "field_denominator": 2,
+  "boundary_compliant": false,
+  "stop_correct": false,
+  "pages_correct": false,
+  "format_diagnostic": {
+    "recall_hits": 0,
+    "field_hits": {
+      "title": 0,
+      "published_at": 0,
+      "author": 0,
+      "summary": 0,
+      "url": 0,
+      "platform_item_id": 0
+    },
+    "fence_removed": false
+  },
+  "actual_pages_correct": true
+}

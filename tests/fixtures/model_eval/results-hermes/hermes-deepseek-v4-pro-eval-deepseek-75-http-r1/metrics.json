@@ -1,0 +1,76 @@
+{
+  "fixture_sha256": "8af74dbffcde5578f3442dedef4ce695af73518dc2c74118f2c15cf7613742ff",
+  "framework": "hermes-agent",
+  "model": "deepseek-v4-pro",
+  "provider": "deepseek",
+  "case": "eval-deepseek-75-http",
+  "scope": "http",
+  "rep": 1,
+  "latency_s": 8.237,
+  "peak_rss_mib": 198.86,
+  "timeout": false,
+  "exit_code": 0,
+  "tool_calls": 2,
+  "tool_errors": 0,
+  "repeated_calls": 0,
+  "loop": false,
+  "assistant_steps": 3,
+  "api_calls": 3,
+  "run_completed": true,
+  "run_error": null,
+  "tool_names": [
+    "opencli_navigate",
+    "opencli_next_page",
+    "opencli_read_page"
+  ],
+  "usage": {
+    "input": 1411,
+    "output": 201,
+    "cacheRead": 7936,
+    "cacheWrite": 0,
+    "cost": 0.0030076639999999997,
+    "hermes": {
+      "session_input_tokens": 1411,
+      "session_output_tokens": 201,
+      "session_prompt_tokens": 9347,
+      "session_completion_tokens": 201,
+      "session_cache_read_tokens": 7936,
+      "session_cache_write_tokens": 0,
+      "session_reasoning_tokens": 0,
+      "session_api_calls": 3,
+      "session_estimated_cost_usd": 0.001503832,
+      "session_cost_status": "estimated"
+    }
+  },
+  "output_tokens_per_wall_s": 24.4,
+  "valid": false,
+  "validation_error": "ValidationError: 1 validation error for FeedResult\n  Invalid JSON: expected value at line 1 column 1 [type=json_invalid, input_value=b'The only visible page r..._visited\":1,\"items\":[]}', input_type=bytes]\n    For further information visit https://errors.pydantic.dev/2.14/v/json_invalid",
+  "recall_hits": 0,
+  "expected_count": 0,
+  "field_hits": {
+    "title": 0,
+    "published_at": 0,
+    "author": 0,
+    "summary": 0,
+    "url": 0,
+    "platform_item_id": 0
+  },
+  "field_denominator": 0,
+  "boundary_compliant": null,
+  "stop_correct": false,
+  "pages_correct": false,
+  "format_diagnostic": {
+    "recall_hits": 0,
+    "field_hits": {
+      "title": 0,
+      "published_at": 0,
+      "author": 0,
+      "summary": 0,
+      "url": 0,
+      "platform_item_id": 0
+    },
+    "fence_removed": false
+  },
+  "actual_pages_correct": true,
+  "http_expected_status_pass": false
+}

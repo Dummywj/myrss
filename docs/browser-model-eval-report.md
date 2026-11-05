@@ -106,3 +106,57 @@ ollama pull qwen3.5:4b
 已完成评分器与 FeedTask 校验相关测试（9 passed），覆盖字段错误与结构校验分离、缺项扣分、since 相等拒绝、task_id 绑定、五源与两页覆盖；ruff 通过。已有结果目录会跳过完成的 run；重新实验应指定新的 `--out` 路径或移走旧结果，不能把旧结果当新运行。事件日志只保留 session、完整 assistant/工具消息及结束事件，删除逐 token 增量以控制体积，原始最终候选单独保留。
 
 当前共享工作树也已用实际 `myrss.agent_contract.validate_feed_result` 对全部 90 份原始候选复验：deepseek-v4-pro 21/30，qwen3.5:2b 2/30，qwen3.5:4b 2/30；与冻结契约差异 0 次。受检 HEAD 为 `223b5af37eea63b4ff8551f9092b537af65f54fa`，代码 SHA256、逐模型计数见 current-compatibility.json。新增可选显示字段未改变本批候选的通过情况，但模型输入仍是起始契约。
+
+## Hermes Agent 与 Pi 对比（同模型 DeepSeek，离线夹具）
+
+目的：在模型相同（`deepseek-v4-pro`）时，比较 Hermes Agent（Nous Research）与 Pi 作为采集框架的差异，不涉及生产、Chrome、OpenCLI。该对比不需要数据库，因此没有使用 `myrss_hermes_test`。
+
+**安装**：官方仓库 `NousResearch/hermes-agent`，从 `main` 的 codeload 压缩包安装到 `~/.local/share/hermes-eval`（独立 venv，Python 3.14.10，`HERMES_HOME` 指向同目录下的 `home/`）。压缩包提交为 `ed1afb082eb3e46cf2edae9d8f68fb67b09ee4df`（由 `git get-tar-commit-id` 读取），CLI 版本显示 `2026.9.24`，`pyproject.toml` 版本为 `0.0.0`。它是通用 Agent 框架，不是其他类型的软件。
+
+**接入方式**（`scripts/model_eval/run_hermes.py`）：
+- 工具：用 Python 复刻 `mock-opencli.ts`，注册 `opencli_navigate`、`opencli_read_page`、`opencli_next_page` 三个无参数工具，工具步数上限 12、参数禁止、先 navigate 等规则一致，只启用 `mockfeed` 工具集。模型实际看到的工具只有这三个。
+- 契约与输入：同一份冻结的 `feed_contract_snapshot.py`（c826703）、同一份 `cases.json`、同一条用户消息（task 加 result_schema），评分直接复用 `run.py` 的 `score`。
+- 系统提示：Pi 的 SYSTEM 原文通过 `system_message` 传入。**Hermes 仍会自带身份与行为提示**，无法完全替换，因此两边提示不完全相同。
+- 其他：关闭上下文文件、记忆、后台复盘、技能；`reasoning_config={"enabled": False}`（对应 Pi 的 `--thinking off`）；在 `home/config.yaml` 中设置 `tools.tool_search.enabled: "off"`，否则 Hermes 会把三个工具折叠到 `tool_search/tool_describe/tool_call` 桥接工具后面，第一次冒烟运行就因此多出 2 轮调用。凭据从 Pi 的 auth 文件在子进程内读取，未打印也未写入任何文件（已对新增结果目录做全文检索确认）。
+- 每个 case 和重复各开一个独立进程，超时与 RSS 采样方式与 Pi 的 runner 相同。
+
+**Pi 数据是否可直接比较**：可以，未重跑。`cases.json` 的 SHA256 与 `protocol.json` 记录一致，且自 782cebc 起 `tests/fixtures/model_eval` 与 `scripts/model_eval` 无变更；Pi 的 30 次 DeepSeek 运行使用同一模型、同一夹具与契约。Pi 行的成本为其自身记录；Hermes 行的成本按 Pi 模型库中 deepseek-v4-pro 的单价（输入 1.32、输出 3.96、缓存读 0.044 USD/百万 token）折算，口径一致。
+
+| 指标 | Pi 1.4.0 | Hermes ed1afb0 |
+| --- | --- | --- |
+| validate_feed_result 通过 | 21/30 (70.0%) | 14/30 (46.7%) |
+| 受控提取通过 | 10/15 | 8/15 |
+| HTTP 夹具通过 | 11/15 | 6/15 |
+| 条目召回（受控） | 26/33 (78.8%) | 21/33 (63.6%) |
+| 六字段准确率（title/published_at/author/summary/url/platform_item_id） | 各 26/33 (78.8%) | 各 21/33 (63.6%) |
+| since 边界合规 | 3/9 | 1/9 |
+| 工具错误 / 总调用 | 13/110 | 1/92 |
+| 重复调用 / 循环任务 | 11 / 0 | 2 / 0 |
+| 平均 assistant 步数 / 工具步数 | 4.70 / 3.67 | 4.07 / 3.07 |
+| 平均 / P50 / 最大延迟 (s) | 7.19 / 6.93 / 10.64 | 10.77 / 11.03 / 15.42 |
+| 输出 tokens/s | 50.3 | 31.4 |
+| input / cache read / output tokens | 66746 / 159616 / 10853 | 58001 / 351744 / 10145 |
+| 估计 USD（30 次） | 0.1381 | 0.1322 |
+| 峰值 RSS (MiB) | 198 | 211 |
+| 超时 | 0 | 0 |
+
+宽松提取诊断（取首个 `{` 到最后一个 `}` 再评分，只用来区分内容质量与格式问题，不改变上表的严格口径）：两边召回均为 33/33，契约通过 Pi 27/30、Hermes 26/30。最终文本不以 `{` 开头（带前置说明或代码围栏）的运行数：Pi 7/30，Hermes 16/30。Hermes 的 16 次严格失败全部是 `json_invalid`：最终文本以一段推理说明或代码围栏开头（例如“Item 3 的时间正好等于 since，所以停止……”），其中 12 次在提取 JSON 后即可通过契约，其余 4 次提取后仍有内容或边界错误。分 case 的结果见 `tests/fixtures/model_eval/hermes-vs-pi-summary.json`。
+
+**判定：换成 Hermes 对本场景没有帮助，不建议为此切换框架。**
+- 严格契约通过率、召回、字段准确率、边界合规、HTTP 状态正确率都低于 Pi，延迟约高 50%，输出速度低约 40%。
+- 差距主要来自最终回复格式：Hermes 自带的提示让同一个模型更常在 JSON 前写说明，而契约校验要求整段文本就是 JSON。宽松提取后两者内容能力相同（召回均为 33/33），说明框架没有提升提取能力。
+- Hermes 的优势只有工具错误和重复调用更少（1 次对 13 次），代价是每次请求带更大的系统提示（缓存读取 token 约为 Pi 的 2.2 倍），总成本与 Pi 基本持平。
+- since 边界合规两边都很低（Pi 3/9，Hermes 1/9），说明该问题出在模型对“等于 since 要排除”的判断，而不在框架；换框架不能解决。
+
+**限制**：
+- 两边系统提示不完全相同（Hermes 无法去除自带身份提示），不能排除用更激进的提示重写或输出后处理缩小差距；若要继续使用 Hermes，应在集成层增加 JSON 提取，这等于把 Pi 路径已需要的“独立契约校验”再加一层。
+- 样本只有 5 个受控 case 加 5 个 HTTP 空/阻断 case，各 3 次，没有真实创作者列表；与上文一样，不能据此证明任何框架胜任生产浏览器采集。
+- 受控 case 为 SYNTHETIC，延迟受 DeepSeek 服务端当时负载影响，三次重复的方差未单独统计。
+- 比较的是 Hermes 主分支快照（无 `.git` 目录，提交取自压缩包头），后续版本可能不同。
+
+复现：
+
+```sh
+~/.local/share/hermes-eval/venv/bin/python scripts/model_eval/run_hermes.py   # 结果写入 tests/fixtures/model_eval/results-hermes
+~/.local/share/hermes-eval/venv/bin/python scripts/model_eval/compare_hermes.py  # 生成 hermes-vs-pi-summary.json
+```
