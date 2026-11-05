@@ -477,3 +477,20 @@ def test_bare_url_blocks_may_stay_unchanged():
     text = "[[N0]]https://www.flickr.com/photos/130561288@N04/33028871972/in/photostream/[[/N0]]"
     assert validate({"blocks": [{"index": 0, "translated_text": text}]},
                     [{"index": 0, "source_text": text}])
+
+
+def test_validate_tolerates_extra_row_keys_and_absorbs_stray_text_without_loss():
+    batch = [{"index": 0, "source_text": "[[N0]]Cover photo by [[/N0]][[N1]]Fritz[[/N1]]"},
+             {"index": 1, "source_text": "[[N2]]Part of our [[/N2]][[N3]]model[[/N3]]"}]
+    value = {"blocks": [
+        {"index": 0, "translated_text": "[[N0]]封面照片：[[/N0]][[N1]]Fritz[[/N1]]提供", "source_text": "x"},
+        {"index": 1, "translated_text": "前置[[N2]]属于我们[[/N2]][[N3]]模型[[/N3]]的一部分。"},
+    ]}
+    result = validate(value, batch)
+    assert result[0] == "[[N0]]封面照片：[[/N0]][[N1]]Fritz 提供[[/N1]]"
+    assert result[1] == "[[N2]]前置属于我们[[/N2]][[N3]]模型的一部分。[[/N3]]"
+    from myrss.translation_dom import validate_markers
+    for row in batch:
+        validate_markers(row["source_text"], result[row["index"]])
+    with pytest.raises(ValueError):
+        validate({"blocks": [{"index": 0}]}, batch[:1])

@@ -166,6 +166,33 @@ def request_batch(batch, key, usage_callback=None):
     return json.loads(choice["message"]["content"])
 
 
+SLOT = re.compile(r"\[\[N(\d+)\]\](.*?)\[\[/N\1\]\]", re.S)
+
+
+def absorb_outside(translated):
+    """Chinese often needs a word after the last slot ("...由 X 提供"); fold stray text into the
+    nearest slot so nothing is lost and order is kept. Fully slot-free text is left as is."""
+    found = list(SLOT.finditer(translated))
+    if not found:
+        return translated
+    pieces, cursor = [], 0
+    for i, match in enumerate(found):
+        lead = translated[cursor:match.start()]
+        body = match.group(2)
+        if lead.strip():
+            body = lead + body if i == 0 else body
+            if i > 0:
+                pieces[-1] = pieces[-1].replace(f"[[/N{found[i - 1].group(1)}]]",
+                                                lead + f"[[/N{found[i - 1].group(1)}]]")
+        pieces.append(f"[[N{match.group(1)}]]{body}[[/N{match.group(1)}]]")
+        cursor = match.end()
+    tail = translated[cursor:]
+    if tail.strip():
+        last = found[-1].group(1)
+        pieces[-1] = pieces[-1].replace(f"[[/N{last}]]", tail + f"[[/N{last}]]")
+    return "".join(pieces)
+
+
 def validate(value, batch):
     if not isinstance(value, dict) or set(value) != {"blocks"}:
         raise ValueError("invalid envelope")
@@ -174,9 +201,12 @@ def validate(value, batch):
         raise ValueError("missing blocks")
     result = {}
     for row in rows:
-        if not isinstance(row, dict) or set(row) != {"index", "translated_text"}:
+        # Extra keys (the model sometimes echoes source_text) are harmless; missing ones are not.
+        if not isinstance(row, dict) or not {"index", "translated_text"} <= set(row):
             raise ValueError("invalid block")
         index, translated = row["index"], row["translated_text"]
+        if isinstance(translated, str):
+            translated = absorb_outside(translated)
         if (type(index) is not int or index in result or not isinstance(translated, str)
                 or not translated.strip() or len(translated) > 16000
                 or re.search(r"<[^>]+>", translated)):
