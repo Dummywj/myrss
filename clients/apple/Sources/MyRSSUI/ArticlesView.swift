@@ -183,7 +183,7 @@ private struct ArticleRow: View {
     }
 
     @ViewBuilder private var cover: some View {
-        if let raw = ArticlePresentation.coverURL(for: article), let url = URL(string: raw) {
+        if let raw = ArticlePresentation.coverURL(for: article) {
             Group {
                 #if os(macOS)
                 if let coverData, let image = NSImage(data: coverData) { Image(nsImage: image).resizable().scaledToFill() }
@@ -193,7 +193,7 @@ private struct ArticleRow: View {
                 else { Color.secondary.opacity(0.1) }
                 #endif
             }
-            .task(id: url) { coverData = try? await connection.client?.imageData(for: raw).0 }
+            .task(id: raw) { coverData = try? await connection.client?.imageData(for: raw).0 }
             .accessibilityHidden(true)
         } else { Color.clear }
     }

@@ -28,6 +28,15 @@ struct ArticleContentTests {
         #expect(!ArticlePresentation.isVideo(text))
     }
 
+    @Test func serverImagePathsSurviveProxyingAndCovers() throws {
+        let rewritten = ArticleHTML.proxyImages(in: #"<img src="/api/v1/images/ab12.webp"><img src="https://rss.test/api/v1/images/cd.png">"#, baseURL: URL(string: "https://news.test/post"))
+        #expect(rewritten.contains("myrss-image://proxy?url=/api/v1/images/ab12.webp"))
+        #expect(!rewritten.contains("news.test"))
+        #expect(rewritten.contains("https://rss.test/api/v1/images/cd.png"))
+        #expect(ArticleHTML.firstImageURL(in: #"<img src="/api/v1/images/ab12.webp">"#) == "/api/v1/images/ab12.webp")
+        #expect(!ArticleHTML.isServerImagePath("/api/v1/images/../me"))
+    }
+
     @Test func readerImagesUseLazyProxyAndResolveRelativeSources() throws {
         let rewritten = ArticleHTML.proxyImages(in: #"<p>正文</p><img src="/cover.jpg?a=1&amp;b=2" srcset="https://other.test/a 2x"><img data-src='https://img.test/full.png' src='placeholder.png'>"#, baseURL: URL(string: "https://news.test/post"))
         #expect(rewritten.contains("loading=\"lazy\""))

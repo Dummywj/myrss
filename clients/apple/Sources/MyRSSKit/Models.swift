@@ -369,7 +369,7 @@ public enum ArticlePresentation {
     }
 
     private static func valid(_ value: String?) -> String? {
-        guard let value, ArticleHTML.browserURL(value) != nil else { return nil }
+        guard let value, ArticleHTML.isServerImagePath(value) || ArticleHTML.browserURL(value) != nil else { return nil }
         return value
     }
 }

@@ -24,13 +24,22 @@ public enum ArticleNavigationDecision: Equatable, Sendable {
 }
 
 public enum ArticleHTML {
+    static let serverImagePrefix = "/api/v1/images/"
+
+    /// Server-localized image path, relative to the configured server (never to the article's site).
+    public static func isServerImagePath(_ raw: String) -> Bool {
+        raw.hasPrefix(serverImagePrefix) && raw.count > serverImagePrefix.count && !raw.contains("/../")
+    }
+
     public static func firstImageURL(in html: String?) -> String? {
         guard let html else { return nil }
         let pattern = #"(?is)<img\b[^>]*?\bsrc\s*=\s*(['\"])(.*?)\1"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         for match in regex.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
-            guard let range = Range(match.range(at: 2), in: html),
-                  let url = browserURL(String(html[range]).replacingOccurrences(of: "&amp;", with: "&")) else { continue }
+            guard let range = Range(match.range(at: 2), in: html) else { continue }
+            let raw = String(html[range]).replacingOccurrences(of: "&amp;", with: "&")
+            if isServerImagePath(raw) { return raw }
+            guard let url = browserURL(raw) else { continue }
             return url.absoluteString
         }
         return nil
@@ -50,11 +59,17 @@ public enum ArticleHTML {
                 if let item = attributes.first(where: { Range($0.range(at: 1), in: tag).map { tag[$0].lowercased() == name } ?? false }),
                    let value = Range(item.range(at: 3), in: tag) { source = String(tag[value]); break }
             }
-            guard let source, let url = URL(string: source.replacingOccurrences(of: "&amp;", with: "&"), relativeTo: baseURL)?.absoluteURL,
-                  browserURL(url.absoluteString) != nil else { continue }
+            guard let source else { continue }
+            let unescaped = source.replacingOccurrences(of: "&amp;", with: "&")
+            let target: String
+            if isServerImagePath(unescaped) {
+                target = unescaped
+            } else if let url = URL(string: unescaped, relativeTo: baseURL)?.absoluteURL, browserURL(url.absoluteString) != nil {
+                target = url.absoluteString
+            } else { continue }
             tag = attr.stringByReplacingMatches(in: tag, range: NSRange(tag.startIndex..., in: tag), withTemplate: "")
             var proxy = URLComponents(); proxy.scheme = "myrss-image"; proxy.host = "proxy"
-            proxy.queryItems = [URLQueryItem(name: "url", value: url.absoluteString)]
+            proxy.queryItems = [URLQueryItem(name: "url", value: target)]
             tag.insert(contentsOf: " loading=\"lazy\" src=\"\(proxy.url!.absoluteString.replacingOccurrences(of: "&", with: "&amp;"))\"", at: tag.index(tag.startIndex, offsetBy: 4))
             result.replaceSubrange(range, with: tag)
         }

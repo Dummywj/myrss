@@ -32,6 +32,38 @@ struct APIClientTests {
         #expect(!APIClient.needsImageProxy(URL(string: "http://pic.zhimg.com/a")!))
     }
 
+    @Test func serverLocalizedImagesAreFetchedWithToken() async throws {
+        let fixture = HTTPFixture { request in
+            #expect(request.url?.host == "rss.test")
+            #expect(request.url?.path == "/api/v1/images/abc.png")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-token")
+            return (200, ["Content-Type": "image/png"], Data([9]))
+        }
+        defer { fixture.close() }
+        _ = try await fixture.client.imageData(for: "/api/v1/images/abc.png")
+        _ = try await fixture.client.imageData(for: "https://rss.test/api/v1/images/abc.png")
+        #expect(fixture.requests.count == 2)
+    }
+
+    @Test func legacyHdslbUsesProxyAndExternalIsDirect() async throws {
+        let fixture = HTTPFixture { request in
+            if request.url?.host == "rss.test" {
+                #expect(request.url?.path == "/api/v1/images/proxy")
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-token")
+            } else {
+                #expect(["https://img.test/a.jpg", "https://other.test/api/v1/images/abc.png"].contains(request.url?.absoluteString))
+                #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+            }
+            return (200, ["Content-Type": "image/jpeg"], Data([1]))
+        }
+        defer { fixture.close() }
+        _ = try await fixture.client.imageData(for: "https://i0.hdslb.com/a.jpg")
+        _ = try await fixture.client.imageData(for: "https://img.test/a.jpg")
+        _ = try await fixture.client.imageData(for: "https://other.test/api/v1/images/abc.png")
+        #expect(fixture.requests.count == 3)
+        #expect(fixture.requests.last?.value(forHTTPHeaderField: "Authorization") == nil)
+    }
+
     @Test func authenticatedAndHealthRequests() async throws {
         let fixture = HTTPFixture { request in
             switch request.url?.path {

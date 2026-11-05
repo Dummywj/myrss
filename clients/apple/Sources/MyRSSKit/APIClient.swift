@@ -79,27 +79,49 @@ public final class APIClient: Sendable {
         return url.scheme?.lowercased() == "https" && ["hdslb.com", "zhimg.com"].contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
-    /// CDN images use the authenticated proxy; ordinary images never receive credentials.
+    /// Server-stored images (relative `/api/v1/images/...` or the same path on the API host) and CDN images
+    /// use the authenticated API; ordinary images never receive credentials.
     public func imageData(for source: String) async throws -> (Data, String) {
-        guard let sourceURL = ArticleHTML.browserURL(source) else { throw APIError.transport("无效图片地址") }
         if let cached = await images.value(for: source) { return cached }
-        let proxied = Self.needsImageProxy(sourceURL)
-        var request = proxied
-            ? urlRequest(for: APIRequest(.get, "/api/v1/images/proxy", query: [URLQueryItem(name: "url", value: source)]))
-            : URLRequest(url: sourceURL)
+        var request: URLRequest
+        let authenticated: Bool
+        if let local = serverImageURL(source) {
+            request = urlRequest(for: APIRequest(.get, "/"))
+            request.url = local
+            authenticated = true
+        } else if let sourceURL = ArticleHTML.browserURL(source) {
+            authenticated = Self.needsImageProxy(sourceURL)
+            request = authenticated
+                ? urlRequest(for: APIRequest(.get, "/api/v1/images/proxy", query: [URLQueryItem(name: "url", value: source)]))
+                : URLRequest(url: sourceURL)
+        } else { throw APIError.transport("无效图片地址") }
         request.setValue("image/*", forHTTPHeaderField: "Accept")
-        try await requests.check(authenticated: proxied)
+        try await requests.check(authenticated: authenticated)
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError.transport("非 HTTP 响应") }
         guard (200..<300).contains(http.statusCode) else {
             let error = Self.error(status: http.statusCode, data: data, response: http)
-            if proxied { await requests.receive(error) }
+            if authenticated { await requests.receive(error) }
             throw error
         }
         let mime = http.mimeType ?? ""
         guard mime.hasPrefix("image/"), data.count <= 20 * 1024 * 1024 else { throw APIError.transport("无效图片响应") }
         await images.insert(data, mime: mime, for: source)
         return (data, mime)
+    }
+
+    /// Resolves a server-localized image source against the configured server, or nil for any other source.
+    func serverImageURL(_ source: String) -> URL? {
+        let prefix = endpoint.root.path + ArticleHTML.serverImagePrefix
+        if ArticleHTML.isServerImagePath(source) {
+            guard let c = URLComponents(string: source) else { return nil }
+            return endpoint.url(path: c.path, query: c.queryItems ?? [])
+        }
+        guard let url = ArticleHTML.browserURL(source), let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let root = URLComponents(url: endpoint.root, resolvingAgainstBaseURL: false),
+              c.scheme?.lowercased() == root.scheme, c.host?.lowercased() == root.host, c.port == root.port,
+              c.path.hasPrefix(prefix), !c.path.contains("/../") else { return nil }
+        return url
     }
 
     public static func defaultSession() -> URLSession {
