@@ -39,7 +39,12 @@ def owner(
     from myrss.db import engine
 
     with Session(engine()) as quota:
-        buckets = [("all", settings().request_limit)]
+        # Immutable local images get their own, larger quota so a long article's images
+        # cannot starve (or be starved by) ordinary API calls.
+        if request.url.path.startswith("/api/v1/images/"):
+            buckets = [("image", settings().image_request_limit)]
+        else:
+            buckets = [("all", settings().request_limit)]
         if request.method == "POST" and request.url.path in {
             "/api/v1/imports/opml",
             "/api/v1/refresh-jobs",

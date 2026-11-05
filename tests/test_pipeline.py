@@ -391,3 +391,17 @@ def test_heic_is_stored_and_large_images_use_the_image_limit(client, auth, db, f
     sha, ext = store(b"heic-bytes", "image/heic")
     assert ext == "heic" and MEDIA_TYPES["heic"] == "image/heic"
     assert store(b"heic-bytes", "image/heif") == (sha, "heic")
+
+
+def test_image_requests_use_their_own_rate_limit_bucket(client, auth, monkeypatch):
+    from myrss.config import settings
+
+    monkeypatch.setenv("MYRSS_REQUEST_LIMIT", "3")
+    monkeypatch.setenv("MYRSS_IMAGE_REQUEST_LIMIT", "50")
+    settings.cache_clear()
+    name = "0" * 64 + ".png"
+    assert all(client.get("/api/v1/images/" + name, headers=auth).status_code == 404 for _ in range(10))
+    assert client.get("/api/v1/subscriptions", headers=auth).status_code == 200
+    statuses = [client.get("/api/v1/subscriptions", headers=auth).status_code for _ in range(4)]
+    assert 429 in statuses
+    settings.cache_clear()

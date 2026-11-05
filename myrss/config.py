@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     worker_poll_seconds: float = Field(default=2, ge=0.1, le=60)
     lease_seconds: int = Field(default=120, ge=60)
     request_limit: int = 300
+    image_request_limit: int = 6000
     create_limit: int = 10
     trusted_rsshub_id: str = "internal-rsshub"
     trusted_rsshub_url: str | None = None
