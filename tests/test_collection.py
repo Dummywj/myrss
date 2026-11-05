@@ -46,6 +46,7 @@ def refresh(client, auth):
     return response.json()["id"]
 
 
+@pytest.mark.unlocked
 def test_full_collection_update_and_state(client, auth, db):
     sub = subscribe(client, auth)
     execute_task(claim_task(), lambda *args: result())

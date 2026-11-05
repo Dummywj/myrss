@@ -82,6 +82,8 @@ def main():
     commands.add_parser("browser-worker", help="Opt-in host worker using Codex gpt-6.1-sol and existing Chrome")
     commands.add_parser("status")
     commands.add_parser("cleanup")
+    commands.add_parser("pipeline-report", help="Admin: article counts by group and stage")
+    commands.add_parser("pipeline-run", help="Admin: advance every due article, then exit")
     fulltext = commands.add_parser("fulltext-backfill", help="Explicitly extract existing summary-only articles")
     fulltext.add_argument("--feed-id")
     fulltext.add_argument("--limit", type=int, default=100)
@@ -98,6 +100,16 @@ def main():
     execution.add_argument("--live", action="store_true")
     execution.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    if args.command in {"pipeline-report", "pipeline-run"}:
+        import json
+
+        from myrss import pipeline
+
+        logging.basicConfig(level=logging.INFO)
+        if args.command == "pipeline-run":
+            pipeline.drain()
+        print(json.dumps(pipeline.report(), ensure_ascii=False, default=str))
+        return
     if args.command == "translation-backfill":
         import json
 

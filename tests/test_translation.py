@@ -136,40 +136,29 @@ def test_failures_and_partial_retry_only_missing_blocks(db, monkeypatch):
     assert requested == [1]
 
 
-def test_scheduled_after_extraction_manual_and_read_are_free(client, auth, db, monkeypatch):
+def test_collection_never_translates_inline_pipeline_does(client, auth, db, monkeypatch):
+    from myrss.translation import translate_one
+
     subscription = client.post('/api/v1/subscriptions', headers=auth,
                                json={'feed_url': 'https://example.com/feed'}).json()
     sub = db.get(Subscription, subscription['id'])
-    monkeypatch.setattr('myrss.translation.credentials', lambda: 'fake')
-    monkeypatch.setattr('myrss.translation.translate_document', translated_rows)
     rss = ('<rss version="2.0"><channel><title>Blog</title><item><guid>1</guid>'
            '<title>Title</title><description>' + BODY + '</description>'
            '</item></channel></rss>').encode()
     response = {'unchanged': False, 'content': rss, 'url': 'https://example.com/feed',
                 'etag': None, 'last_modified': None}
-    refresh_job(db, sub.owner_id, [sub], 'manual')
+    refresh_job(db, sub.owner_id, [sub], 'scheduled')
     db.commit()
     execute_task(claim_task(), lambda *args: response)
     article = db.scalar(select(Article))
     assert article.translation is None
-    refresh_job(db, sub.owner_id, [sub], 'scheduled')
-    db.commit()
-    execute_task(claim_task(), lambda *args: {'unchanged': True})
+    assert translate_one(article.id, 'fake', fake_sender) == 'done'
     db.refresh(article)
-    assert article.translation['status'] == 'done'
+    assert article.translation['status'] == 'done' and article.content_html_zh
     payload = client.get('/api/v1/articles/' + article.id, headers=auth).json()
     assert payload['translation']['lang'] == 'zh-CN'
-    assert payload['translation']['blocks'][0]['index'] == 0
     assert 'data-block-index="0"' in payload['content_html']
-    assert 'translation' not in client.get('/api/v1/articles', headers=auth).json()['items'][0]
-    run = db.scalar(select(TranslationRun))
-    assert run.articles == 1
-    # A 304 on the same scheduled slot must reuse the cache without more budget.
-    refresh_job(db, sub.owner_id, [sub], 'scheduled')
-    db.commit()
-    execute_task(claim_task(), lambda *args: {'unchanged': True})
-    db.refresh(run)
-    assert run.articles == 1
+    assert translate_one(article.id, 'fake', fake_sender) == 'done'
 
 
 def test_strict_provider_response_retry_exhaustion(monkeypatch):

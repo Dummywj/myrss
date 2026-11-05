@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlalchemy import select
 from test_collection import subscribe
 
@@ -183,6 +184,7 @@ def test_partial_unreadable_metadata_preserves_verified_content(client, auth, db
     assert a.browser_metadata["author_verified"]
 
 
+@pytest.mark.unlocked
 def test_partial_repair_clears_unverified_legacy_blurb_and_date(client, auth, db):
     feed = subscribe(client, auth)["feed_id"]
     article = Article(

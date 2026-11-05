@@ -188,6 +188,12 @@ class Article(Base):
     __table_args__ = (
         UniqueConstraint("feed_id", "dedupe_key"),
         Index("articles_read_order", "first_seen_at", "id"),
+        Index("articles_stage", "stage", "next_attempt_at"),
+        CheckConstraint(
+            "stage IN ('discovered','body_ready','assets_ready','processed','published',"
+            "'failed_retryable','failed_permanent')",
+            name="articles_stage_valid",
+        ),
     )
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     feed_id: Mapped[str] = mapped_column(ForeignKey("feeds.id"), index=True)
@@ -211,6 +217,34 @@ class Article(Base):
     translation: Mapped[dict | None] = mapped_column(JSON)
     fulltext_error: Mapped[dict | None] = mapped_column(JSON)
     content_extent: Mapped[str | None] = mapped_column(String(16))
+    stage: Mapped[str] = mapped_column(String(24), server_default="discovered")
+    stage_attempts: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    stage_error: Mapped[dict | None] = mapped_column(JSON)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    first_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    stage_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    published_to_clients_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ArticleImage(Base):
+    __tablename__ = "article_images"
+    __table_args__ = (UniqueConstraint("article_id", "source_url"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    article_id: Mapped[str] = mapped_column(
+        ForeignKey("articles.id", ondelete="CASCADE"), index=True
+    )
+    source_url: Mapped[str] = mapped_column(Text)
+    is_cover: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    # pending | stored | removed
+    status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    sha256: Mapped[str | None] = mapped_column(String(64), index=True)
+    ext: Mapped[str | None] = mapped_column(String(8))
+    content_type: Mapped[str | None] = mapped_column(String(32))
+    size: Mapped[int | None]
+    attempts: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    first_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[dict | None] = mapped_column(JSON)
 
 
 class ArticleState(Base):

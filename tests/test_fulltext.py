@@ -102,6 +102,7 @@ def test_host_delay_and_retry_after():
     assert worker.enrich(entry())["fulltext_error"]["code"] == "host_cooldown"
 
 
+@pytest.mark.unlocked
 @pytest.mark.parametrize("legacy", [False, True])
 def test_scheduled_only_304_retry_and_body_preservation(client, auth, db, monkeypatch, legacy):
     sub = client.post(
@@ -410,6 +411,7 @@ def test_link_dense_aggregator_stub_and_real_prose():
     assert not stub('<p>' + BODY + '<a href="https://example.com">source</a></p>')
 
 
+@pytest.mark.unlocked
 def test_hn_backfill_full_misclassified_stub_and_refresh(client, auth, db, monkeypatch):
     from myrss.fulltext_backfill import backfill
     from myrss.worker import preserve_extracted_body

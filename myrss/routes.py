@@ -198,7 +198,9 @@ def subscription_json(db, sub):
             (ArticleState.article_id == Article.id) & (ArticleState.owner_id == sub.owner_id),
         )
         .where(
-            Article.feed_id == sub.feed_id, func.coalesce(ArticleState.is_read, False).is_(False)
+            Article.feed_id == sub.feed_id,
+            Article.stage == "published",
+            func.coalesce(ArticleState.is_read, False).is_(False),
         )
     )
     return {

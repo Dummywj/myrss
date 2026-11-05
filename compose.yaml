@@ -28,6 +28,9 @@ services:
       MYRSS_DEEPSEEK_MODEL: ${MYRSS_DEEPSEEK_MODEL:-deepseek-v4-pro}
       MYRSS_TRANSLATION_MAX_ARTICLES: ${MYRSS_TRANSLATION_MAX_ARTICLES:-20}
       MYRSS_TRANSLATION_MAX_CHARS: ${MYRSS_TRANSLATION_MAX_CHARS:-24000}
+      MYRSS_IMAGE_DIR: /data/images
+      MYRSS_TRANSLATION_CONCURRENCY: ${MYRSS_TRANSLATION_CONCURRENCY:-6}
+      MYRSS_TRANSLATION_DAILY_USD: ${MYRSS_TRANSLATION_DAILY_USD:-20}
     command: ["alembic", "upgrade", "head"]
     depends_on:
       db:
@@ -37,6 +40,8 @@ services:
     environment: *environment
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    volumes:
+      - images:/data/images:ro
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -59,6 +64,8 @@ services:
       MYRSS_TRUSTED_RSSHUB_ROUTE_PREFIXES: '${MYRSS_TRUSTED_RSSHUB_ROUTE_PREFIXES:-["/zhihu","/bilibili","/github","/anthropic","/openai"]}'
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    volumes:
+      - images:/data/images
     command: ["myrss", "worker"]
     networks:
       - default
@@ -87,3 +94,4 @@ networks:
     driver: bridge
 volumes:
   postgres:
+  images:

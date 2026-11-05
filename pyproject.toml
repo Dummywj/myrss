@@ -27,6 +27,10 @@ include = ["myrss*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "pipeline: keep the real article stage default (no auto-published)",
+    "unlocked: legacy test that recollects bodies of articles it created as published",
+]
 
 [tool.ruff]
 line-length = 100

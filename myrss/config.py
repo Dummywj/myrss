@@ -12,7 +12,13 @@ class Settings(BaseSettings):
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-v4-pro"
     translation_max_articles: int = Field(default=0, ge=0)
-    translation_daily_usd: float = Field(default=1.0, ge=0)
+    # Safety fuse against runaway retry loops, not a spending target.
+    translation_daily_usd: float = Field(default=20.0, ge=0)
+    translation_concurrency: int = Field(default=6, ge=1, le=16)
+    image_dir: str = "/data/images"
+    image_max_bytes: int = Field(default=20 * 1024 * 1024, ge=1024)
+    pipeline_workers: int = Field(default=6, ge=1, le=16)
+    pipeline_give_up_hours: int = Field(default=72, ge=1)
     translation_input_usd_per_million: float = Field(default=1.32, gt=0)
     translation_output_usd_per_million: float = Field(default=3.96, gt=0)
     translation_max_chars: int = Field(default=24000, ge=1000, le=100000)

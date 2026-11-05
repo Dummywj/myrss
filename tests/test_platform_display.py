@@ -110,34 +110,31 @@ def test_proxy_host_restrictions(url):
         image_referer(url)
 
 
-def test_proxy_auth_and_response(client, auth, monkeypatch):
-    assert (
-        client.get("/api/v1/images/proxy", params={"url": "https://pic.zhimg.com/x"}).status_code
-        == 401
-    )
-    calls = []
+def test_proxy_auth_and_response(client, auth, db):
+    from myrss.imagestore import store
+    from myrss.models import ArticleImage
 
-    def fake(url, **kwargs):
-        calls.append((url, kwargs))
-        return {"content": b"fake-image", "content_type": "image/png"}
-
-    monkeypatch.setattr("myrss.images.fetch", fake)
-    response = client.get(
-        "/api/v1/images/proxy", params={"url": "https://pic.zhimg.com/x"}, headers=auth
-    )
+    url = "https://pic.zhimg.com/x"
+    assert client.get("/api/v1/images/proxy", params={"url": url}).status_code == 401
+    # Nothing is fetched from the network at request time: unknown URLs are simply absent.
+    assert client.get("/api/v1/images/proxy", params={"url": url}, headers=auth).status_code == 404
+    feed = Feed(feed_url="https://example.com/feed")
+    db.add(feed)
+    db.flush()
+    article = Article(feed_id=feed.id, dedupe_key="1", title="t", summary="s")
+    db.add(article)
+    db.flush()
+    sha, ext = store(b"fake-image", "image/png")
+    db.add(ArticleImage(article_id=article.id, source_url=url, status="stored", sha256=sha, ext=ext))
+    db.commit()
+    response = client.get("/api/v1/images/proxy", params={"url": url}, headers=auth)
     assert response.status_code == 200 and response.content == b"fake-image"
     assert response.headers["content-type"] == "image/png"
-    assert calls[0][1] == {"image": True}
-    assert image_referer(calls[0][0]) == "https://www.zhihu.com/"
-
-    def failure(*args, **kwargs):
-        raise FetchError("blocked_address", "blocked")
-
-    monkeypatch.setattr("myrss.images.fetch", failure)
-    assert (
-        client.get("/api/v1/images/proxy", params={"url": calls[0][0]}, headers=auth).status_code
-        == 502
-    )
+    direct = client.get(f"/api/v1/images/{sha}.{ext}", headers=auth)
+    assert direct.status_code == 200 and direct.content == b"fake-image"
+    assert client.get(f"/api/v1/images/{sha}.{ext}").status_code == 401
+    assert client.get("/api/v1/images/../etc.png", headers=auth).status_code in {404, 422}
+    assert client.get("/api/v1/images/" + "0" * 64 + ".png", headers=auth).status_code == 404
 
 
 def test_article_optional_metadata_api(client, auth, db):
@@ -241,6 +238,7 @@ def test_image_fetch_rechecks_redirect_and_mime(monkeypatch, response, expected)
     assert b"Authorization:" not in sent[0]
 
 
+@pytest.mark.unlocked
 def test_browser_full_body_replaces_legacy_introduction_and_survives_partial(db):
     from myrss.worker import store_entries
 

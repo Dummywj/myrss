@@ -3,12 +3,15 @@
 import hashlib
 import json
 import os
+import random
 import re
+import threading
 import time
 import uuid
 from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from langdetect import DetectorFactory, LangDetectException, detect_langs
@@ -435,3 +438,67 @@ def backfill(feed_id=None, limit=0):
     if not credentials():
         raise ValueError("DeepSeek credentials unavailable")
     return run_translation("backfill:" + uuid.uuid4().hex, limit, feed_id)
+
+
+_gate = {"lock": threading.Lock(), "semaphore": None}
+backoff_sleep = time.sleep
+
+
+def gate():
+    with _gate["lock"]:
+        if _gate["semaphore"] is None:
+            _gate["semaphore"] = threading.BoundedSemaphore(settings().translation_concurrency)
+        return _gate["semaphore"]
+
+
+def limited_request(batch, key):
+    """One bounded DeepSeek call; 429/503 back off (Retry-After first) without holding a slot."""
+    for attempt in range(6):
+        try:
+            with gate():
+                return budgeted_request(batch, key)
+        except HTTPError as exc:
+            if exc.code not in {429, 503} or attempt == 5:
+                raise
+            retry = exc.headers.get("Retry-After") if exc.headers else None
+            delay = float(retry) if retry and retry.replace(".", "", 1).isdigit() else 2 ** attempt * 5
+            backoff_sleep(min(delay, 120) + random.uniform(0, 1))
+
+
+def translate_one(ident, key, sender=None):
+    """Translate one article without the global run lock; returns the resulting status."""
+    sender = sender or limited_request
+    with Session(engine()) as db:
+        article = db.get(Article, ident)
+        _, blocks, _ = prepare(article.content_html)
+        content, title = article.content_html, article.title
+        fingerprint = dom_fingerprint(content)
+        if not blocks or not english(blocks):
+            return "skipped"
+        cached = article.translation or {}
+        if cached.get("fingerprint") == fingerprint:
+            if cached["status"] == "done" and article.content_html_zh:
+                return "done"
+            blocks = cached["blocks"]
+        article.translation = {"fingerprint": fingerprint, "lang": "zh-CN",
+                               "status": "pending", "blocks": blocks}
+        db.commit()
+    translated = space_zh_translation({"blocks": translate_document(blocks, key, title, sender)})["blocks"]
+    with Session(engine()) as db:
+        article = db.get(Article, ident)
+        if dom_fingerprint(article.content_html) != fingerprint:
+            return "stale"
+        state = status(translated)
+        if state == "failed" and any(b.get("budget_exhausted") for b in translated):
+            state = "pending"
+        rendered = None
+        if state == "done":
+            try:
+                rendered = space_zh_html(render(article.content_html, translated))
+            except ValueError:
+                state = "failed"
+        article.content_html_zh = rendered
+        article.translation = {"fingerprint": fingerprint, "lang": "zh-CN",
+                               "status": state, "blocks": translated}
+        db.commit()
+        return state

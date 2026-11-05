@@ -187,8 +187,10 @@ def retry_delay(value):
             return 0
 
 
-def fetch(url, etag=None, last_modified=None, *, image=False, public_only=False, before_request=None, accept=None):
+def fetch(url, etag=None, last_modified=None, *, image=False, public_only=False, before_request=None, accept=None,
+          referer=None):
     deadline = time.monotonic() + 30
+    page_referer = referer
     instance = None if image or public_only else trusted_rsshub()
     redirected_from_trusted = False
     trusted_addresses = None
@@ -207,7 +209,8 @@ def fetch(url, etag=None, last_modified=None, *, image=False, public_only=False,
                 deadline += time.monotonic() - waiting_since
                 if time.monotonic() >= deadline:
                     raise FetchError("fetch_timeout", "原文请求等待超时", True)
-            referer = image_referer(url) if image else None
+            # An explicit referer opts one image fetch into any public host, via the proxy.
+            referer = (page_referer or image_referer(url)) if image else None
             trusted = trusted_alias(target, instance)
             if (
                 redirected_from_trusted
@@ -218,7 +221,9 @@ def fetch(url, etag=None, last_modified=None, *, image=False, public_only=False,
                 raise FetchError("blocked_address", "RSSHub 重定向超出允许的路由")
             destination = instance[0] if trusted else target
             port = destination.port or (443 if destination.scheme == "https" else 80)
-            proxy = settings().fetch_proxy if not trusted and not image else None
+            proxy = (
+                settings().fetch_proxy if not trusted and (not image or page_referer) else None
+            )
             proxy_parts = urlsplit(proxy) if proxy else None
             if proxy_parts and (
                 proxy_parts.scheme != "http" or not proxy_parts.hostname

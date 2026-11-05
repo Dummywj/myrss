@@ -11,6 +11,8 @@ from sqlalchemy.orm import Session
 from myrss.config import settings
 from myrss.db import engine
 from myrss.models import CollectionSchedule, Feed, Job, Subscription, User, WorkerHeartbeat, now
+from myrss.pipeline import CONTENT_FIELDS
+from myrss.pipeline import LOCKED as LOCKED_STAGES
 from myrss.schedule import latest_slot
 from myrss.service import import_job, next_refresh, refresh_job
 
@@ -102,6 +104,9 @@ def run():
     log.info("worker_started worker_id=%s", worker_id)
     pool = ThreadPoolExecutor(max_workers=5, thread_name_prefix="fetch")
     futures = set()
+    from myrss.pipeline import Runner
+
+    runner = Runner()
     last_cleanup = 0
     while not stopped.is_set():
         try:
@@ -120,6 +125,7 @@ def run():
                 if not task:
                     break
                 futures.add(pool.submit(execute_task, task))
+            runner.tick()
             summarize()
             if time.monotonic() - last_cleanup > 3600:
                 from myrss.maintenance import cleanup
@@ -131,6 +137,7 @@ def run():
         stopped.wait(settings().worker_poll_seconds)
     log.info("worker_stopped worker_id=%s", worker_id)
     pool.shutdown(wait=True)
+    runner.shutdown()
 
 
 def claim_task(mode="rss"):
@@ -293,6 +300,9 @@ def preserve_extracted_body(db, feed_id, entry):
     existing = db.scalar(select(Article).where(
         Article.feed_id == feed_id, Article.dedupe_key == entry["dedupe_key"]
     ))
+    if existing and existing.stage in LOCKED_STAGES:
+        # The stored body is already localized and translated; collection must not undo it.
+        return {k: v for k, v in entry.items() if k not in CONTENT_FIELDS}
     if (existing and existing.content_source == "web" and existing.content_extent == "full"
             and entry.get("content_extent") != "full"):
         from myrss.aggregator import stub
@@ -369,13 +379,6 @@ def complete_task(claimed, error, response, parsed, *, mode="rss"):
             feed.refresh_status, feed.last_error, feed.last_success_at = "ok", None, now()
         task.lease_until = None
         db.commit()
-    if not error:
-        from myrss.translation import translate_scheduled
-
-        try:
-            translate_scheduled(task_id, generation)
-        except Exception:
-            log.error("translation_run_failed task_id=%s", task_id)
     log.info("fetch_finished task_id=%s code=%s", task_id, error.code if error else "ok")
 
 
@@ -461,14 +464,14 @@ def store_entries(db, feed_id, entries, *, match_url=False):
                 # Preserve the original GUID identity, article ID and all user state.
                 old_metadata = existing.browser_metadata or {}
                 old_date = existing.published_at
-                preserve_full_body = (
+                preserve_full_body = existing.stage in LOCKED_STAGES or (
                     existing.content_extent == "full" and entry.get("content_extent") != "full"
                 )
                 for name, value in entry.items():
                     if preserve_full_body and name in {
                         "content_html", "content_text", "content_source", "content_extent",
                         "cover_image_url",
-                    }:
+                    } | (set(CONTENT_FIELDS) if existing.stage in LOCKED_STAGES else set()):
                         continue
                     if name in {"dedupe_key", "browser_metadata"}:
                         continue

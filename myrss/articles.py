@@ -30,6 +30,7 @@ class StatePatch(Write):
 
 
 def article_query(owner):
+    # Clients only ever see articles that completed the whole pipeline.
     return (
         select(Article, ArticleState, Subscription)
         .outerjoin(
@@ -40,6 +41,7 @@ def article_query(owner):
             Subscription,
             and_(Subscription.feed_id == Article.feed_id, Subscription.owner_id == owner),
         )
+        .where(Article.stage == "published")
     )
 
 

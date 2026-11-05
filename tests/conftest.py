@@ -84,3 +84,30 @@ def offline_translation(monkeypatch):
 def offline_precheck(monkeypatch):
     # Browser protocol tests never use host session cookies or external HTTP.
     monkeypatch.setattr("myrss.precheck.precheck.check", lambda *args: ("unsupported", 0))
+
+
+@pytest.fixture(autouse=True)
+def legacy_articles_are_published(request, clean_database):
+    """Pre-pipeline tests create ready articles; pipeline tests opt out with @pytest.mark.pipeline."""
+    default = "discovered" if request.node.get_closest_marker("pipeline") else "published"
+    with engine().begin() as conn:
+        conn.exec_driver_sql(f"ALTER TABLE articles ALTER COLUMN stage SET DEFAULT '{default}'")
+    yield
+    with engine().begin() as conn:
+        conn.exec_driver_sql("ALTER TABLE articles ALTER COLUMN stage SET DEFAULT 'discovered'")
+
+
+@pytest.fixture(autouse=True)
+def isolated_image_store(tmp_path, monkeypatch):
+    monkeypatch.setenv("MYRSS_IMAGE_DIR", str(tmp_path / "images"))
+    from myrss.config import settings
+
+    settings.cache_clear()
+    yield
+    settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def unlock_stages(request, monkeypatch):
+    if request.node.get_closest_marker("unlocked"):
+        monkeypatch.setattr("myrss.worker.LOCKED_STAGES", ())
