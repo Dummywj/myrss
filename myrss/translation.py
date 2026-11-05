@@ -173,7 +173,6 @@ def validate(value, batch):
     if not isinstance(rows, list) or len(rows) != len(batch):
         raise ValueError("missing blocks")
     result = {}
-    sources = {b["index"]: b["source_text"] for b in batch}
     for row in rows:
         if not isinstance(row, dict) or set(row) != {"index", "translated_text"}:
             raise ValueError("invalid block")
@@ -184,13 +183,16 @@ def validate(value, batch):
             raise ValueError("invalid translation")
         # Numbers and proper names can legitimately remain unchanged.
         label = MARKER.sub("", translated)
-        # Identifiers, package names and table labels (base64, pybase64) legitimately stay as is.
-        # A title-like label (a course name, a link text) may stay as written: unchanged,
-        # short and a single sentence. Longer or multi-sentence English is still rejected.
-        tokens = [w for w in re.findall(r"[A-Za-z][\w'’-]*", label)]
-        title_case = len(tokens) <= 2 or sum(w[0].isupper() for w in tokens) * 2 >= len(tokens)
-        unchanged_label = (translated == sources.get(index) and len(label.split()) <= 10
-                           and title_case and not re.search(r"[.!?]\s+\S", label))
+        # Non-prose blocks (names, numbers, formulas, table cells, title-like labels) may carry
+        # no Chinese. Judge the content, not equality: the model often reformats punctuation.
+        tokens = [w for w in re.findall(r"[A-Za-z][\w'’-]*", label) if len(w) >= 3]
+        capitals = sum(w[0].isupper() for w in tokens)
+        # One token is an identifier or name; up to three must all be capitalized so a short
+        # untranslated sentence ("This works fine") fails; longer labels need a majority.
+        title_case = len(tokens) <= 1 or (
+            capitals == len(tokens) if len(tokens) <= 3 else capitals * 2 >= len(tokens))
+        unchanged_label = (len(label.split()) <= 10 and title_case
+                           and not re.search(r"[.!?]\s+\S", label))
         if not CJK.search(translated) and not unchanged_label:
             raise ValueError("translation is not Chinese")
         prose = MARKER.sub("", translated)

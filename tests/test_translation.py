@@ -451,3 +451,21 @@ def test_stale_budget_flag_is_cleared_when_translation_resumes():
                "translated_text": None, "budget_exhausted": True}]
     out = translate_document(blocks, "fake", "Title", sender=fake_sender)
     assert out[0]["translated_marked"] and "budget_exhausted" not in out[0]
+
+
+@pytest.mark.parametrize("text,ok", [
+    ("[[N0]]GCC：x / d[[/N0]]", True), ("[[N0]]2.0 (10.0)[[/N0]]", True),
+    ("[[N0]]RSI（[[/N0]][[N1]]Extrapolate[[/N1]]", True), ("[[N0]]Emerald Rapids[[/N0]]", True),
+    ("[[N0]]This works fine[[/N0]]", False), ("[[N0]]This is fine[[/N0]]", False),
+    ("[[N0]]the quick brown fox jumps over[[/N0]]", False),
+])
+def test_non_prose_blocks_pass_but_short_untranslated_sentences_fail(text, ok):
+    batch = [{"index": 0, "source_text": text}]
+    def call():
+        return validate({"blocks": [{"index": 0, "translated_text": text}]}, batch)
+
+    if ok:
+        assert call()
+    else:
+        with pytest.raises(ValueError):
+            call()
