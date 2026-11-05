@@ -77,7 +77,11 @@ def validate_markers(source, translated):
     for match in matches:
         original = re.search(r"\[\[N" + match[1] + r"\]\](.*?)\[\[/N" + match[1]
                              + r"\]\]", source, re.S)[1]
-        if original.strip() and not match[2].strip():
+        # Chinese often absorbs a leading "The"/"A" into the next slot; tolerate that only
+        # for short fragments while the block as a whole still carries translated text.
+        absorbed = (original.strip().lower() in {"the", "a", "an"}
+                    and any(m[2].strip() for m in matches))
+        if original.strip() and not match[2].strip() and not absorbed:
             raise ValueError("missing translated text node")
     return {int(m[1]): m[2] for m in matches}
 

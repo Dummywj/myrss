@@ -421,3 +421,15 @@ def test_short_unchanged_identifiers_pass_validation_but_prose_does_not():
     bad = {"blocks": [ok["blocks"][0], {"index": 1, "translated_text": batch[1]["source_text"]}]}
     with pytest.raises(ValueError):
         validate(bad, batch)
+
+
+def test_short_leading_article_may_be_absorbed_but_whole_blocks_may_not_be_empty():
+    from myrss.translation_dom import validate_markers
+
+    source = "[[N0]]The [[/N0]][[N1]]benchmark numbers and the plotting script[[/N1]]"
+    assert validate_markers(source, "[[N0]][[/N0]][[N1]]基准测试数据和绘图脚本[[/N1]]")[1]
+    with pytest.raises(ValueError):
+        validate_markers(source, "[[N0]][[/N0]][[N1]][[/N1]]")
+    long = "[[N0]]a long sentence with many words[[/N0]][[N1]]tail text here[[/N1]]"
+    with pytest.raises(ValueError):
+        validate_markers(long, "[[N0]][[/N0]][[N1]]尾部文字[[/N1]]")
