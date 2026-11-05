@@ -11839,25 +11839,13 @@
           "200": {
             "description": "Stored image bytes (JPEG, PNG, GIF, WebP or AVIF)",
             "content": {
-              "image/jpeg": {
+              "image/heic": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
                 }
               },
-              "image/png": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              },
-              "image/gif": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              },
-              "image/webp": {
+              "image/svg+xml": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -11869,7 +11857,25 @@
                   "format": "binary"
                 }
               },
-              "image/svg+xml": {
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/gif": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/jpeg": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -12407,25 +12413,13 @@
           "200": {
             "description": "Stored image bytes (JPEG, PNG, GIF, WebP or AVIF)",
             "content": {
-              "image/jpeg": {
+              "image/heic": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
                 }
               },
-              "image/png": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              },
-              "image/gif": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              },
-              "image/webp": {
+              "image/svg+xml": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -12437,7 +12431,25 @@
                   "format": "binary"
                 }
               },
-              "image/svg+xml": {
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/gif": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/jpeg": {
                 "schema": {
                   "type": "string",
                   "format": "binary"

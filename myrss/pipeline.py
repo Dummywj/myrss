@@ -160,7 +160,7 @@ def step_body(ident):
         complete = body_complete(article)
     if not complete:
         # Page requests, robots checks and pacing happen outside any transaction.
-        result = enrich({**entry, "content_extent": entry.get("content_extent") or "summary",
+        result = enrich({**entry, "content_extent": "summary",
                          "content_source": entry.get("content_source") or "feed"})
         if result.get("content_extent") == "full" and paywalled(result.get("content_text")):
             result = {**result, "content_extent": "summary", "fulltext_error": {

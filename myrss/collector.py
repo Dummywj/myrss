@@ -189,7 +189,8 @@ def retry_delay(value):
 
 def fetch(url, etag=None, last_modified=None, *, image=False, public_only=False, before_request=None, accept=None,
           referer=None):
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + (60 if image else 30)
+    limit = settings().image_max_bytes if image else MAX_BYTES
     page_referer = referer
     instance = None if image or public_only else trusted_rsshub()
     redirected_from_trusted = False
@@ -345,7 +346,8 @@ def fetch(url, etag=None, last_modified=None, *, image=False, public_only=False,
                 )
             content_type = response.getheader("Content-Type", "").split(";")[0].lower()
             if image and content_type not in {
-                "image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/svg+xml"
+                "image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/svg+xml",
+                "image/heic", "image/heif"
             }:
                 raise FetchError("invalid_image", "图片响应类型不受支持")
             encoding = response.getheader("Content-Encoding", "identity").lower()
@@ -362,12 +364,12 @@ def fetch(url, etag=None, last_modified=None, *, image=False, public_only=False,
                 if not chunk:
                     break
                 transferred += len(chunk)
-                if transferred > MAX_BYTES:
+                if transferred > limit:
                     raise FetchError("response_too_large", "订阅源响应过大")
                 if decoder:
-                    chunk = decoder.decompress(chunk, MAX_BYTES - len(content) + 1)
+                    chunk = decoder.decompress(chunk, limit - len(content) + 1)
                 content.extend(chunk)
-                if len(content) > MAX_BYTES:
+                if len(content) > limit:
                     raise FetchError("response_too_large", "订阅源解压后内容过大")
             if decoder and (not decoder.eof or decoder.unused_data):
                 raise FetchError("invalid_feed", "压缩内容不完整或包含额外数据")

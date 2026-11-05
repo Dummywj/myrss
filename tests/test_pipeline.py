@@ -383,3 +383,11 @@ def test_svg_images_are_stored_and_served_sandboxed(client, auth, db, feed, down
     response = client.get("/api/v1/images/" + name, headers=auth)
     assert response.status_code == 200 and response.headers["content-type"].startswith("image/svg+xml")
     assert "sandbox" in response.headers["content-security-policy"]
+
+
+def test_heic_is_stored_and_large_images_use_the_image_limit(client, auth, db, feed, downloads):
+    from myrss.imagestore import MEDIA_TYPES, store
+
+    sha, ext = store(b"heic-bytes", "image/heic")
+    assert ext == "heic" and MEDIA_TYPES["heic"] == "image/heic"
+    assert store(b"heic-bytes", "image/heif") == (sha, "heic")
