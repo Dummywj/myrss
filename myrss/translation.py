@@ -74,13 +74,19 @@ def split_blocks(content):
     return annotated, blocks, fingerprint
 
 
+_detect_lock = threading.Lock()
+
+
 def english(blocks):
     content = " ".join(b["source_text"] for b in blocks)
     letters = sum(c.isalpha() for c in content)
     if letters < 20 or len(CJK.findall(content)) / letters >= 0.2:
         return False
     try:
-        languages = detect_langs(content[:20000])
+        # langdetect loads its profiles lazily and is not safe for concurrent first use;
+        # a swallowed init error here would silently skip an article's translation.
+        with _detect_lock:
+            languages = detect_langs(content[:20000])
         return languages[0].lang == "en" and languages[0].prob >= 0.8
     except LangDetectException:
         return False

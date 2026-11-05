@@ -399,3 +399,14 @@ def test_dom_chunks_follow_reading_order_and_include_comment_tails():
         'OpeningFirst emphasized tail.BetweenOuterInnerAfter nestedClosing')
     translated = translate_document(blocks, 'fake', 'Title', sender=fake_sender)
     assert 'Closing' not in render(content, translated)
+
+
+def test_english_detection_is_safe_on_concurrent_first_use():
+    from concurrent.futures import ThreadPoolExecutor
+
+    import langdetect.detector_factory as factory
+
+    factory._factory = None
+    blocks = split_blocks('<p>' + BODY * 3 + '</p>')[1]
+    with ThreadPoolExecutor(8) as pool:
+        assert set(pool.map(lambda _: english(blocks), range(32))) == {True}
