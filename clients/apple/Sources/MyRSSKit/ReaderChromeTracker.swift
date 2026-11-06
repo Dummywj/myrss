@@ -8,7 +8,7 @@ import Foundation
 public struct ReaderChromeTracker: Equatable, Sendable {
     public static let threshold = 8.0
     public static let revealZone = 24.0
-    /// Offset past which the in-article title has scrolled away and the bar shows its own.
+    /// Fallback offset past which the in-article header has scrolled away, used until the header is measured.
     public static let titleOffset = 72.0
 
     public private(set) var isVisible = true
@@ -20,9 +20,12 @@ public struct ReaderChromeTracker: Equatable, Sendable {
     public init() {}
 
     /// Feed the content offset (0 at the top of the article). `maxOffset` is the largest in-bounds offset.
-    public mutating func update(offset: Double, maxOffset: Double? = nil) {
+    /// `headerHeight` is the measured height of the full header: the compact bar takes over only once the
+    /// full header has scrolled completely out of view, so the two are never visible together.
+    public mutating func update(offset: Double, maxOffset: Double? = nil, headerHeight: Double? = nil) {
         guard offset.isFinite else { return }
-        showsTitle = offset > Self.titleOffset
+        let handover = headerHeight.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? Self.titleOffset
+        showsTitle = offset > handover
         if offset <= Self.revealZone {
             isVisible = true
             travel = 0

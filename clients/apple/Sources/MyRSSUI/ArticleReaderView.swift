@@ -134,7 +134,7 @@ struct ArticleReaderView: View {
 
     private func updateChrome(offset: Double, maxOffset: Double?) {
         var next = chrome
-        next.update(offset: offset, maxOffset: maxOffset)
+        next.update(offset: offset, maxOffset: maxOffset, headerHeight: ReaderWebHost.shared.headHeight)
         guard next != chrome else { return }
         // Only the two flags are observable; skip redundant re-renders of the reader on every scroll tick.
         let flagsChanged = next.isVisible != chrome.isVisible || next.showsTitle != chrome.showsTitle

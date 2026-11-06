@@ -249,10 +249,11 @@ public enum ArticleHTML {
 
     /// Script run in the app's own content world that replaces the body of the already-loaded template.
     /// Nothing is re-parsed except the body, so the stylesheet, fonts and view survive between articles.
-    public static func swapScript(bodyHTML: String, lead: String?, headHeight: Double) -> String {
+    /// `keepScroll` is set when the same article is refreshed in place, so the reader does not jump to the top.
+    public static func swapScript(bodyHTML: String, lead: String?, headHeight: Double, keepScroll: Bool = false) -> String {
         let content = (lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "") + bodyHTML
         let head = headHeight.isFinite ? min(2000, max(0, headHeight)) : 0
-        return "document.documentElement.style.setProperty('--head','\(Int(head))px');document.body.innerHTML=\(jsonString(content));window.scrollTo(0,0);true"
+        return "document.documentElement.style.setProperty('--head','\(Int(head))px');document.body.innerHTML=\(jsonString(content));\(keepScroll ? "" : "window.scrollTo(0,0);")true"
     }
 
     public static func headHeightScript(_ height: Double) -> String {

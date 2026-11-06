@@ -51,6 +51,16 @@ struct ReaderChromeTrackerTests {
         #expect(tracker([40, 90]).showsTitle)
     }
 
+    @Test func compactBarTakesOverOnlyAfterTheMeasuredHeaderIsGone() {
+        var tracker = ReaderChromeTracker()
+        for offset in [0.0, 100, 200, 260] { tracker.update(offset: offset, headerHeight: 260) }
+        #expect(!tracker.showsTitle, "header still touches the viewport")
+        tracker.update(offset: 270, headerHeight: 260)
+        #expect(tracker.showsTitle)
+        tracker.update(offset: 200, headerHeight: 260)
+        #expect(!tracker.showsTitle, "scrolling back up into the header drops the compact bar")
+    }
+
     @Test func rubberBandAtTheTopKeepsItVisible() {
         #expect(tracker([30, 200, 400, -20, 0]).isVisible)
     }

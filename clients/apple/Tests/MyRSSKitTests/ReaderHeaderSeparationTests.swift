@@ -27,6 +27,11 @@ struct ReaderHeaderSeparationTests {
         #expect(!script.contains("\n"))
     }
 
+    @Test func refreshingTheSameArticleKeepsTheScrollPosition() {
+        #expect(ArticleHTML.swapScript(bodyHTML: "<p>x</p>", lead: nil, headHeight: 0).contains("scrollTo(0,0)"))
+        #expect(!ArticleHTML.swapScript(bodyHTML: "<p>x</p>", lead: nil, headHeight: 0, keepScroll: true).contains("scrollTo"))
+    }
+
     @Test func swapScriptEscapesScriptBreakingText() {
         let script = ArticleHTML.swapScript(bodyHTML: "</script><p>\u{2028}x</p>", lead: nil, headHeight: 0)
         #expect(script.contains("\\u2028"))

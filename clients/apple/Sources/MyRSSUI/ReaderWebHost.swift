@@ -22,27 +22,60 @@ struct ReaderWebContent: Equatable {
     var dark: Bool
 }
 
+/// Serves `myrss-image://proxy?url=<source>` through the authenticated client.
+@MainActor
+final class ImageSchemeHandler: NSObject, WKURLSchemeHandler {
+    var client: APIClient?
+    private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+        let key = ObjectIdentifier(urlSchemeTask)
+        tasks[key] = Task { [weak self] in
+            defer { self?.tasks[key] = nil }
+            do {
+                guard let client = self?.client, let url = urlSchemeTask.request.url,
+                      let source = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value else {
+                    throw URLError(.badURL)
+                }
+                let (data, mime) = try await client.imageData(for: source)
+                guard !Task.isCancelled else { return }
+                urlSchemeTask.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil))
+                urlSchemeTask.didReceive(data)
+                urlSchemeTask.didFinish()
+            } catch {
+                guard !Task.isCancelled else { return }
+                urlSchemeTask.didFailWithError(error)
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
+        tasks.removeValue(forKey: ObjectIdentifier(urlSchemeTask))?.cancel()
+    }
+}
+
 /// One long-lived `WKWebView` shared by every article. The stylesheet is loaded once; opening another
 /// article replaces only the body by script, so there is no new view, no new document and no flash.
 @MainActor
-final class ReaderWebHost: NSObject, WKNavigationDelegate, WKURLSchemeHandler, WKScriptMessageHandler {
+final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     static let shared = ReaderWebHost()
 
     let web: WKWebView
     let scroll = ReaderScrollState()
-    var client: APIClient?
+    var client: APIClient? { didSet { imageHandler.client = client } }
+    /// Registered on the configuration before the web view exists: WebKit copies the configuration at creation.
+    private let imageHandler = ImageSchemeHandler()
     var open: (URL) -> Void = { _ in }
     var onScroll: (Double, Double?) -> Void = { _, _ in }
     var positions: ReadingPositionStore? = ReadingPositionStore.standard()
 
-    private var imageTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var initialDocument = true
     private var embedding = false
     private var templateReady = false
     private var loadedTemplate: String?
     private var documentKey: String?
     private var articleID: String?
-    private var headHeight = 0.0
+    private(set) var headHeight = 0.0
     private var canSave = false
     private var saveTask: Task<Void, Never>?
     private var restoreGeneration = 0
@@ -53,6 +86,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKURLSchemeHandler, W
 
     private override init() {
         let configuration = WKWebViewConfiguration()
+        configuration.setURLSchemeHandler(imageHandler, forURLScheme: "myrss-image")
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         configuration.websiteDataStore = .nonPersistent()
         #if os(iOS)
@@ -63,7 +97,6 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKURLSchemeHandler, W
         #endif
         web = view
         super.init()
-        configuration.setURLSchemeHandler(self, forURLScheme: "myrss-image")
         view.navigationDelegate = self
         view.allowsBackForwardNavigationGestures = false
         observeScrolling()
@@ -94,6 +127,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKURLSchemeHandler, W
                    String(content.fontSize), String(content.dark)].joined(separator: "|")
         guard key != documentKey else { return }
         flushPosition()
+        let refresh = articleID == content.id && templateReady
         documentKey = key
         articleID = content.id
         canSave = false
@@ -106,10 +140,10 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKURLSchemeHandler, W
         let id = content.id
         let saved = Task { await positions?.position(for: id) }
         if templateReady, loadedTemplate == wanted, content.embed == nil {
-            let script = ArticleHTML.swapScript(bodyHTML: body, lead: content.lead, headHeight: headHeight)
+            let script = ArticleHTML.swapScript(bodyHTML: body, lead: content.lead, headHeight: headHeight, keepScroll: refresh)
             let generation = restoreGeneration
             web.evaluateJavaScript(script, in: nil, in: .defaultClient) { [weak self] _ in
-                MainActor.assumeIsolated { self?.contentReady(generation: generation, saved: saved) }
+                MainActor.assumeIsolated { self?.contentReady(generation: generation, saved: saved, keepScroll: refresh) }
             }
         } else {
             pendingSaved = saved
@@ -135,11 +169,12 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKURLSchemeHandler, W
         web.evaluateJavaScript(script, in: nil, in: .defaultClient) { _ in }
     }
 
-    private func contentReady(generation: Int, saved: Task<ReadingPosition?, Never>?) {
+    private func contentReady(generation: Int, saved: Task<ReadingPosition?, Never>?, keepScroll: Bool = false) {
         guard generation == restoreGeneration else { return }
+        run(ArticleHTML.imageUpgradeScript)
+        if keepScroll { canSave = true; return }
         scroll.offset = 0
         onScroll(0, nil)
-        run(ArticleHTML.imageUpgradeScript)
         Task { [weak self] in
             let position = await saved?.value
             self?.restore(position, generation: generation, attempt: 0)
@@ -255,31 +290,6 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKURLSchemeHandler, W
         guard documentKey != nil else { return }
         contentReady(generation: restoreGeneration, saved: pendingSaved)
         pendingSaved = nil
-    }
-
-    func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
-        let key = ObjectIdentifier(urlSchemeTask)
-        imageTasks[key] = Task { [weak self] in
-            defer { self?.imageTasks[key] = nil }
-            do {
-                guard let client = self?.client, let url = urlSchemeTask.request.url,
-                      let source = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value else {
-                    throw URLError(.badURL)
-                }
-                let (data, mime) = try await client.imageData(for: source)
-                guard !Task.isCancelled else { return }
-                urlSchemeTask.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil))
-                urlSchemeTask.didReceive(data)
-                urlSchemeTask.didFinish()
-            } catch {
-                guard !Task.isCancelled else { return }
-                urlSchemeTask.didFailWithError(error)
-            }
-        }
-    }
-
-    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
-        imageTasks.removeValue(forKey: ObjectIdentifier(urlSchemeTask))?.cancel()
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
