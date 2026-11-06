@@ -380,6 +380,8 @@ public struct ArticleDetail: Decodable, Sendable, Equatable {
     public let contentText: String?
     public let contentSource: String
     public let contentHtmlZh: String?
+    /// Server revision of the article content, when the API provides one. Older servers omit it.
+    public let updatedAt: String?
     public var availableChineseHTML: String? {
         guard let html = contentHtmlZh, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return html
@@ -392,6 +394,7 @@ public struct ArticleDetail: Decodable, Sendable, Equatable {
         case contentHtmlZh = "content_html_zh"
         case contentText = "content_text"
         case contentSource = "content_source"
+        case updatedAt = "updated_at"
         case translation
     }
 
@@ -401,6 +404,7 @@ public struct ArticleDetail: Decodable, Sendable, Equatable {
         contentHtml = try c.decodeIfPresent(String.self, forKey: .contentHtml)
         contentHtmlZh = try c.decodeIfPresent(String.self, forKey: .contentHtmlZh)
         contentText = try c.decodeIfPresent(String.self, forKey: .contentText)
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
         contentSource = try c.decode(String.self, forKey: .contentSource)
         translation = try c.decodeIfPresent(ArticleTranslation.self, forKey: .translation)
     }
