@@ -24,3 +24,16 @@
 | 退出重开后阅读位置恢复 | 未验收 |
 
 继续验收需要解锁真机并提供可操作的设备界面，或让合规 Computer Use 能选择实际 Simulator 窗口。此次没有读取旧 macOS Keychain、输出 token、修改服务端或更改 API 认证。
+
+## 解锁后续验与用户接管（2026-11-06）
+
+本轮从干净的 `6b724d0335a7d90df4d42f403f497c148a487090` 文档提交继续；运行源码仍为上述 `ccd3cc6`，未重复构建、安装或执行已通过的广泛测试。真机 `app.myrss.yuweijie101.ios` 启动成功，原锁屏启动阻塞解除。
+
+Computer Use 成功选中系统 iPhone Mirroring（`com.apple.ScreenContinuity`）；初始要求手机锁屏，用户锁屏后点击 Connect 成功连接真实 iPhone 17。镜像显示真实订阅、文章列表和《The Iron(wood) Throne: Google's TPU Stakes Its Claim on Inference》中文正文，未读取或修改凭据。
+
+- 已观察：正文中向上滚动后出现顶部紧凑栏（标题缩略为 `Th...`、返回及操作按钮）；点击状态栏回到顶部，稳定后显示完整大标题、作者和正文内操作行，顶部仅保留返回按钮。两状态证据分别为 [compact-toolbar.png](screenshots/iphone-final/compact-toolbar.png)、[large-title.png](screenshots/iphone-final/large-title.png)，均为 Computer Use 获取的真实 iPhone 镜像窗口截图。
+- 图片：列表缩略图可见，但未完成正文图片加载验证，不据此判正文图片通过。
+- 阅读位置：首次打开文章位于正文中段，但没有受控的切换文章或退出重开对照，因此两个恢复项目均未验收。
+- 镜像期间一次 scroll 调用返回进程不可用错误；重新打开镜像成功，最后显示上述文章开头，正文延伸至 TPUv7 / B200 / B300 段落；此时镜像中标题靠近状态栏，未完成稳定性复核，不宣称所有滚动布局均已通过。
+
+协调者转达用户愿意手动验收后，立即停止所有 iPhone / Mirroring 点击、滚动、重启操作，将设备交还用户。尚待用户反馈：正文图片、文章 A→B→A 的位置恢复、退出重开恢复，以及顶部切换手感与布局确认；这些项目不可标为通过。未修改实现或服务器。
