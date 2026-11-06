@@ -9,6 +9,15 @@ import Testing
 @Suite("Reading position restore", .serialized)
 @MainActor
 struct ReadingPositionRestoreTests {
+    @Test func staleRestoreWaitsForTransientlyShortDocument() {
+        let saved = ReadingPosition(fraction: 0.5, blockIndex: 3, blockOffset: 10,
+                                    blockCount: 20, contentLength: 4_334)
+        #expect(ReaderWebHost.shouldRetryStaleRestore(saved: saved, currentLength: 17, attempt: 0))
+        #expect(ReaderWebHost.shouldRetryStaleRestore(saved: saved, currentLength: 17, attempt: 1))
+        #expect(!ReaderWebHost.shouldRetryStaleRestore(saved: saved, currentLength: 17, attempt: 2))
+        #expect(!ReaderWebHost.shouldRetryStaleRestore(saved: saved, currentLength: 4_200, attempt: 0))
+    }
+
     static func content(_ id: String, images: Bool = false) -> ReaderWebContent {
         let image = images ? #"<img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="600" height="300" data-w="600" data-h="300">"# : ""
         let body = (1...120).map { "<p>\(id) 第\($0)段：用来占满页面并确认阅读位置可以恢复。国家电网和南方电网的提前批在今年有了明显变化。</p>" + ($0 % 20 == 0 ? image : "") }.joined()

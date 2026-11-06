@@ -233,18 +233,29 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     }
 
     /// Restore after layout, then twice more as late images settle, unless the reader has scrolled away.
+    static func shouldRetryStaleRestore(saved: ReadingPosition, currentLength: Int, attempt: Int) -> Bool {
+        attempt < 2 && saved.isStale(forContentLength: currentLength)
+    }
+
     private func restore(_ saved: ReadingPosition?, generation: Int, attempt: Int) {
         guard generation == restoreGeneration else { return }
         guard let saved, saved.isWorthRestoring else { canSave = true; return }
         Task { [weak self] in
             guard let self, let s = await self.snapshot(), generation == self.restoreGeneration else { return }
-            if attempt == 0 {
-                if saved.isStale(forContentLength: s.length) {
+            if saved.isStale(forContentLength: s.length) {
+                // A body swap can briefly expose only the title/lead while WebKit is
+                // committing the new HTML. Do not clear a valid position from that
+                // transient snapshot or let a top-of-page scroll save over it.
+                if Self.shouldRetryStaleRestore(saved: saved, currentLength: s.length, attempt: attempt) {
+                    try? await Task.sleep(for: .milliseconds(attempt == 0 ? 350 : 700))
+                    self.restore(saved, generation: generation, attempt: attempt + 1)
+                } else {
                     self.canSave = true
                     if let id = self.articleID { await self.positions?.save(nil, for: id) }
-                    return
                 }
-            } else if let last = self.lastProgrammaticOffset, abs(s.y - last) > 4 {
+                return
+            }
+            if attempt > 0, let last = self.lastProgrammaticOffset, abs(s.y - last) > 4 {
                 return
             }
             let target = saved.restoreOffset(blockTops: s.tops, contentHeight: s.height, viewportHeight: s.viewport)
