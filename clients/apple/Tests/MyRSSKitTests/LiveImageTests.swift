@@ -103,7 +103,7 @@ struct LiveWebKitImageTests {
             if cursor == nil { break }
         }
         #expect(!ids.isEmpty)
-        let host = ReaderWebHost.shared
+        let host = ReaderWebHost.isolatedForTests()
         host.client = client
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 900), styleMask: [.borderless], backing: .buffered, defer: false)
         window.setFrameOrigin(NSPoint(x: -20000, y: -20000))

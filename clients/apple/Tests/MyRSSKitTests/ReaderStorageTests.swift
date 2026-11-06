@@ -156,3 +156,21 @@ struct ImageVariantsTests {
         #expect(ImageVariants.finalWidth(paneWidth: 0) == ImageVariants.maxWidth)
     }
 }
+
+@Suite("Reading position cleanup")
+struct ReadingPositionCleanupTests {
+    @Test func dropsHarnessEntriesOnLoad() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("positions-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let spot = ReadingPosition(fraction: 0.5, blockIndex: 3, blockOffset: 1, blockCount: 9, contentLength: 100)
+        let writer = ReadingPositionStore(fileURL: file)
+        await writer.save(spot, for: "real")
+        await writer.save(spot, for: "frames")
+        await writer.save(spot, for: "snap-mac-1100-false")
+        let reader = ReadingPositionStore(fileURL: file)
+        #expect(await reader.position(for: "frames") == nil)
+        #expect(await reader.position(for: "snap-mac-1100-false") == nil)
+        #expect(await reader.position(for: "real")?.fraction == 0.5)
+        #expect(await ReadingPositionStore(fileURL: file).position(for: "frames") == nil)
+    }
+}

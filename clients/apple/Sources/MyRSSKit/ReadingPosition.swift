@@ -69,16 +69,27 @@ public actor ReadingPositionStore {
             for (key, _) in table.sorted(by: { $0.value.savedAt < $1.value.savedAt }).prefix(table.count - limit) { table[key] = nil }
         }
         positions = table
-        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .secondsSince1970
-        try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let data = try? encoder.encode(table) { try? data.write(to: fileURL, options: .atomic) }
+        persist(table)
     }
 
     private func loaded() -> [String: ReadingPosition] {
         if let positions { return positions }
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .secondsSince1970
         let table = (try? Data(contentsOf: fileURL)).flatMap { try? decoder.decode([String: ReadingPosition].self, from: $0) } ?? [:]
-        positions = table
-        return table
+        // Entries written by older builds' test runs ("frames", "snap-…", "image-scheme") are not real article ids.
+        let cleaned = table.filter { !Self.isTestArtifact($0.key) }
+        positions = cleaned
+        if cleaned.count != table.count { persist(cleaned) }
+        return cleaned
+    }
+
+    static func isTestArtifact(_ id: String) -> Bool {
+        id == "frames" || id == "image-scheme" || id.hasPrefix("snap-")
+    }
+
+    private func persist(_ table: [String: ReadingPosition]) {
+        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .secondsSince1970
+        try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let data = try? encoder.encode(table) { try? data.write(to: fileURL, options: .atomic) }
     }
 }

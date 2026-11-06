@@ -25,7 +25,7 @@ struct ReaderScrollFramesTests {
         let library = LibraryModel(client: fixture.client)
         let only = ProcessInfo.processInfo.environment["MYRSS_FIX_SIZE"]
         for (name, width, height) in [("mac", 1000.0, 760.0), ("iphone-width", 390.0, 844.0)] where only == nil || only == name {
-            let host = ReaderWebHost.shared
+            let host = ReaderWebHost.isolatedForTests()
             let view = ArticleReaderView(id: "frames", articles: articles, library: library)
                 .environment(ConnectionModel())
                 .frame(width: width, height: height)

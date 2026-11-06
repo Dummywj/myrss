@@ -104,3 +104,39 @@ func waitForArticleRequest(_ predicate: () -> Bool) async {
     }
     Issue.record("等待测试请求超时")
 }
+
+#if os(macOS)
+@testable import MyRSSUI
+extension ReaderWebHost {
+    /// Tests share one host; point it at a throwaway store so they never write the user's reading positions.
+    @MainActor static func isolatedForTests() -> ReaderWebHost {
+        let host = ReaderWebHost.shared
+        host.positions = ReadingPositionStore(fileURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent("myrss-test-positions-\(ProcessInfo.processInfo.processIdentifier).json"))
+        return host
+    }
+}
+#endif
+
+#if os(macOS)
+/// Suites run in parallel but `ReaderWebHost.shared` is one web view; tests that drive it take turns.
+actor SharedHostGate {
+    static let shared = SharedHostGate()
+    private var busy = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        if !busy { busy = true; return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+    func release() {
+        if waiting.isEmpty { busy = false } else { waiting.removeFirst().resume() }
+    }
+}
+
+@MainActor func withSharedHost(_ body: () async throws -> Void) async rethrows {
+    await SharedHostGate.shared.acquire()
+    defer { Task { await SharedHostGate.shared.release() } }
+    try await body()
+}
+#endif

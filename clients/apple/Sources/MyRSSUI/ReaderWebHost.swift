@@ -127,7 +127,10 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
                    String(content.fontSize), String(content.dark)].joined(separator: "|")
         guard key != documentKey else { return }
         flushPosition()
-        let refresh = articleID == content.id && templateReady
+        // Keep the scroll offset only when the reader already owns it. If the previous apply of this article has not
+        // finished restoring yet (cached body, then the revalidated body), a "refresh" would mark the offset 0 as the
+        // reader's own and overwrite the saved position, so that case is a fresh open that restores again.
+        let refresh = articleID == content.id && templateReady && canSave
         documentKey = key
         articleID = content.id
         canSave = false

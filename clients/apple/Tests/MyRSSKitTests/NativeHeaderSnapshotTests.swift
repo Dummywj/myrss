@@ -52,7 +52,7 @@ struct NativeHeaderSnapshotTests {
         let body = "<p>国家电网和南方电网的提前批在今年有了明显变化，下面按流程逐项说明。</p>" + String(repeating: "<p>正文段落，用来占满页面并确认版心与标题对齐。</p>", count: 30)
         for (name, width, height) in [("mac-1100", 1100.0, 760.0), ("iphone", 390.0, 844.0)] {
             for dark in [false, true] {
-                let host = ReaderWebHost.shared
+                let host = ReaderWebHost.isolatedForTests()
                 var headerLeading = -1.0
                 let view = ArticleWebView(id: "snap-\(name)-\(dark)", html: body, lead: nil, embed: nil, baseURL: nil) { layout in
                     let _ = { headerLeading = layout.leading }()

@@ -18,31 +18,33 @@ struct ImageSchemeRegressionTests {
     }
 
     @Test func serverImagesLoadThroughTheSharedWebView() async throws {
-        let png = Self.png()
-        let fixture = HTTPFixture { request in
-            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-token")
-            return (200, ["Content-Type": "image/png"], png)
+        try await withSharedHost {
+            let png = Self.png()
+            let fixture = HTTPFixture { request in
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-token")
+                return (200, ["Content-Type": "image/png"], png)
+            }
+            defer { fixture.close() }
+            let host = ReaderWebHost.isolatedForTests()
+            host.client = fixture.client
+            let html = #"<p>x</p><img src="/api/v1/images/abc123.png"><img src="/api/v1/images/def456.png">"#
+            host.apply(ReaderWebContent(id: "image-scheme", html: html, lead: nil, embed: nil, baseURL: nil, fontSize: 17, dark: false),
+                       paneWidth: 700)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 900), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+            host.web.frame = window.contentView!.bounds
+            window.contentView!.addSubview(host.web)
+            defer { host.web.removeFromSuperview() }
+            var loaded = 0
+            for _ in 0..<100 {
+                _ = try? await host.web.evaluateJavaScript("document.querySelectorAll('img').forEach(i => i.loading = 'eager'); true")
+                loaded = (try? await host.web.evaluateJavaScript("Array.from(document.images).filter(i => i.complete && i.naturalWidth > 0).length")) as? Int ?? 0
+                if loaded == 2 { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            #expect(loaded == 2, "images decoded by WebKit")
+            #expect(fixture.requests.contains { $0.url?.path == "/api/v1/images/abc123.png" && $0.url?.query == "w=480" })
         }
-        defer { fixture.close() }
-        let host = ReaderWebHost.shared
-        host.client = fixture.client
-        let html = #"<p>x</p><img src="/api/v1/images/abc123.png"><img src="/api/v1/images/def456.png">"#
-        host.apply(ReaderWebContent(id: "image-scheme", html: html, lead: nil, embed: nil, baseURL: nil, fontSize: 17, dark: false),
-                   paneWidth: 700)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 900), styleMask: [.borderless], backing: .buffered, defer: false)
-        window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
-        host.web.frame = window.contentView!.bounds
-        window.contentView!.addSubview(host.web)
-        defer { host.web.removeFromSuperview() }
-        var loaded = 0
-        for _ in 0..<100 {
-            _ = try? await host.web.evaluateJavaScript("document.querySelectorAll('img').forEach(i => i.loading = 'eager'); true")
-            loaded = (try? await host.web.evaluateJavaScript("Array.from(document.images).filter(i => i.complete && i.naturalWidth > 0).length")) as? Int ?? 0
-            if loaded == 2 { break }
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        #expect(loaded == 2, "images decoded by WebKit")
-        #expect(fixture.requests.contains { $0.url?.path == "/api/v1/images/abc123.png" && $0.url?.query == "w=480" })
     }
 }
 #endif
