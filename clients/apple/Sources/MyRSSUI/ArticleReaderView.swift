@@ -145,37 +145,17 @@ struct ArticleReaderView: View {
         }
     }
 
-    /// Title, meta line and action row, laid out in the reading column. Rendered natively so it never
-    /// re-lays-out when the body loads.
     private func nativeHeader(_ article: Article, layout: ReaderLayout) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(article.title.isEmpty ? "无标题" : article.title)
-                .font(.system(size: titleSize * 1.04, weight: .bold)).lineSpacing(3)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .allowsHitTesting(false)
-            HStack(spacing: 8) {
-                Text(metaLine(article)).lineLimit(2)
-                if let badge = ArticlePresentation.typeBadge(for: article) { TypeBadge(text: badge) }
-            }
-            .font(.footnote).foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .allowsHitTesting(false)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 18) { actions(article); headerTranslation }
-                VStack(alignment: .leading, spacing: 10) { HStack(spacing: 18) { actions(article) }; headerTranslation }
-            }
-            .buttonStyle(.plain).labelStyle(.titleAndIcon)
-            .font(.caption).foregroundStyle(.secondary)
-        }
-        .frame(width: layout.width, alignment: .leading)
-        .padding(.leading, layout.leading)
-        .padding(.top, 14).padding(.bottom, 26)
-    }
-
-    @ViewBuilder private var headerTranslation: some View {
-        if model.detail?.availableChineseHTML != nil { translationButton() }
+        ReaderHeaderView(
+            model: .init(title: article.title, meta: metaLine(article), badge: ArticlePresentation.typeBadge(for: article),
+                         isRead: article.isRead, isStarred: article.isStarred,
+                         canOpen: ArticleHTML.browserURL(article.url) != nil,
+                         translationLabel: model.detail?.availableChineseHTML != nil ? (showingTranslation ? "查看原文" : "查看译文") : nil),
+            layout: layout, titleSize: titleSize,
+            onRead: { Task { await model.articles.setRead(id: article.id, isRead: !article.isRead) } },
+            onStar: { Task { await model.articles.setStarred(id: article.id, isStarred: !article.isStarred) } },
+            onOpen: { if let url = ArticleHTML.browserURL(article.url) { openURL(url) } },
+            onTranslate: { translationOverride = (model.id, !showingTranslation) })
     }
 
     private func translationButton() -> some View {

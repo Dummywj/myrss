@@ -42,11 +42,6 @@ struct ArticleWebView<Header: View>: View {
     }
 }
 
-private struct HeightKey: PreferenceKey {
-    static let defaultValue = 0.0
-    static func reduce(value: inout Double, nextValue: () -> Double) { value = nextValue() }
-}
-
 /// Reads the scroll offset itself, so scrolling re-renders only this small view and never the reader.
 private struct HeaderOverlay<Content: View>: View {
     let scroll: ReaderScrollState
@@ -55,8 +50,7 @@ private struct HeaderOverlay<Content: View>: View {
 
     var body: some View {
         content()
-            .background(GeometryReader { Color.clear.preference(key: HeightKey.self, value: $0.size.height) })
-            .onPreferenceChange(HeightKey.self) { host.setHeadHeight($0) }
+            .onGeometryChange(for: Double.self) { $0.size.height } action: { host.setHeadHeight($0) }
             .offset(y: scroll.reserve - scroll.offset)
     }
 }

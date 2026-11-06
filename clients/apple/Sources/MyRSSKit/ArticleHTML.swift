@@ -322,7 +322,9 @@ public enum ArticleHTML {
           font-size: var(--fs); line-height: 1.75; letter-spacing: .015em; text-align: justify;
           color: \(ink); background: \(readerBackground(dark: dark));
           /* about 38em is roughly 38 Chinese or 75 Latin characters per line, centered; narrow screens fill the width */
-          width: 100%; max-width: calc(38em + 2 * var(--pad)); margin: 0 auto; padding: calc(.5em + var(--head)) var(--pad) 4.5em; overflow-x: hidden;
+          width: 100%; max-width: calc(38em + 2 * var(--pad));
+          /* centered against the full viewport (a permanent scroll bar included), so the native header can match it */
+          margin: 0 0 0 max(0px, calc((100vw - 38em - 2 * var(--pad)) / 2)); padding: calc(.5em + var(--head)) var(--pad) 4.5em; overflow-x: hidden;
           overflow-wrap: break-word; line-break: strict; text-autospace: normal; text-spacing-trim: space-first;
           -webkit-font-smoothing: antialiased; }
         @media (min-width: 700px) { body { font-size: calc(var(--fs) * 1.0588); line-height: 1.85; } }

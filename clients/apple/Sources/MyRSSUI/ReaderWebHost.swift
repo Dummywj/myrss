@@ -250,6 +250,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKURLSchemeHandler, W
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         templateReady = true
+        // The header may have been measured while the template was still loading.
+        run(ArticleHTML.headHeightScript(headHeight))
         guard documentKey != nil else { return }
         contentReady(generation: restoreGeneration, saved: pendingSaved)
         pendingSaved = nil
