@@ -28,10 +28,9 @@ struct ReaderScrollReportTests {
         window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
         window.contentView = web
         let body = String(repeating: "<p>段落内容，用来撑高页面。</p>", count: 200)
-        web.loadHTMLString(ArticleHTML.document(body: body, fontSize: 17, dark: false,
-                                                header: ReaderHeader(title: "标题", meta: "作者")), baseURL: nil)
+        web.loadHTMLString(ArticleHTML.document(body: body, fontSize: 17, dark: false), baseURL: nil)
         for _ in 0..<100 {
-            if (try? await web.evaluateJavaScript("document.querySelector('.art-title') !== null")) as? Bool == true { break }
+            if (try? await web.evaluateJavaScript("document.querySelectorAll('p').length === 200")) as? Bool == true { break }
             try await Task.sleep(for: .milliseconds(100))
         }
         _ = try? await web.callAsyncJavaScript("window.scrollTo(0, 300)", contentWorld: .defaultClient)

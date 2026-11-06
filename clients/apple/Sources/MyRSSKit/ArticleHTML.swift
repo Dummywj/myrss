@@ -6,50 +6,6 @@ public struct VideoEmbed: Equatable, Sendable {
     public var frameOrigin: String { "https://\(url.host ?? "")" }
 }
 
-/// Title block rendered at the top of the scrolling document, so it scrolls away with the text.
-public struct ReaderHeader: Equatable, Sendable {
-    public let title: String
-    public let meta: String
-    public let badge: String?
-    /// Action row under the meta line. Its markup is state-free; `ReaderActionState` updates it in place.
-    public let actions: ReaderActions?
-    public init(title: String, meta: String, badge: String? = nil, actions: ReaderActions? = nil) {
-        self.title = title; self.meta = meta; self.badge = badge; self.actions = actions
-    }
-}
-
-/// What the in-document action row offers. Read and starred state are deliberately absent so that
-/// toggling them never changes the document and never reloads it.
-public struct ReaderActions: Equatable, Sendable {
-    public let canOpen: Bool
-    /// Label of the language switch ("查看原文" / "查看译文"), nil when the article has no translation.
-    public let translationLabel: String?
-    public init(canOpen: Bool, translationLabel: String? = nil) {
-        self.canOpen = canOpen; self.translationLabel = translationLabel
-    }
-}
-
-public enum ReaderAction: String, Sendable {
-    case read, star, open, translate
-    static let scheme = "myrss-action"
-
-    public init?(url: URL?) {
-        guard let url, url.scheme == Self.scheme, let host = url.host, let action = Self(rawValue: host) else { return nil }
-        self = action
-    }
-}
-
-/// Read and starred flags pushed into the loaded document by script, without reloading it.
-public struct ReaderActionState: Equatable, Sendable {
-    public var isRead: Bool
-    public var isStarred: Bool
-    public init(isRead: Bool, isStarred: Bool) { self.isRead = isRead; self.isStarred = isStarred }
-
-    public var script: String {
-        "var n=document.querySelector('.art-actions');if(n){n.dataset.read='\(isRead ? 1 : 0)';n.dataset.starred='\(isStarred ? 1 : 0)';}"
-    }
-}
-
 public enum ArticleNavigationDecision: Equatable, Sendable {
     case allowEmbed
     case allowInitialDocument
@@ -80,7 +36,12 @@ public enum ArticleHTML {
     }
 
     /// Replace image sources with an inert local scheme handled by the authenticated native loader.
-    public static func proxyImages(in html: String, baseURL: URL? = nil) -> String {
+    public static func proxyImages(in html: String, baseURL: URL? = nil, placeholderWidth: Int? = nil, finalWidth: Int? = nil) -> String {
+        func proxy(_ target: String) -> String {
+            var proxy = URLComponents(); proxy.scheme = "myrss-image"; proxy.host = "proxy"
+            proxy.queryItems = [URLQueryItem(name: "url", value: target)]
+            return proxy.url!.absoluteString.replacingOccurrences(of: "&", with: "&amp;")
+        }
         guard let tags = try? NSRegularExpression(pattern: "(?is)<img\\b[^>]*>") else { return html }
         var result = html
         for match in tags.matches(in: html, range: NSRange(html.startIndex..., in: html)).reversed() {
@@ -101,10 +62,17 @@ public enum ArticleHTML {
             } else if let url = URL(string: unescaped, relativeTo: baseURL)?.absoluteURL, browserURL(url.absoluteString) != nil {
                 target = url.absoluteString
             } else { continue }
+            let size = Self.declaredSize(of: tag)
             tag = attr.stringByReplacingMatches(in: tag, range: NSRange(tag.startIndex..., in: tag), withTemplate: "")
-            var proxy = URLComponents(); proxy.scheme = "myrss-image"; proxy.host = "proxy"
-            proxy.queryItems = [URLQueryItem(name: "url", value: target)]
-            tag.insert(contentsOf: " loading=\"lazy\" src=\"\(proxy.url!.absoluteString.replacingOccurrences(of: "&", with: "&amp;"))\"", at: tag.index(tag.startIndex, offsetBy: 4))
+            var src = proxy(target)
+            var extra = ""
+            if let placeholderWidth, let finalWidth {
+                let low = proxy(ImageVariants.url(target, width: placeholderWidth))
+                let high = proxy(ImageVariants.url(target, width: finalWidth))
+                if low != high { src = low; extra += " data-full=\"\(high)\"" }
+            }
+            if let size { extra += " style=\"aspect-ratio:\(size.0)/\(size.1);width:\(size.0)px\"" }
+            tag.insert(contentsOf: " loading=\"lazy\" src=\"\(src)\"\(extra)", at: tag.index(tag.startIndex, offsetBy: 4))
             result.replaceSubrange(range, with: tag)
         }
         return result
@@ -179,7 +147,7 @@ public enum ArticleHTML {
     public static func readerBackground(dark: Bool) -> String { dark ? "#1c1d21" : "#fbfaf8" }
 
     public static func readerBody(html: String) -> String {
-        formatHNFooter(in: normalizeSource(html))
+        formatHNFooter(in: normalizeSource(preserveImageSizes(html)))
     }
 
     private static let layoutAttributes = ["style", "width", "height", "bgcolor", "align", "valign", "color", "face", "size", "class",
@@ -241,34 +209,98 @@ public enum ArticleHTML {
         return html
     }
 
-    private static func headerHTML(_ header: ReaderHeader) -> String {
-        let meta = [header.meta.isEmpty ? nil : escape(header.meta), header.badge.map { "<span class=\"art-badge\">\(escape($0))</span>" }]
-            .compactMap { $0 }.joined()
-        return "<header class=\"art-head\"><h1 class=\"art-title\">\(escape(header.title))</h1>\(meta.isEmpty ? "" : "<div class=\"art-meta\">\(meta)</div>")\(header.actions.map(actionsHTML) ?? "")</header>"
+    static func declaredSize(of tag: String) -> (Int, Int)? {
+        func value(_ name: String) -> Int? {
+            guard let regex = try? NSRegularExpression(pattern: "\\s\(name)=\"(\\d{1,5})\""),
+                  let match = regex.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)),
+                  let range = Range(match.range(at: 1), in: tag) else { return nil }
+            return Int(tag[range])
+        }
+        guard let w = value("data-w"), let h = value("data-h") else { return nil }
+        return (w, h)
     }
 
-    private static func actionsHTML(_ actions: ReaderActions) -> String {
-        func icon(_ cls: String, _ body: String) -> String {
-            "<svg class=\"\(cls)\" viewBox=\"0 0 16 16\" aria-hidden=\"true\">\(body)</svg>"
+    private static let sizeAttributes = [("width", "height"), ("data-rawwidth", "data-rawheight"), ("data-original-width", "data-original-height")]
+
+    /// Copy an image's declared size to `data-w`/`data-h` before normalization strips the layout attributes,
+    /// so the reader can reserve the image's space before it loads.
+    public static func preserveImageSizes(_ html: String) -> String {
+        guard let tags = try? NSRegularExpression(pattern: "(?is)<img\\b[^>]*>") else { return html }
+        func number(_ name: String, in tag: String) -> Int? {
+            guard let regex = try? NSRegularExpression(pattern: "(?i)\\s\(name)\\s*=\\s*[\"']?(\\d{1,5})(?:\\.\\d+)?(?:px)?[\"']?(?=[\\s/>])"),
+                  let match = regex.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)),
+                  let range = Range(match.range(at: 1), in: tag) else { return nil }
+            return Int(tag[range])
         }
-        func link(_ action: ReaderAction, _ inner: String, disabled: Bool = false) -> String {
-            "<a class=\"act\(disabled ? " disabled" : "")\" href=\"\(ReaderAction.scheme)://\(action.rawValue)\">\(inner)</a>"
+        var result = html
+        for match in tags.matches(in: html, range: NSRange(html.startIndex..., in: html)).reversed() {
+            guard let range = Range(match.range, in: result) else { continue }
+            var tag = String(result[range])
+            for (w, h) in sizeAttributes {
+                if let width = number(w, in: tag), let height = number(h, in: tag), width > 0, height > 0 {
+                    tag.insert(contentsOf: " data-w=\"\(width)\" data-h=\"\(height)\"", at: tag.index(tag.startIndex, offsetBy: 4))
+                    result.replaceSubrange(range, with: tag)
+                    break
+                }
+            }
         }
-        let star = "<path d=\"M8 1.8l1.9 4.2 4.5.4-3.4 3 1 4.4L8 11.5 4 13.8l1-4.4-3.4-3 4.5-.4z\"/>"
-        let read = link(.read, icon("read-off", "<path d=\"M2 7l6-4.5L14 7v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1zM2 7l6 4 6-4\"/>")
-            + icon("read-on", "<path d=\"M2 3.5h12v9H2zM2 4l6 5 6-5\"/>")
-            + "<span class=\"read-off\">标记已读</span><span class=\"read-on\">标记未读</span>")
-        let starred = link(.star, icon("star-off", star) + icon("star-on filled", star)
-            + "<span class=\"star-off\">收藏</span><span class=\"star-on\">取消收藏</span>")
-        let open = link(.open, icon("", "<path d=\"M9 2h5v5M14 2L7.5 8.5M12 9.5V13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3.5\"/>") + "<span>打开原文</span>",
-                        disabled: !actions.canOpen)
-        let translate = actions.translationLabel.map { link(.translate, "<span>\(escape($0))</span>") } ?? ""
-        return "<nav class=\"art-actions\" data-read=\"0\" data-starred=\"0\">\(read)\(starred)\(open)\(translate)</nav>"
+        return result
     }
+
+    /// Script run in the app's own content world that replaces the body of the already-loaded template.
+    /// Nothing is re-parsed except the body, so the stylesheet, fonts and view survive between articles.
+    public static func swapScript(bodyHTML: String, lead: String?, headHeight: Double) -> String {
+        let content = (lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "") + bodyHTML
+        let head = headHeight.isFinite ? min(2000, max(0, headHeight)) : 0
+        return "document.documentElement.style.setProperty('--head','\(Int(head))px');document.body.innerHTML=\(jsonString(content));window.scrollTo(0,0);true"
+    }
+
+    public static func headHeightScript(_ height: Double) -> String {
+        "document.documentElement.style.setProperty('--head','\(Int(height.isFinite ? min(2000, max(0, height)) : 0))px');true"
+    }
+
+    static func jsonString(_ text: String) -> String {
+        let data = (try? JSONSerialization.data(withJSONObject: [text])) ?? Data("[\"\"]".utf8)
+        let array = String(decoding: data, as: UTF8.self)
+        return String(array.dropFirst().dropLast()).replacingOccurrences(of: "\u{2028}", with: "\\u2028").replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    }
+
+    /// Swaps each low-resolution placeholder for its full-size variant once that has decoded, and only for
+    /// images near the viewport. Both variants share one aspect ratio, so nothing moves.
+    public static let imageUpgradeScript = """
+    (function () {
+      if (window.__myrssObserver) window.__myrssObserver.disconnect();
+      var observer = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (!entry.isIntersecting) return;
+          var img = entry.target; observer.unobserve(img);
+          var full = img.getAttribute('data-full'); if (!full) return;
+          var pre = new Image(); pre.src = full;
+          (pre.decode ? pre.decode() : Promise.resolve()).then(function () { img.src = full; img.removeAttribute('data-full'); }, function () {});
+        });
+      }, { rootMargin: '800px 0px' });
+      window.__myrssObserver = observer;
+      document.querySelectorAll('img[data-full]').forEach(function (img) { observer.observe(img); });
+    })(); true
+    """
+
+    /// Reports `[blockTops, scrollHeight, viewportHeight, contentLength, scrollY, firstVisibleBlock, offsetInBlock]`.
+    public static let positionScript = """
+    (function () {
+      var sel = 'p,h1,h2,h3,h4,h5,h6,li,pre,blockquote,figure,table,.video';
+      var y = window.scrollY, tops = [], first = -1, off = 0;
+      document.querySelectorAll(sel).forEach(function (el, i) {
+        var r = el.getBoundingClientRect(); tops.push(Math.round((r.top + y) * 10) / 10);
+        if (first < 0 && r.bottom > 1) { first = i; off = Math.max(0, -r.top); }
+      });
+      if (first < 0) first = Math.max(0, tops.length - 1);
+      return [tops, document.documentElement.scrollHeight, window.innerHeight, document.body.innerText.length, y, first, off];
+    })()
+    """
 
     public static func document(body: String, fontSize: Double, dark: Bool, lead: String? = nil,
-                                embed: VideoEmbed? = nil, header: ReaderHeader? = nil, topInset: Double = 0) -> String {
-        let inset = topInset.isFinite ? min(200, max(0, topInset)) : 0
+                                embed: VideoEmbed? = nil, topInset: Double = 0) -> String {
+        let inset = topInset.isFinite ? min(2000, max(0, topInset)) : 0
         let size = fontSize.isFinite ? min(72, max(12, fontSize)) : 17
         let ink = dark ? "#dcdee3" : "#26282d"
         let muted = dark ? "#9a9ea8" : "#6a6f78"
@@ -281,7 +313,7 @@ public enum ArticleHTML {
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <style>
         /* Layout contract: docs/reader-typography.md. One template for iPhone and Mac. */
-        :root { color-scheme: \(dark ? "dark" : "light"); --fs: \(size)px; --pad: 20px; }
+        :root { color-scheme: \(dark ? "dark" : "light"); --fs: \(size)px; --pad: 20px; --head: \(Int(inset))px; }
         @media (min-width: 600px) { :root { --pad: 32px; } }
         @media (min-width: 1000px) { :root { --pad: 40px; } }
         *, *::before, *::after { box-sizing: border-box; }
@@ -290,7 +322,7 @@ public enum ArticleHTML {
           font-size: var(--fs); line-height: 1.75; letter-spacing: .015em; text-align: justify;
           color: \(ink); background: \(readerBackground(dark: dark));
           /* about 38em is roughly 38 Chinese or 75 Latin characters per line, centered; narrow screens fill the width */
-          width: 100%; max-width: calc(38em + 2 * var(--pad)); margin: 0 auto; padding: calc(.5em + \(inset)px) var(--pad) 4.5em; overflow-x: hidden;
+          width: 100%; max-width: calc(38em + 2 * var(--pad)); margin: 0 auto; padding: calc(.5em + var(--head)) var(--pad) 4.5em; overflow-x: hidden;
           overflow-wrap: break-word; line-break: strict; text-autospace: normal; text-spacing-trim: space-first;
           -webkit-font-smoothing: antialiased; }
         @media (min-width: 700px) { body { font-size: calc(var(--fs) * 1.0588); line-height: 1.85; } }
@@ -310,7 +342,7 @@ public enum ArticleHTML {
         @media (max-width: 599px) { table { font-size: .9em; } pre { padding: 12px 14px; } }
         th, td { border: 1px solid \(hairline); padding: .4em .7em; text-align: left; vertical-align: top; } th { background: \(tint); font-weight: 600; }
         tbody tr:nth-child(even) td { background: \(tint); }
-        h1, h2, h3, h4, h5, h6 { line-height: 1.35; margin: 2em 0 .6em; font-weight: 650; letter-spacing: .01em; text-wrap: balance; text-align: left; }
+        h1, h2, h3, h4, h5, h6 { line-height: 1.35; margin: 2em 0 .6em; font-weight: 650; letter-spacing: .01em; text-align: left; }
         h1 { font-size: 1.6em; margin: 1.6em 0 .7em; } h2 { font-size: 1.3em; } h3 { font-size: 1.12em; margin: 1.7em 0 .5em; }
         h4 { font-size: 1em; color: \(muted); margin: 1.5em 0 .4em; } h5, h6 { font-size: .95em; color: \(muted); margin: 1.4em 0 .4em; }
         :is(h1, h2, h3, h4, h5, h6) + :is(h1, h2, h3, h4, h5, h6) { margin-top: .9em; }
@@ -322,17 +354,6 @@ public enum ArticleHTML {
         pre code { background: none; padding: 0; font-size: .85em; }
         blockquote { margin-left: 0; margin-right: 0; padding: .6em 1em; border-left: 3px solid \(accent)88; background: \(tint); border-radius: 0 8px 8px 0; color: \(muted); }
         blockquote > :first-child { margin-top: 0; } blockquote > :last-child { margin-bottom: 0; }
-        .art-head { margin: 0 0 1.5em; text-align: left; }
-        .art-title { font-size: 1.45em; line-height: 1.32; font-weight: 700; letter-spacing: .005em; margin: .2em 0 .45em; text-align: left; overflow-wrap: anywhere; }
-        .art-meta { font-size: .82em; line-height: 1.5; color: \(muted); letter-spacing: 0; }
-        .art-actions { display: flex; flex-wrap: wrap; gap: .5em 1.4em; margin-top: 1em; font-size: .8em; line-height: 1.4; color: \(muted); letter-spacing: 0; text-align: left; -webkit-user-select: none; user-select: none; }
-        .art-actions a.act { display: inline-flex; align-items: center; gap: .4em; color: inherit; border: 0; }
-        .art-actions a.act:hover { color: \(ink); } .art-actions a.disabled { opacity: .4; pointer-events: none; }
-        .art-actions svg { width: 1.3em; height: 1.3em; fill: none; stroke: currentColor; stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; }
-        .art-actions svg.filled { fill: currentColor; }
-        .art-actions[data-read="0"] .read-on, .art-actions[data-read="1"] .read-off,
-        .art-actions[data-starred="0"] .star-on, .art-actions[data-starred="1"] .star-off { display: none; }
-        .art-badge { display: inline-block; margin-left: .6em; padding: 0 .55em; border-radius: 999px; background: \(tint); font-size: .88em; vertical-align: 1px; }
         .video { position: relative; aspect-ratio: 16 / 9; margin: 0 0 1.6em; border-radius: 10px; overflow: hidden; background: #000; }
         .video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
         dt { font-weight: 600; } dd { margin: 0 0 .5em 1.4em; }
@@ -342,7 +363,7 @@ public enum ArticleHTML {
         p.lead { font-size: 1.02em; line-height: 1.7; color: \(muted); margin: 0 0 1.6em; padding-bottom: 1.3em; border-bottom: 1px solid \(hairline); }
         .hn-meta { font-size: .8em; color: \(muted); border-top: 1px solid \(hairline); padding-top: 1em; margin-top: 2.4em; }
         .hn-meta a { color: inherit; }
-        </style></head><body>\(embed.map { "<div class=\"video\"><iframe src=\"\(escape($0.url.absoluteString))\" allowfullscreen allow=\"fullscreen; picture-in-picture; encrypted-media\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></div>" } ?? "")\(header.map(headerHTML) ?? "")\(lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "")\(body)</body></html>
+        </style></head><body>\(embed.map { "<div class=\"video\"><iframe src=\"\(escape($0.url.absoluteString))\" allowfullscreen allow=\"fullscreen; picture-in-picture; encrypted-media\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></div>" } ?? "")\(lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "")\(body)</body></html>
         """
     }
 }

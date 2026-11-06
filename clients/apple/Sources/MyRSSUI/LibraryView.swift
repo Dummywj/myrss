@@ -36,6 +36,7 @@ struct MainView: View {
     #endif
     @Environment(ConnectionModel.self) private var connection
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var showSettings: Bool
     @State private var library: LibraryModel
     @State private var jobs: JobsModel
@@ -62,6 +63,13 @@ struct MainView: View {
         _articles = State(initialValue: articles)
         _jobs = State(initialValue: jobs)
         _recovery = State(initialValue: RecoveryModel(connection: connection, library: library, articles: articles, jobs: jobs))
+    }
+
+    private func startServices() {
+        recovery.start()
+        recovery.setActive(scenePhase == .active)
+        // Start the web content process and load the reader stylesheet before the first article opens.
+        ReaderWebHost.shared.warmUp(dark: colorScheme == .dark)
     }
 
     var body: some View {
@@ -100,7 +108,7 @@ struct MainView: View {
             } message: { item in
                 Text(item.isGroup ? "仅可删除空分组“\(item.name)”。" : "将退订“\(item.name)”，之后可重新添加。")
             }
-            .task { recovery.start(); recovery.setActive(scenePhase == .active) }
+            .task { startServices() }
             .onChange(of: scenePhase) { _, phase in recovery.setActive(phase == .active) }
             .onChange(of: connection.state) { _, state in
                 if state == .unauthorized {

@@ -1,0 +1,334 @@
+import MyRSSKit
+import Observation
+import SwiftUI
+import WebKit
+
+/// Scroll position of the reader's web content, read by the native header overlay only.
+@MainActor @Observable
+final class ReaderScrollState {
+    /// Content offset (0 at the top of the article).
+    var offset = 0.0
+    /// Space the web view reserves above the document (status bar and navigation bar on iPhone).
+    var reserve = 0.0
+}
+
+struct ReaderWebContent: Equatable {
+    var id: String
+    var html: String
+    var lead: String?
+    var embed: VideoEmbed?
+    var baseURL: URL?
+    var fontSize: Double
+    var dark: Bool
+}
+
+/// One long-lived `WKWebView` shared by every article. The stylesheet is loaded once; opening another
+/// article replaces only the body by script, so there is no new view, no new document and no flash.
+@MainActor
+final class ReaderWebHost: NSObject, WKNavigationDelegate, WKURLSchemeHandler, WKScriptMessageHandler {
+    static let shared = ReaderWebHost()
+
+    let web: WKWebView
+    let scroll = ReaderScrollState()
+    var client: APIClient?
+    var open: (URL) -> Void = { _ in }
+    var onScroll: (Double, Double?) -> Void = { _, _ in }
+    var positions: ReadingPositionStore? = ReadingPositionStore.standard()
+
+    private var imageTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private var initialDocument = true
+    private var embedding = false
+    private var templateReady = false
+    private var loadedTemplate: String?
+    private var documentKey: String?
+    private var articleID: String?
+    private var headHeight = 0.0
+    private var canSave = false
+    private var saveTask: Task<Void, Never>?
+    private var restoreGeneration = 0
+    private var lastProgrammaticOffset: Double?
+    #if os(iOS)
+    private var offsetObservation: NSKeyValueObservation?
+    #endif
+
+    private override init() {
+        let configuration = WKWebViewConfiguration()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        configuration.websiteDataStore = .nonPersistent()
+        #if os(iOS)
+        configuration.allowsInlineMediaPlayback = true
+        let view = ReaderWebView(frame: .zero, configuration: configuration)
+        #else
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        #endif
+        web = view
+        super.init()
+        configuration.setURLSchemeHandler(self, forURLScheme: "myrss-image")
+        view.navigationDelegate = self
+        view.allowsBackForwardNavigationGestures = false
+        observeScrolling()
+        #if os(iOS)
+        view.onInsetChange = { [weak self] in self?.scroll.reserve = $0 }
+        #endif
+    }
+
+    /// Start the web content process and load the stylesheet before the first article is opened.
+    func warmUp(dark: Bool, fontSize: Double = 17) {
+        guard loadedTemplate == nil else { return }
+        load(template: template(fontSize: fontSize, dark: dark, embed: nil),
+             document: ArticleHTML.document(body: "", fontSize: fontSize, dark: dark, topInset: headHeight))
+    }
+
+    // MARK: Content
+
+    func setHeadHeight(_ height: Double) {
+        guard height.isFinite, abs(height - headHeight) >= 0.5 else { return }
+        headHeight = height
+        if templateReady { run(ArticleHTML.headHeightScript(height)) }
+    }
+
+    func apply(_ content: ReaderWebContent, paneWidth: Double) {
+        embedding = content.embed != nil
+        let key = [content.id, String(content.html.count), String(content.html.hashValue),
+                   content.lead ?? "", content.embed?.url.absoluteString ?? "", content.baseURL?.absoluteString ?? "",
+                   String(content.fontSize), String(content.dark)].joined(separator: "|")
+        guard key != documentKey else { return }
+        flushPosition()
+        documentKey = key
+        articleID = content.id
+        canSave = false
+        restoreGeneration += 1
+        lastProgrammaticOffset = nil
+        let final = ImageVariants.finalWidth(paneWidth: paneWidth)
+        let body = ArticleHTML.proxyImages(in: ArticleHTML.readerBody(html: content.html), baseURL: content.baseURL,
+                                           placeholderWidth: ImageVariants.placeholderWidth, finalWidth: final)
+        let wanted = template(fontSize: content.fontSize, dark: content.dark, embed: content.embed)
+        let id = content.id
+        let saved = Task { await positions?.position(for: id) }
+        if templateReady, loadedTemplate == wanted, content.embed == nil {
+            let script = ArticleHTML.swapScript(bodyHTML: body, lead: content.lead, headHeight: headHeight)
+            let generation = restoreGeneration
+            web.evaluateJavaScript(script, in: nil, in: .defaultClient) { [weak self] _ in
+                MainActor.assumeIsolated { self?.contentReady(generation: generation, saved: saved) }
+            }
+        } else {
+            pendingSaved = saved
+            load(template: wanted, document: ArticleHTML.document(body: body, fontSize: content.fontSize, dark: content.dark,
+                                                                    lead: content.lead, embed: content.embed, topInset: headHeight))
+        }
+    }
+
+    private var pendingSaved: Task<ReadingPosition?, Never>?
+
+    private func template(fontSize: Double, dark: Bool, embed: VideoEmbed?) -> String {
+        "\(fontSize)|\(dark)|\(embed?.url.absoluteString ?? "")"
+    }
+
+    private func load(template: String, document: String) {
+        loadedTemplate = template
+        templateReady = false
+        initialDocument = true
+        web.loadHTMLString(document, baseURL: nil)
+    }
+
+    private func run(_ script: String) {
+        web.evaluateJavaScript(script, in: nil, in: .defaultClient) { _ in }
+    }
+
+    private func contentReady(generation: Int, saved: Task<ReadingPosition?, Never>?) {
+        guard generation == restoreGeneration else { return }
+        scroll.offset = 0
+        onScroll(0, nil)
+        run(ArticleHTML.imageUpgradeScript)
+        Task { [weak self] in
+            let position = await saved?.value
+            self?.restore(position, generation: generation, attempt: 0)
+        }
+    }
+
+    // MARK: Reading position
+
+    private struct Snapshot {
+        var tops: [Double]; var height: Double; var viewport: Double; var length: Int
+        var y: Double; var first: Int; var offset: Double
+    }
+
+    private func snapshot() async -> Snapshot? {
+        guard let value = try? await web.evaluateJavaScript(ArticleHTML.positionScript, in: nil, contentWorld: .defaultClient) else { return nil }
+        return Self.parse(value)
+    }
+
+    private static func parse(_ value: Any?) -> Snapshot? {
+        guard let items = value as? [Any], items.count == 7, let tops = (items[0] as? [NSNumber])?.map(\.doubleValue),
+              let height = (items[1] as? NSNumber)?.doubleValue, let viewport = (items[2] as? NSNumber)?.doubleValue,
+              let length = (items[3] as? NSNumber)?.intValue, let y = (items[4] as? NSNumber)?.doubleValue,
+              let first = (items[5] as? NSNumber)?.intValue, let offset = (items[6] as? NSNumber)?.doubleValue else { return nil }
+        return Snapshot(tops: tops, height: height, viewport: viewport, length: length, y: y, first: first, offset: offset)
+    }
+
+    private func position(from s: Snapshot) -> ReadingPosition {
+        ReadingPosition(fraction: ReadingPosition.fraction(offset: s.y, contentHeight: s.height, viewportHeight: s.viewport),
+                        blockIndex: s.first, blockOffset: s.offset, blockCount: s.tops.count, contentLength: s.length)
+    }
+
+    /// Save where the reader is now. The script is queued before any later body swap, so it sees this article.
+    func flushPosition() {
+        saveTask?.cancel()
+        guard canSave, let id = articleID, let store = positions else { return }
+        web.evaluateJavaScript(ArticleHTML.positionScript, in: nil, in: .defaultClient) { result in
+            guard case .success(let value) = result, let snapshot = Self.parse(value) else { return }
+            let position = MainActor.assumeIsolated { self.position(from: snapshot) }
+            Task { await store.save(position, for: id) }
+        }
+    }
+
+    private func scheduleSave() {
+        guard canSave else { return }
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled else { return }
+            self?.flushPosition()
+        }
+    }
+
+    /// Restore after layout, then twice more as late images settle, unless the reader has scrolled away.
+    private func restore(_ saved: ReadingPosition?, generation: Int, attempt: Int) {
+        guard generation == restoreGeneration else { return }
+        guard let saved, saved.isWorthRestoring else { canSave = true; return }
+        Task { [weak self] in
+            guard let self, let s = await self.snapshot(), generation == self.restoreGeneration else { return }
+            if attempt == 0 {
+                if saved.isStale(forContentLength: s.length) {
+                    self.canSave = true
+                    if let id = self.articleID { await self.positions?.save(nil, for: id) }
+                    return
+                }
+            } else if let last = self.lastProgrammaticOffset, abs(s.y - last) > 4 {
+                return
+            }
+            let target = saved.restoreOffset(blockTops: s.tops, contentHeight: s.height, viewportHeight: s.viewport)
+            self.lastProgrammaticOffset = target
+            self.run("window.scrollTo(0,\(Int(target)));true")
+            self.canSave = true
+            guard attempt < 2 else { return }
+            try? await Task.sleep(for: .milliseconds(attempt == 0 ? 350 : 700))
+            self.restore(saved, generation: generation, attempt: attempt + 1)
+        }
+    }
+
+    // MARK: Scrolling
+
+    private func observeScrolling() {
+        #if os(iOS)
+        offsetObservation = web.scrollView.observe(\.contentOffset, options: [.new]) { [weak self] scrollView, _ in
+            MainActor.assumeIsolated {
+                let top = scrollView.adjustedContentInset.top
+                let maxOffset = scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom + top
+                self?.scrolled(scrollView.contentOffset.y + top, maxOffset > 0 ? maxOffset : nil)
+            }
+        }
+        #else
+        let controller = web.configuration.userContentController
+        controller.addUserScript(WKUserScript(source: ReaderChromeTracker.reporterScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        controller.add(self, contentWorld: .defaultClient, name: "reader")
+        #endif
+    }
+
+    private func scrolled(_ offset: Double, _ maxOffset: Double?) {
+        scroll.offset = offset
+        onScroll(offset, maxOffset)
+        scheduleSave()
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let values = message.body as? [Double], values.count == 2 else { return }
+        scrolled(values[0], values[1])
+    }
+
+    // MARK: Navigation and images
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        templateReady = true
+        guard documentKey != nil else { return }
+        contentReady(generation: restoreGeneration, saved: pendingSaved)
+        pendingSaved = nil
+    }
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+        let key = ObjectIdentifier(urlSchemeTask)
+        imageTasks[key] = Task { [weak self] in
+            defer { self?.imageTasks[key] = nil }
+            do {
+                guard let client = self?.client, let url = urlSchemeTask.request.url,
+                      let source = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value else {
+                    throw URLError(.badURL)
+                }
+                let (data, mime) = try await client.imageData(for: source)
+                guard !Task.isCancelled else { return }
+                urlSchemeTask.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil))
+                urlSchemeTask.didReceive(data)
+                urlSchemeTask.didFinish()
+            } catch {
+                guard !Task.isCancelled else { return }
+                urlSchemeTask.didFailWithError(error)
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
+        imageTasks.removeValue(forKey: ObjectIdentifier(urlSchemeTask))?.cancel()
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
+        // Article scripts stay blocked by the document CSP; JavaScript is enabled only so a framed player can run.
+        preferences.allowsContentJavaScript = embedding
+        #if os(iOS)
+        preferences.preferredContentMode = embedding ? .desktop : .recommended
+        #endif
+        let decision = ArticleHTML.navigation(url: action.request.url,
+            userActivated: action.navigationType == .linkActivated, initialDocument: initialDocument,
+            mainFrame: action.targetFrame?.isMainFrame == true, embedding: embedding)
+        switch decision {
+        case .allowInitialDocument:
+            initialDocument = false
+            return (.allow, preferences)
+        case .allowEmbed: return (.allow, preferences)
+        case .openInBrowser:
+            if let url = action.request.url { open(url) }
+            return (.cancel, preferences)
+        case .cancel: return (.cancel, preferences)
+        }
+    }
+}
+
+#if os(iOS)
+/// Keeps the scroll insets constant while the navigation bar hides and shows. The web view extends under
+/// the bar and reserves a fixed top inset itself, so toggling the bar never changes the safe area,
+/// shifts the content offset, or feeds back into the direction the chrome tracker sees.
+final class ReaderWebView: WKWebView {
+    private static let navigationBarHeight = 44.0
+    private var appliedInset = 0.0
+    var onInsetChange: ((Double) -> Void)?
+
+    override init(frame: CGRect, configuration: WKWebViewConfiguration) {
+        super.init(frame: frame, configuration: configuration)
+        scrollView.contentInsetAdjustmentBehavior = .never
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard let window else { return }
+        let inset = window.safeAreaInsets.top + Self.navigationBarHeight
+        guard inset != appliedInset else { return }
+        let atStart = scrollView.contentOffset.y <= -appliedInset
+        appliedInset = inset
+        scrollView.contentInset.top = inset
+        scrollView.verticalScrollIndicatorInsets.top = inset
+        if atStart { scrollView.contentOffset.y = -inset }
+        onInsetChange?(inset)
+    }
+}
+#endif
