@@ -48,9 +48,10 @@ Configuration (environment variables use the `MYRSS_` prefix):
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `TRANSLATION_MAX_ARTICLES` | `0` | Scheduled-slot cap; zero means unlimited |
-| `TRANSLATION_DAILY_USD` | `1.0` | Shared scheduled/backfill UTC daily ceiling |
-| `TRANSLATION_INPUT_USD_PER_MILLION` | `1.32` | Conservative uncached peak input rate |
-| `TRANSLATION_OUTPUT_USD_PER_MILLION` | `3.96` | Conservative peak output rate |
+| `TRANSLATION_DAILY_USD` | `20.0` | Shared scheduled/backfill UTC daily ceiling |
+| `TRANSLATION_INPUT_USD_PER_MILLION` | `0.30` | Flash conservative uncached peak input rate |
+| `TRANSLATION_CACHE_HIT_USD_PER_MILLION` | `0.006` | Flash conservative cached peak input rate |
+| `TRANSLATION_OUTPUT_USD_PER_MILLION` | `1.20` | Flash conservative peak output rate |
 
 Remove any old `MYRSS_TRANSLATION_MAX_ARTICLES=20` override to use the new default.
 `TRANSLATION_MAX_CHARS` belongs to the legacy block translator and does not limit
@@ -64,7 +65,7 @@ exhaustion leaves the Chinese body null until the entire article is translated.
 
 A read-only inventory on 2026-11-04 found 207 articles, including 141 English
 articles with 847,392 prose characters, requiring approximately 191 initial
-section requests. At current [DeepSeek V4 Pro rates](https://api-docs.deepseek.com/quick_start/pricing/)
+section requests. At the then-selected [DeepSeek V4 Pro rates](https://api-docs.deepseek.com/quick_start/pricing/)
 ($1.32/$3.96 per million uncached input/output tokens at peak, half off-peak),
 allow approximately **$2–5 at peak, $1–2.50 off-peak**, before retries. This is a
 character-based estimate, not a provider tokenization or billing quote. The
@@ -74,3 +75,9 @@ reserve up to approximately $28.23. Reported token usage releases unused
 reservations, so normal backfill throughput should be substantially higher than
 the worst-case bound suggests. The daily ceiling can spread backfill across days;
 production deployment and the actual backfill are separate operations.
+
+## Flash accounting, verified 2026-11-06
+
+The default model is now `deepseek-flash`. Official [pricing](https://api-docs.deepseek.com/quick_start/pricing/) lists USD per million tokens: peak hit/miss/output 0.006/0.30/1.20, off-peak 0.003/0.15/0.60. Peak hours are weekdays 01–04 and 06–10 UTC excluding Chinese public holidays. We deliberately keep peak rates for reservations and settlement at all times: the ledger is a conservative budget estimate, not an exact invoice (off-peak usage is overestimated). Existing historical ledger amounts are preserved.
+
+[Cache usage](https://api-docs.deepseek.com/guides/kv_cache/) supplies `prompt_cache_hit_tokens` and `prompt_cache_miss_tokens`. Valid counters split input cost; missing counters charge uncached input, and inconsistent counters fall back to uncached input. Unknown total usage keeps the reservation. Compose now forwards all three rate overrides; deployments selecting another model must also set its three rates. The daily ceiling remains USD 20.

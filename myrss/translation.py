@@ -321,9 +321,16 @@ def budgeted_request(batch, key):
         if type(prompt) is not int or type(completion) is not int or min(prompt, completion) < 0:
             return
         config = settings()
-        actual = (prompt * config.translation_input_usd_per_million
+        hit = usage.get("prompt_cache_hit_tokens", 0)
+        miss = usage.get("prompt_cache_miss_tokens", prompt - hit if type(hit) is int else -1)
+        # Reject inconsistent cache counters rather than undercount uncertain spend.
+        if (type(hit) is not int or type(miss) is not int
+                or min(hit, miss) < 0 or hit + miss != prompt):
+            hit, miss = 0, prompt
+        actual = (miss * config.translation_input_usd_per_million
+                  + hit * config.translation_cache_hit_usd_per_million
                   + completion * config.translation_output_usd_per_million) / 1_000_000
-        # Peak uncached rates are conservative even when the provider discounts a request.
+        # Peak rates remain conservative when the provider applies off-peak discounts.
         refund = max(0, cost - actual)
         with Session(engine()) as db:
             db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LOCK + 1})

@@ -529,3 +529,24 @@ def test_split_recovers_when_only_the_multi_block_request_is_rejected(monkeypatc
 
     out = translate_document(blocks, 'fake', 'Title', sender=sender)
     assert all(b.get('translated_marked') for b in out)
+
+
+@pytest.mark.parametrize('counters,expected_input', [
+    ({'prompt_cache_hit_tokens': 80, 'prompt_cache_miss_tokens': 20}, 20 * .30 + 80 * .006),
+    ({'prompt_cache_hit_tokens': 80}, 20 * .30 + 80 * .006),
+    ({'prompt_cache_hit_tokens': 101}, 100 * .30),
+    ({'prompt_cache_hit_tokens': True}, 100 * .30),
+    ({'prompt_cache_hit_tokens': 80, 'prompt_cache_miss_tokens': 30}, 100 * .30),
+])
+def test_cache_usage_settlement(db, monkeypatch, counters, expected_input):
+    from myrss.models import TranslationBudget
+    from myrss.translation import budgeted_request
+
+    def sender(batch, key, usage_callback):
+        usage_callback({'prompt_tokens': 100, 'completion_tokens': 200, **counters})
+        return fake_sender(batch, key)
+
+    monkeypatch.setattr('myrss.translation.request_batch', sender)
+    budgeted_request([{'index': 0, 'source_text': BODY}], 'fake')
+    assert db.scalar(select(TranslationBudget)).reserved_usd == pytest.approx(
+        (expected_input + 200 * 1.20) / 1_000_000)
