@@ -1,11 +1,14 @@
 """Content-addressed local image storage and the worker-side downloader."""
 
 import hashlib
+import io
 import os
 import re
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from PIL import Image, ImageOps
 
 from myrss.collector import FetchError, fetch
 from myrss.config import settings
@@ -28,6 +31,10 @@ PERMANENT_CODES = {
     "invalid_image", "response_too_large", "blocked_address", "unsupported_encoding",
 }
 PERMANENT_STATUSES = {404, 410}
+# Requested widths snap up to one of these so the on-disk variant cache stays bounded.
+WIDTHS = (240, 480, 960, 1600)
+# Cached variant extensions per stored format (an opaque PNG resizes to JPEG).
+VARIANT_EXTENSIONS = {"jpg": ("jpg",), "webp": ("webp",), "png": ("png", "jpg")}
 
 
 def root():
@@ -52,6 +59,11 @@ def store(data, content_type):
     target = path_for(f"{sha}.{ext}")
     if target.exists() and target.stat().st_size == len(data):
         return sha, ext
+    write_atomic(target, data)
+    return sha, ext
+
+
+def write_atomic(target, data):
     target.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(dir=target.parent, prefix=".tmp-")
     try:
@@ -63,7 +75,55 @@ def store(data, content_type):
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
-    return sha, ext
+
+
+def snap_width(width):
+    """Smallest allowed width that is at least the requested one (the largest if above all)."""
+    return next((value for value in WIDTHS if value >= width), WIDTHS[-1])
+
+
+def encode(image, ext):
+    """Encode a resized image; returns (bytes, extension actually used)."""
+    out = io.BytesIO()
+    alpha = image.mode in {"RGBA", "LA", "PA"} or "transparency" in image.info
+    if ext == "webp":
+        image.convert("RGBA" if alpha else "RGB").save(out, "WEBP", quality=80, method=4)
+        return out.getvalue(), "webp"
+    if ext == "png" and alpha:
+        image.convert("RGBA").save(out, "PNG", optimize=True)
+        return out.getvalue(), "png"
+    image.convert("RGB").save(out, "JPEG", quality=82, optimize=True, progressive=True)
+    return out.getvalue(), "jpg"
+
+
+def variant(name, width):
+    """Resized copy of a stored image as (bytes, ext), cached beside the original.
+
+    Returns None when the original should be served: formats we do not resize, animated
+    images, images already no wider than the target (never upscale), and undecodable files.
+    """
+    match = NAME.match(name)
+    if match is None or match[2] not in VARIANT_EXTENSIONS:
+        return None
+    sha, ext = match.groups()
+    source = path_for(name)
+    for candidate in VARIANT_EXTENSIONS[ext]:
+        cached = source.with_name(f"{sha}.w{width}.{candidate}")
+        if cached.is_file():
+            return cached.read_bytes(), candidate
+    try:
+        with Image.open(source) as opened:
+            if getattr(opened, "n_frames", 1) > 1:
+                return None
+            image = ImageOps.exif_transpose(opened)
+            if image.width <= width:
+                return None
+            image.thumbnail((width, 1 << 20), Image.Resampling.LANCZOS)
+            data, used = encode(image, ext)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
+    write_atomic(source.with_name(f"{sha}.w{width}.{used}"), data)
+    return data, used
 
 
 def read(name):

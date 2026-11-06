@@ -13,6 +13,7 @@ dependencies = [
   "pydantic-settings>=2.6,<3", "python-multipart>=0.0.18",
   "readability-lxml>=0.8.4,<1", "trafilatura>=2,<3", "lxml-html-clean>=0.4.6,<1",
   "langdetect>=1.0.9,<2", "feedparser>=6,<7", "defusedxml>=0.7,<1", "bleach>=6,<7",
+  "pillow>=11,<13",
 ]
 
 [project.optional-dependencies]

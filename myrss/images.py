@@ -1,11 +1,13 @@
 """Authenticated image endpoints that serve only from local content-addressed storage."""
 
-from fastapi import APIRouter, Query, Response
+from typing import Annotated
+
+from fastapi import APIRouter, Header, Query, Response
 from sqlalchemy import select
 
 from myrss.auth import DB, Owner
 from myrss.errors import Problem
-from myrss.imagestore import MEDIA_TYPES, NAME, read
+from myrss.imagestore import MEDIA_TYPES, NAME, read, snap_width, variant
 from myrss.models import ArticleImage
 
 router = APIRouter(prefix="/api/v1")
@@ -19,21 +21,34 @@ IMAGE_RESPONSES = {
 }
 
 
-def serve(name):
+def serve(name, width=None, if_none_match=None):
     data = read(name)
     if data is None:
         raise Problem(404, "image_not_found", "图片不存在")
-    kind = MEDIA_TYPES[NAME.match(name)[2]]
-    headers = HEADERS
+    sha, ext = NAME.match(name).groups()
+    etag = f'"{sha}"'
+    if width is not None:
+        resized = variant(name, snap_width(width))
+        if resized is not None:
+            data, ext = resized
+            etag = f'"{sha}-w{snap_width(width)}.{ext}"'
+    headers = {**HEADERS, "ETag": etag}
+    candidates = {value.strip().removeprefix("W/") for value in (if_none_match or "").split(",")}
+    if etag in candidates or "*" in candidates:
+        return Response(status_code=304, headers=headers)
+    kind = MEDIA_TYPES[ext]
     if kind == "image/svg+xml":
         # SVG may embed script; the sandbox CSP keeps it inert even if opened directly.
-        headers = {**HEADERS, "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'"}
+        headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
     return Response(data, media_type=kind, headers=headers)
 
 
 # Registered first so "proxy" is never taken for an image name.
 @router.get("/images/proxy", response_class=Response, responses=IMAGE_RESPONSES)
-def image_proxy(owner: Owner, db: DB, url: str = Query(max_length=8192)):
+def image_proxy(
+    owner: Owner, db: DB, url: str = Query(max_length=8192),
+    if_none_match: Annotated[str | None, Header()] = None,
+):
     """Compatibility for older clients: look the original URL up in local storage."""
     row = db.scalar(
         select(ArticleImage).where(ArticleImage.source_url == url, ArticleImage.status == "stored")
@@ -41,9 +56,14 @@ def image_proxy(owner: Owner, db: DB, url: str = Query(max_length=8192)):
     )
     if row is None:
         raise Problem(404, "image_not_found", "图片尚未本地化")
-    return serve(f"{row.sha256}.{row.ext}")
+    return serve(f"{row.sha256}.{row.ext}", if_none_match=if_none_match)
 
 
 @router.get("/images/{name}", response_class=Response, responses=IMAGE_RESPONSES)
-def image(name: str, owner: Owner):
-    return serve(name)
+def image(
+    name: str,
+    owner: Owner,
+    w: Annotated[int | None, Query(ge=1, le=10000, description="Target width, snapped up to 240/480/960/1600; never upscales")] = None,
+    if_none_match: Annotated[str | None, Header()] = None,
+):
+    return serve(name, w, if_none_match)
