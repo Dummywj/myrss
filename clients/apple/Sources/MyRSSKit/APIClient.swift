@@ -56,6 +56,9 @@ public final class APIClient: Sendable {
     public let endpoint: ServerEndpoint
     public let requests: RequestControl
     private let images = ImageCache()
+    /// Persistent stores, present on the app's real client. Image bytes are cached on disk per source URL.
+    public let articleCache: ArticleDiskCache?
+    private let imageDisk: DiskLRUCache?
     private let token: String
     private let session: URLSession
     private let maxNetworkRetries: Int
@@ -64,8 +67,10 @@ public final class APIClient: Sendable {
     public init(
         endpoint: ServerEndpoint, token: String, session: URLSession = APIClient.defaultSession(),
         maxNetworkRetries: Int = 2, retryBaseDelay: Duration = .milliseconds(500),
-        requests: RequestControl = RequestControl()
+        requests: RequestControl = RequestControl(), articleCache: ArticleDiskCache? = nil, imageCacheDirectory: URL? = nil
     ) {
+        self.articleCache = articleCache
+        self.imageDisk = imageCacheDirectory.map { DiskLRUCache(directory: $0, limitBytes: 300 * 1024 * 1024) }
         self.endpoint = endpoint
         self.token = token
         self.session = session
@@ -83,6 +88,30 @@ public final class APIClient: Sendable {
     /// use the authenticated API; ordinary images never receive credentials.
     public func imageData(for source: String) async throws -> (Data, String) {
         if let cached = await images.value(for: source) { return cached }
+        if let stored = await imageDisk?.value(forKey: source) {
+            await images.insert(stored.data, mime: stored.tag, for: source)
+            return (stored.data, stored.tag)
+        }
+        do {
+            let loaded = try await fetchImage(source)
+            await store(loaded, for: source)
+            return loaded
+        } catch let error as APIError {
+            // A server that rejects `?w=` still serves the original.
+            let original = ImageVariants.original(source)
+            guard original != source, case .server = error else { throw error }
+            let loaded = try await imageData(for: original)
+            await store(loaded, for: source)
+            return loaded
+        }
+    }
+
+    private func store(_ image: (Data, String), for source: String) async {
+        await images.insert(image.0, mime: image.1, for: source)
+        await imageDisk?.insert(image.0, tag: image.1, forKey: source)
+    }
+
+    private func fetchImage(_ source: String) async throws -> (Data, String) {
         var request: URLRequest
         let authenticated: Bool
         if let local = serverImageURL(source) {
@@ -106,7 +135,6 @@ public final class APIClient: Sendable {
         }
         let mime = http.mimeType ?? ""
         guard mime.hasPrefix("image/"), data.count <= 20 * 1024 * 1024 else { throw APIError.transport("无效图片响应") }
-        await images.insert(data, mime: mime, for: source)
         return (data, mime)
     }
 

@@ -110,6 +110,7 @@ public final class ArticlesModel {
         detailRevision = UUID()
         details = [:]
         detailUsage = [:]
+        refreshedDetails = []
         nextCursor = nil
         await startPage(cursor: nil)
     }
@@ -122,7 +123,7 @@ public final class ArticlesModel {
         for task in writes.values { task.cancel() }
         pending = [:]
         for id in Array(knownArticles.keys) { render(id: id) }
-        filters = [:]; details = [:]; detailUsage = [:]
+        filters = [:]; details = [:]; detailUsage = [:]; refreshedDetails = []
         ids = []; knownArticles = [:]; confirmed = [:]
         pending = [:]; writes = [:]; stateRevisions = [:]
         failedPatches = [:]; stateMessages = [:]; stateRetryAt = [:]
@@ -132,6 +133,19 @@ public final class ArticlesModel {
     }
 
     func detail(for id: String) -> ArticleDetail? { details[id] }
+
+    /// Details fetched from the server since launch or the last refresh; disk copies are revalidated once.
+    @ObservationIgnored var refreshedDetails: Set<String> = []
+
+    /// Show a detail restored from disk. Read and starred flags stay as the list and local edits have them.
+    func cacheStoredDetail(_ stored: ArticleDetail) {
+        var value = stored
+        if let known = knownArticles[stored.article.id] {
+            value.article.isRead = known.isRead
+            value.article.isStarred = known.isStarred
+        }
+        cacheDetail(value, stateRevision: stateRevisions[stored.article.id])
+    }
 
     func cachedDetail(for id: String) -> ArticleDetail? {
         guard let detail = details[id] else { return nil }

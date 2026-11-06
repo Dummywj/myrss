@@ -277,7 +277,10 @@ public final class ConnectionModel {
             self.reportUnauthorized()
         }
         if let endpoint, let token {
-            client = APIClient(endpoint: endpoint, token: token, session: makeSession(), requests: control)
+            let cacheRoot = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("MyRSS/cache", isDirectory: true)
+            client = APIClient(endpoint: endpoint, token: token, session: makeSession(), requests: control,
+                               articleCache: ArticleDiskCache.standard(for: endpoint),
+                               imageCacheDirectory: cacheRoot.map { $0.appendingPathComponent("images-\(ArticleDiskCache.serverKey(endpoint))", isDirectory: true) })
             if state == .unconfigured { state = .checking }
         } else {
             client = nil

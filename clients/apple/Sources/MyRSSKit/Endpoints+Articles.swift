@@ -41,6 +41,12 @@ extension APIClient {
         try await send(APIRequest(.get, "/api/v1/articles/\(id)"))
     }
 
+    /// The decoded detail with the raw response, which is what the disk cache stores.
+    public func articleWithRaw(id: String) async throws -> (ArticleDetail, Data) {
+        let response = try await send(APIRequest(.get, "/api/v1/articles/\(id)"))
+        return (try Self.decode(ArticleDetail.self, from: response.data), response.data)
+    }
+
     public func updateArticleState(id: String, patch: ArticleStatePatch) async throws -> ArticleState {
         guard patch.isRead != nil || patch.isStarred != nil else { throw APIError.decoding("文章状态修改不能为空") }
         return try await send(APIRequest.json(.patch, "/api/v1/articles/\(id)/state", body: patch))

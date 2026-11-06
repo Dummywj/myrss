@@ -20,8 +20,11 @@ public struct ArticleDiskCache: Sendable {
     /// `Application Support/MyRSS/cache/articles-<server hash>`; one folder per server so accounts never mix.
     public static func standard(for endpoint: ServerEndpoint) -> ArticleDiskCache? {
         guard let base = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true) else { return nil }
-        let host = SHA256.hash(data: Data(endpoint.root.absoluteString.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
-        return ArticleDiskCache(directory: base.appendingPathComponent("MyRSS/cache/articles-\(host)", isDirectory: true))
+        return ArticleDiskCache(directory: base.appendingPathComponent("MyRSS/cache/articles-\(serverKey(endpoint))", isDirectory: true))
+    }
+
+    public static func serverKey(_ endpoint: ServerEndpoint) -> String {
+        SHA256.hash(data: Data(endpoint.root.absoluteString.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
     }
 
     public func load(id: String) async -> CachedArticle? {

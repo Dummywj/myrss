@@ -30,20 +30,37 @@ public final class ArticleDetailModel {
         let cacheRevision = articles.cacheRevision
         let detailRevision = articles.detailRevision
         let stateRevision = articles.stateRevision(for: id)
+        func current(_ model: ArticleDetailModel) -> Bool {
+            model.revision == currentRevision && model.articles.cacheRevision == cacheRevision
+                && model.articles.detailRevision == detailRevision && !Task.isCancelled
+        }
         isLoading = true
         message = nil
         let request = Task { [weak self] in
             guard let self else { return }
             defer { if self.revision == currentRevision { self.isLoading = false; self.task = nil } }
+            // A stored copy opens at once; the server is asked again only when its revision may differ.
+            var showingStored = false
+            if let disk = self.articles.client.articleCache, let stored = await disk.load(id: self.id) {
+                guard current(self) else { return }
+                self.articles.cacheStoredDetail(stored.detail)
+                showingStored = true
+                let refreshed = self.articles.refreshedDetails.contains(self.id)
+                if !ArticleDiskCache.needsRefresh(cached: stored, serverRevision: nil, refreshedThisSession: refreshed) { return }
+            }
             do {
-                let loaded = try await self.articles.client.article(id: self.id)
-                guard self.revision == currentRevision, self.articles.cacheRevision == cacheRevision, self.articles.detailRevision == detailRevision, !Task.isCancelled else { return }
+                let (loaded, raw) = try await self.articles.client.articleWithRaw(id: self.id)
+                guard current(self) else { return }
+                self.articles.refreshedDetails.insert(self.id)
+                if let disk = self.articles.client.articleCache { await disk.save(raw: raw, detail: loaded) }
+                guard current(self) else { return }
                 self.articles.cacheDetail(loaded, stateRevision: stateRevision)
                 self.retryAt = nil
             } catch {
-                guard self.revision == currentRevision, self.articles.cacheRevision == cacheRevision, self.articles.detailRevision == detailRevision, !Task.isCancelled else { return }
+                guard current(self) else { return }
                 self.retryAt = ArticlesModel.retryDate(error)
-                self.message = self.articles.describe(error)
+                // A failed background refresh must not cover the body the reader is already looking at.
+                if !showingStored { self.message = self.articles.describe(error) }
             }
         }
         task = request
