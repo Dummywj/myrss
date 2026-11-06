@@ -122,7 +122,10 @@ def variant(name, width):
             data, used = encode(image, ext)
     except (OSError, ValueError, Image.DecompressionBombError):
         return None
-    write_atomic(source.with_name(f"{sha}.w{width}.{used}"), data)
+    try:
+        write_atomic(source.with_name(f"{sha}.w{width}.{used}"), data)
+    except OSError:
+        pass  # a read-only or full volume only costs the cache, not the response
     return data, used
 
 

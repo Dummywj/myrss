@@ -102,3 +102,15 @@ def test_variant_requires_auth_and_valid_width(client, auth):
     assert client.get(f"/api/v1/images/{name}?w=240").status_code == 401
     assert client.get(f"/api/v1/images/{name}?w=0", headers=auth).status_code == 422
     assert client.get(f"/api/v1/images/{name}?w=abc", headers=auth).status_code == 422
+
+
+def test_unwritable_cache_still_serves_resized(client, auth, monkeypatch):
+    name, _ = put(make((1000, 500), "JPEG"), "image/jpeg")
+
+    def deny(*args):
+        raise PermissionError
+
+    monkeypatch.setattr("myrss.imagestore.write_atomic", deny)
+    response = client.get(f"/api/v1/images/{name}?w=240", headers=auth)
+    assert response.status_code == 200
+    assert Image.open(io.BytesIO(response.content)).width == 240
