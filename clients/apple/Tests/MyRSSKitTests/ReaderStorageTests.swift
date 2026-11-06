@@ -119,6 +119,10 @@ struct ReadingPositionTests {
         #expect(position(length: 1000).isStale(forContentLength: 500))
     }
 
+    @Test func unknownSavedLengthIsNotStale() {
+        #expect(!position(length: 0).isStale(forContentLength: 20000))
+    }
+
     @Test func storePersistsAndCapsEntries() async {
         let file = tempDirectory().appendingPathComponent("positions.json")
         let store = ReadingPositionStore(fileURL: file, limit: 2)

@@ -295,7 +295,7 @@ public enum ArticleHTML {
         if (first < 0 && r.bottom > 1) { first = i; off = Math.max(0, -r.top); }
       });
       if (first < 0) first = Math.max(0, tops.length - 1);
-      return [tops, document.documentElement.scrollHeight, window.innerHeight, document.body.innerText.length, y, first, off];
+      return [tops, document.documentElement.scrollHeight, window.innerHeight, document.body.textContent.length, y, first, off];
     })()
     """
 

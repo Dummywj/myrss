@@ -26,6 +26,8 @@ public struct ReadingPosition: Codable, Equatable, Sendable {
 
     /// Changed enough that the saved spot no longer means the same place.
     public func isStale(forContentLength length: Int) -> Bool {
+        // 0 means the length wasn't known when saved (older macOS builds), so it can't prove a change.
+        guard contentLength > 0 else { return false }
         let base = Double(max(contentLength, 1))
         return abs(Double(length - contentLength)) / base > Self.maxContentDrift
     }

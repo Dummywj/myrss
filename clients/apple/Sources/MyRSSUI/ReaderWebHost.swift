@@ -214,7 +214,9 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         saveTask?.cancel()
         guard canSave, let id = articleID, let store = positions else { return }
         web.evaluateJavaScript(ArticleHTML.positionScript, in: nil, in: .defaultClient) { result in
-            guard case .success(let value) = result, let snapshot = Self.parse(value) else { return }
+            // A blank page (mid-swap, or torn down) reports no text; saving it would overwrite the real position with 0.
+            guard case .success(let value) = result, let snapshot = Self.parse(value),
+                  snapshot.length > 0, snapshot.height > 0 else { return }
             let position = MainActor.assumeIsolated { self.position(from: snapshot) }
             Task { await store.save(position, for: id) }
         }
