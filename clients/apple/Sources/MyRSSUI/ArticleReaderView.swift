@@ -45,7 +45,9 @@ struct ArticleReaderView: View {
                 GeometryReader { viewport in
                     ArticleWebView(html: ArticleHTML.readerBody(html: html), lead: showingTranslation ? nil : ArticleContent.lead(detail), embed: embed, baseURL: ArticleHTML.browserURL(model.article?.url),
                                    header: model.article.map(readerHeader), topInset: webTopInset,
-                                   onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) })
+                                   onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) },
+                                   actionState: model.article.map { ReaderActionState(isRead: $0.isRead, isStarred: $0.isStarred) },
+                                   onAction: perform)
                         .frame(width: viewport.size.width, height: viewport.size.height)
                         .clipped()
                 }
@@ -134,12 +136,17 @@ struct ArticleReaderView: View {
         return webHTML(detail, embed: model.article.flatMap { ArticleHTML.videoEmbed(for: $0.url) }) != nil
     }
 
-    private var webTopInset: Double {
-        #if os(macOS)
-        Self.barHeight
-        #else
-        0
-        #endif
+    /// The compact bar only appears once the article header has scrolled away, so the document needs no reserved space.
+    private var webTopInset: Double { 0 }
+
+    private func perform(_ action: ReaderAction) {
+        guard let article = model.article else { return }
+        switch action {
+        case .read: Task { await model.articles.setRead(id: article.id, isRead: !article.isRead) }
+        case .star: Task { await model.articles.setStarred(id: article.id, isStarred: !article.isStarred) }
+        case .open: if let url = ArticleHTML.browserURL(article.url) { openURL(url) }
+        case .translate: translationOverride = (model.id, !showingTranslation)
+        }
     }
 
     private func updateChrome(offset: Double, maxOffset: Double?) {
@@ -157,7 +164,9 @@ struct ArticleReaderView: View {
 
     private func readerHeader(_ article: Article) -> ReaderHeader {
         ReaderHeader(title: article.title.isEmpty ? "无标题" : article.title, meta: metaLine(article),
-                     badge: ArticlePresentation.typeBadge(for: article))
+                     badge: ArticlePresentation.typeBadge(for: article),
+                     actions: ReaderActions(canOpen: ArticleHTML.browserURL(article.url) != nil,
+                                            translationLabel: model.detail?.availableChineseHTML != nil ? (showingTranslation ? "查看原文" : "查看译文") : nil))
     }
 
     private func translationButton() -> some View {
@@ -167,13 +176,15 @@ struct ArticleReaderView: View {
 
     #if os(macOS)
     private var compactBar: some View {
-        HStack(spacing: 14) {
+        let shown = chrome.isVisible && chrome.showsTitle
+        return HStack(spacing: 14) {
             Text(model.article.map { $0.title.isEmpty ? "无标题" : $0.title } ?? "")
                 .font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.tail)
                 .opacity(chrome.showsTitle ? 1 : 0)
             Spacer(minLength: 8)
-            if let article = model.article {
-                actions(article)
+            // The full row lives under the meta line; the bar repeats it icon-only once that has scrolled away.
+            if let article = model.article, chrome.showsTitle {
+                actions(article).labelStyle(.iconOnly)
                 if model.detail?.availableChineseHTML != nil { translationButton().font(.caption) }
             }
         }
@@ -182,9 +193,9 @@ struct ArticleReaderView: View {
         .frame(height: Self.barHeight)
         .background(.bar)
         .overlay(alignment: .bottom) { Divider().opacity(chrome.showsTitle ? 0.6 : 0) }
-        .offset(y: chrome.isVisible ? 0 : -Self.barHeight)
-        .opacity(chrome.isVisible ? 1 : 0)
-        .allowsHitTesting(chrome.isVisible)
+        .offset(y: shown ? 0 : -Self.barHeight)
+        .opacity(shown ? 1 : 0)
+        .allowsHitTesting(shown)
     }
     #else
     @ToolbarContentBuilder private var readerToolbar: some ToolbarContent {
@@ -194,7 +205,7 @@ struct ArticleReaderView: View {
                 .opacity(chrome.showsTitle ? 1 : 0)
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
-            if let article = model.article {
+            if let article = model.article, chrome.showsTitle {
                 actions(article).labelStyle(.iconOnly)
                 if model.detail?.availableChineseHTML != nil {
                     Button { translationOverride = (model.id, !showingTranslation) } label: {
@@ -230,10 +241,7 @@ struct ArticleReaderView: View {
                     VStack(alignment: .leading, spacing: 12) { actions(article) }
                 }
                 .buttonStyle(.borderless).controlSize(.small)
-                #if os(iOS)
-                .labelStyle(.iconOnly)
-                .font(.body)
-                #endif
+                .font(.caption).foregroundStyle(.secondary)
                 if model.detail?.availableChineseHTML != nil {
                     Button(showingTranslation ? "查看原文" : "查看译文") {
                         translationOverride = (model.id, !showingTranslation)

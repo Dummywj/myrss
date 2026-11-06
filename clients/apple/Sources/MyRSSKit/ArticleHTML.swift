@@ -11,8 +11,42 @@ public struct ReaderHeader: Equatable, Sendable {
     public let title: String
     public let meta: String
     public let badge: String?
-    public init(title: String, meta: String, badge: String? = nil) {
-        self.title = title; self.meta = meta; self.badge = badge
+    /// Action row under the meta line. Its markup is state-free; `ReaderActionState` updates it in place.
+    public let actions: ReaderActions?
+    public init(title: String, meta: String, badge: String? = nil, actions: ReaderActions? = nil) {
+        self.title = title; self.meta = meta; self.badge = badge; self.actions = actions
+    }
+}
+
+/// What the in-document action row offers. Read and starred state are deliberately absent so that
+/// toggling them never changes the document and never reloads it.
+public struct ReaderActions: Equatable, Sendable {
+    public let canOpen: Bool
+    /// Label of the language switch ("查看原文" / "查看译文"), nil when the article has no translation.
+    public let translationLabel: String?
+    public init(canOpen: Bool, translationLabel: String? = nil) {
+        self.canOpen = canOpen; self.translationLabel = translationLabel
+    }
+}
+
+public enum ReaderAction: String, Sendable {
+    case read, star, open, translate
+    static let scheme = "myrss-action"
+
+    public init?(url: URL?) {
+        guard let url, url.scheme == Self.scheme, let host = url.host, let action = Self(rawValue: host) else { return nil }
+        self = action
+    }
+}
+
+/// Read and starred flags pushed into the loaded document by script, without reloading it.
+public struct ReaderActionState: Equatable, Sendable {
+    public var isRead: Bool
+    public var isStarred: Bool
+    public init(isRead: Bool, isStarred: Bool) { self.isRead = isRead; self.isStarred = isStarred }
+
+    public var script: String {
+        "var n=document.querySelector('.art-actions');if(n){n.dataset.read='\(isRead ? 1 : 0)';n.dataset.starred='\(isStarred ? 1 : 0)';}"
     }
 }
 
@@ -210,7 +244,26 @@ public enum ArticleHTML {
     private static func headerHTML(_ header: ReaderHeader) -> String {
         let meta = [header.meta.isEmpty ? nil : escape(header.meta), header.badge.map { "<span class=\"art-badge\">\(escape($0))</span>" }]
             .compactMap { $0 }.joined()
-        return "<header class=\"art-head\"><h1 class=\"art-title\">\(escape(header.title))</h1>\(meta.isEmpty ? "" : "<div class=\"art-meta\">\(meta)</div>")</header>"
+        return "<header class=\"art-head\"><h1 class=\"art-title\">\(escape(header.title))</h1>\(meta.isEmpty ? "" : "<div class=\"art-meta\">\(meta)</div>")\(header.actions.map(actionsHTML) ?? "")</header>"
+    }
+
+    private static func actionsHTML(_ actions: ReaderActions) -> String {
+        func icon(_ cls: String, _ body: String) -> String {
+            "<svg class=\"\(cls)\" viewBox=\"0 0 16 16\" aria-hidden=\"true\">\(body)</svg>"
+        }
+        func link(_ action: ReaderAction, _ inner: String, disabled: Bool = false) -> String {
+            "<a class=\"act\(disabled ? " disabled" : "")\" href=\"\(ReaderAction.scheme)://\(action.rawValue)\">\(inner)</a>"
+        }
+        let star = "<path d=\"M8 1.8l1.9 4.2 4.5.4-3.4 3 1 4.4L8 11.5 4 13.8l1-4.4-3.4-3 4.5-.4z\"/>"
+        let read = link(.read, icon("read-off", "<path d=\"M2 7l6-4.5L14 7v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1zM2 7l6 4 6-4\"/>")
+            + icon("read-on", "<path d=\"M2 3.5h12v9H2zM2 4l6 5 6-5\"/>")
+            + "<span class=\"read-off\">标记已读</span><span class=\"read-on\">标记未读</span>")
+        let starred = link(.star, icon("star-off", star) + icon("star-on filled", star)
+            + "<span class=\"star-off\">收藏</span><span class=\"star-on\">取消收藏</span>")
+        let open = link(.open, icon("", "<path d=\"M9 2h5v5M14 2L7.5 8.5M12 9.5V13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3.5\"/>") + "<span>打开原文</span>",
+                        disabled: !actions.canOpen)
+        let translate = actions.translationLabel.map { link(.translate, "<span>\(escape($0))</span>") } ?? ""
+        return "<nav class=\"art-actions\" data-read=\"0\" data-starred=\"0\">\(read)\(starred)\(open)\(translate)</nav>"
     }
 
     public static func document(body: String, fontSize: Double, dark: Bool, lead: String? = nil,
@@ -272,6 +325,13 @@ public enum ArticleHTML {
         .art-head { margin: 0 0 1.5em; text-align: left; }
         .art-title { font-size: 1.45em; line-height: 1.32; font-weight: 700; letter-spacing: .005em; margin: .2em 0 .45em; text-align: left; overflow-wrap: anywhere; }
         .art-meta { font-size: .82em; line-height: 1.5; color: \(muted); letter-spacing: 0; }
+        .art-actions { display: flex; flex-wrap: wrap; gap: .5em 1.4em; margin-top: 1em; font-size: .8em; line-height: 1.4; color: \(muted); letter-spacing: 0; text-align: left; -webkit-user-select: none; user-select: none; }
+        .art-actions a.act { display: inline-flex; align-items: center; gap: .4em; color: inherit; border: 0; }
+        .art-actions a.act:hover { color: \(ink); } .art-actions a.disabled { opacity: .4; pointer-events: none; }
+        .art-actions svg { width: 1.3em; height: 1.3em; fill: none; stroke: currentColor; stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; }
+        .art-actions svg.filled { fill: currentColor; }
+        .art-actions[data-read="0"] .read-on, .art-actions[data-read="1"] .read-off,
+        .art-actions[data-starred="0"] .star-on, .art-actions[data-starred="1"] .star-off { display: none; }
         .art-badge { display: inline-block; margin-left: .6em; padding: 0 .55em; border-radius: 999px; background: \(tint); font-size: .88em; vertical-align: 1px; }
         .video { position: relative; aspect-ratio: 16 / 9; margin: 0 0 1.6em; border-radius: 10px; overflow: hidden; background: #000; }
         .video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }

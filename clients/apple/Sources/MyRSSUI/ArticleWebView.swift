@@ -12,6 +12,8 @@ struct ArticleWebView: View {
     var topInset: Double = 0
     /// Reports the content offset (0 at the top) and the largest in-bounds offset, when known.
     var onScroll: (Double, Double?) -> Void = { _, _ in }
+    var actionState: ReaderActionState?
+    var onAction: (ReaderAction) -> Void = { _ in }
     @Environment(ConnectionModel.self) private var connection
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
@@ -19,7 +21,8 @@ struct ArticleWebView: View {
 
     var body: some View {
         HTMLWebView(document: ArticleHTML.document(body: ArticleHTML.proxyImages(in: html, baseURL: baseURL), fontSize: fontSize, dark: colorScheme == .dark, lead: lead, embed: embed, header: header, topInset: topInset),
-                    embedding: embed != nil, client: connection.client, open: { openURL($0) }, onScroll: onScroll)
+                    embedding: embed != nil, client: connection.client, open: { openURL($0) }, onScroll: onScroll,
+                    actionState: actionState, onAction: onAction)
             .accessibilityLabel("文章正文")
         #if os(iOS)
             .ignoresSafeArea(.container, edges: .top)
@@ -34,6 +37,8 @@ private struct HTMLWebView {
     let client: APIClient?
     let open: (URL) -> Void
     let onScroll: (Double, Double?) -> Void
+    let actionState: ReaderActionState?
+    let onAction: (ReaderAction) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(client: client, open: open, onScroll: onScroll) }
 
@@ -60,6 +65,9 @@ private struct HTMLWebView {
         coordinator.open = open
         coordinator.onScroll = onScroll
         coordinator.embedding = embedding
+        coordinator.onAction = onAction
+        // Read/starred flags change the row in place; the document itself stays identical.
+        coordinator.setActionState(actionState, in: view)
         guard coordinator.loadGate.shouldLoad(document) else { return }
         coordinator.initialDocument = true
         view.loadHTMLString(document, baseURL: nil)
@@ -76,6 +84,19 @@ private struct HTMLWebView {
         var loadGate = DocumentLoadGate()
         var initialDocument = true
         var embedding = false
+        var onAction: (ReaderAction) -> Void = { _ in }
+        private var actionState: ReaderActionState?
+
+        func setActionState(_ state: ReaderActionState?, in view: WKWebView) {
+            guard state != actionState else { return }
+            actionState = state
+            apply(in: view)
+        }
+
+        private func apply(in view: WKWebView) {
+            guard let actionState else { return }
+            view.evaluateJavaScript(actionState.script, in: nil, in: .defaultClient) { _ in }
+        }
 
         init(client: APIClient?, open: @escaping (URL) -> Void, onScroll: @escaping (Double, Double?) -> Void) {
             self.client = client; self.open = open; self.onScroll = onScroll
@@ -105,6 +126,7 @@ private struct HTMLWebView {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            apply(in: webView)
             onScroll(0, nil)
         }
 
@@ -135,6 +157,10 @@ private struct HTMLWebView {
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
+            if action.navigationType == .linkActivated, let command = ReaderAction(url: action.request.url) {
+                onAction(command)
+                return (.cancel, preferences)
+            }
             // Article scripts stay blocked by the document CSP; JavaScript is enabled only so a framed player can run.
             preferences.allowsContentJavaScript = embedding
             #if os(iOS)

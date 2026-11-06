@@ -874,3 +874,9 @@ Simulator 本机签名缺少 Keychain entitlement 时返回 -34018。验证构�
 - iOS 读取 `scrollView.contentOffset`（KVO，并加上 adjustedContentInset，导航栏收起不造成跳变）；macOS 无公开 scrollView，由注入脚本（隔离 content world，不受文章 CSP 影响）上报 offset，`ReaderScrollReportTests` 在禁用文章 JS 时实测通过。
 - iPhone 17 Pro Simulator（本地假服务 + 临时自动滚动脚本，均未提交）：`screenshots/ios-collapse-{1-top,2-scrolled-down,3-scrolled-up}.png`。顶部完整标题 + 导航栏；向下滚动后导航栏隐藏、正文占满；回滚 60pt 导航栏立即出现并显示截断标题与操作。
 - 未验证：Mac 真实窗口（未使用桌面，仅编译通过，滚动上报由 WebKit 测试覆盖）、视频条目的实际布局、真机（用户不在手机旁，未安装）。
+
+## 阅读器操作行回到标题与来源下方
+
+操作行（标记已读 · 收藏 · 打开原文 · 查看原文/译文）现在在滚动的文章头部内，位于标题与“作者 · 来源”之下，左对齐；顶部栏仅在标题滚出后出现，并带仅图标的操作按钮。操作行是文档内的静态标记，已读/收藏状态通过脚本更新 `data-*` 属性，文档字符串不变，因此不会重新加载或重置滚动位置（`DocumentLoadGate`、固定内边距保持不变）。点击通过 `myrss-action://` 链接在导航代理中拦截。
+
+证据：`screenshots/action-row-{mac-1100,iphone}-{light,dark}.png` 以及 `-light-read-starred.png`（切换后的图标），由 `MYRSS_ACTION_ROW_SNAPSHOTS=<dir> swift test` 离屏渲染同一份文档（Mac 1100px、iPhone 390px 视口），未使用桌面截图，也未在 iOS Simulator 中运行 App。`swift test` 178 项通过；Release（macOS）与 iOS Simulator 构建均成功。
