@@ -7,6 +7,7 @@ struct MyRSSApp: App {
     @State private var connection = ConnectionModel()
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
+    @NSApplicationDelegateAdaptor(ReaderTerminationDelegate.self) private var terminationDelegate
     #endif
 
     var body: some Scene {
@@ -43,3 +44,16 @@ struct MyRSSApp: App {
         #endif
     }
 }
+
+#if os(macOS)
+@MainActor
+final class ReaderTerminationDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task {
+            await ReaderPositionLifecycle.saveBeforeTermination()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}
+#endif

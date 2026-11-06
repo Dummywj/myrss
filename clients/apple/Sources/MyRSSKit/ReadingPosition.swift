@@ -58,6 +58,12 @@ public actor ReadingPositionStore {
     public init(fileURL: URL, limit: Int = 2000) { self.fileURL = fileURL; self.limit = limit }
 
     public static func standard() -> ReadingPositionStore? {
+        #if DEBUG
+        // Explicit opt-in for real-app regression runs; never touch the user's position file.
+        if let path = ProcessInfo.processInfo.environment["MYRSS_READING_POSITIONS_FILE"], path.hasPrefix("/") {
+            return ReadingPositionStore(fileURL: URL(fileURLWithPath: path))
+        }
+        #endif
         guard let base = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true) else { return nil }
         return ReadingPositionStore(fileURL: base.appendingPathComponent("MyRSS/reading-positions.json"))
     }

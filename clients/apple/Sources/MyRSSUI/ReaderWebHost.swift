@@ -75,6 +75,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var loadedTemplate: String?
     private var documentKey: String?
     private var articleID: String?
+    private var documentOwner = UUID().uuidString
     private(set) var headHeight = 0.0
     private var canSave = false
     private var saveTask: Task<Void, Never>?
@@ -126,6 +127,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
                    content.lead ?? "", content.embed?.url.absoluteString ?? "", content.baseURL?.absoluteString ?? "",
                    String(content.fontSize), String(content.dark)].joined(separator: "|")
         guard key != documentKey else { return }
+        trace("apply-before")
         flushPosition()
         // Keep the scroll offset only when the reader already owns it. If the previous apply of this article has not
         // finished restoring yet (cached body, then the revalidated body), a "refresh" would mark the offset 0 as the
@@ -135,6 +137,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         articleID = content.id
         canSave = false
         restoreGeneration += 1
+        documentOwner = UUID().uuidString
         lastProgrammaticOffset = nil
         let final = ImageVariants.finalWidth(paneWidth: paneWidth)
         let body = ArticleHTML.proxyImages(in: ArticleHTML.readerBody(html: content.html), baseURL: content.baseURL,
@@ -143,7 +146,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         let id = content.id
         let saved = Task { await positions?.position(for: id) }
         if templateReady, loadedTemplate == wanted, content.embed == nil {
-            let script = ArticleHTML.swapScript(bodyHTML: body, lead: content.lead, headHeight: headHeight, keepScroll: refresh)
+            let script = "document.documentElement.setAttribute('data-reader-owner','\(documentOwner)');" + ArticleHTML.swapScript(bodyHTML: body, lead: content.lead, headHeight: headHeight, keepScroll: refresh)
             let generation = restoreGeneration
             web.evaluateJavaScript(script, in: nil, in: .defaultClient) { [weak self] _ in
                 MainActor.assumeIsolated { self?.contentReady(generation: generation, saved: saved, keepScroll: refresh) }
@@ -165,7 +168,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         loadedTemplate = template
         templateReady = false
         initialDocument = true
-        web.loadHTMLString(document, baseURL: nil)
+        web.loadHTMLString(document.replacingOccurrences(of: "<html ", with: "<html data-reader-owner=\"\(documentOwner)\" "), baseURL: nil)
     }
 
     private func run(_ script: String) {
@@ -188,20 +191,42 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     private struct Snapshot {
         var tops: [Double]; var height: Double; var viewport: Double; var length: Int
-        var y: Double; var first: Int; var offset: Double
+        var y: Double; var first: Int; var offset: Double; var width: Double; var owner: String; var images: Int; var pendingImages: Int
     }
 
     private func snapshot() async -> Snapshot? {
         guard let value = try? await web.evaluateJavaScript(ArticleHTML.positionScript, in: nil, contentWorld: .defaultClient) else { return nil }
-        return Self.parse(value)
+        let parsed = Self.parse(value)
+        trace("snapshot", snapshot: parsed)
+        return parsed
+    }
+
+    /// Opt-in local metrics only: no HTML, URLs, article text or credentials.
+    private func trace(_ event: String, snapshot: Snapshot? = nil, id: String? = nil) {
+        #if DEBUG
+        guard let path = ProcessInfo.processInfo.environment["MYRSS_POSITION_TRACE"], path.hasPrefix("/") else { return }
+        var row: [String: Any] = ["event": event, "id": id ?? articleID ?? "", "generation": restoreGeneration,
+                                   "canSave": canSave, "time": Date().timeIntervalSince1970]
+        if let snapshot {
+            row["y"] = snapshot.y; row["length"] = snapshot.length; row["height"] = snapshot.height
+            row["images"] = snapshot.images; row["pendingVisibleImages"] = snapshot.pendingImages; row["width"] = snapshot.width; row["owner"] = snapshot.owner; row["viewport"] = snapshot.viewport; row["blocks"] = snapshot.tops.count
+        }
+        guard var data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) else { return }
+        data.append(10)
+        let url = URL(fileURLWithPath: path)
+        if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o600]) }
+        if let handle = try? FileHandle(forWritingTo: url) { defer { try? handle.close() }; _ = try? handle.seekToEnd(); try? handle.write(contentsOf: data) }
+        #endif
     }
 
     private static func parse(_ value: Any?) -> Snapshot? {
-        guard let items = value as? [Any], items.count == 7, let tops = (items[0] as? [NSNumber])?.map(\.doubleValue),
+        guard let items = value as? [Any], items.count == 11, let tops = (items[0] as? [NSNumber])?.map(\.doubleValue),
               let height = (items[1] as? NSNumber)?.doubleValue, let viewport = (items[2] as? NSNumber)?.doubleValue,
               let length = (items[3] as? NSNumber)?.intValue, let y = (items[4] as? NSNumber)?.doubleValue,
-              let first = (items[5] as? NSNumber)?.intValue, let offset = (items[6] as? NSNumber)?.doubleValue else { return nil }
-        return Snapshot(tops: tops, height: height, viewport: viewport, length: length, y: y, first: first, offset: offset)
+              let first = (items[5] as? NSNumber)?.intValue, let offset = (items[6] as? NSNumber)?.doubleValue,
+              let width = (items[7] as? NSNumber)?.doubleValue, let owner = items[8] as? String,
+              let images = (items[9] as? NSNumber)?.intValue, let pendingImages = (items[10] as? NSNumber)?.intValue else { return nil }
+        return Snapshot(tops: tops, height: height, viewport: viewport, length: length, y: y, first: first, offset: offset, width: width, owner: owner, images: images, pendingImages: pendingImages)
     }
 
     private func position(from s: Snapshot) -> ReadingPosition {
@@ -210,15 +235,20 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     }
 
     /// Save where the reader is now. The script is queued before any later body swap, so it sees this article.
-    func flushPosition() {
+    func flushPosition(completion: (@MainActor () -> Void)? = nil) {
         saveTask?.cancel()
-        guard canSave, let id = articleID, let store = positions else { return }
+        guard canSave, let id = articleID, let store = positions else { completion?(); return }
+        let owner = documentOwner
+        // The result may arrive after apply advances the host. Match the DOM's owner at
+        // evaluation time, not the host's current id/generation at callback time.
         web.evaluateJavaScript(ArticleHTML.positionScript, in: nil, in: .defaultClient) { result in
-            // A blank page (mid-swap, or torn down) reports no text; saving it would overwrite the real position with 0.
+            // SwiftUI detaches the shared view between readers. WebKit can still return text
+            // and scrollY then, but innerHeight is 0 and scrollHeight reflects a zero-width
+            // layout. Its fraction would overwrite the valid, visible snapshot with ~0.
             guard case .success(let value) = result, let snapshot = Self.parse(value),
-                  snapshot.length > 0, snapshot.height > 0 else { return }
-            let position = MainActor.assumeIsolated { self.position(from: snapshot) }
-            Task { await store.save(position, for: id) }
+                  snapshot.length > 0, snapshot.height > 0, snapshot.viewport > 0, snapshot.width > 0, snapshot.owner == owner else { MainActor.assumeIsolated { completion?() }; return }
+            let position = MainActor.assumeIsolated { self.trace("save", snapshot: snapshot, id: id); return self.position(from: snapshot) }
+            Task { await store.save(position, for: id); await MainActor.run { completion?() } }
         }
     }
 
@@ -232,33 +262,22 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         }
     }
 
-    /// Restore after layout, then twice more as late images settle, unless the reader has scrolled away.
-    static func shouldRetryStaleRestore(saved: ReadingPosition, currentLength: Int, attempt: Int) -> Bool {
-        attempt < 2 && saved.isStale(forContentLength: currentLength)
-    }
-
     private func restore(_ saved: ReadingPosition?, generation: Int, attempt: Int) {
         guard generation == restoreGeneration else { return }
         guard let saved, saved.isWorthRestoring else { canSave = true; return }
         Task { [weak self] in
             guard let self, let s = await self.snapshot(), generation == self.restoreGeneration else { return }
-            if saved.isStale(forContentLength: s.length) {
-                // A body swap can briefly expose only the title/lead while WebKit is
-                // committing the new HTML. Do not clear a valid position from that
-                // transient snapshot or let a top-of-page scroll save over it.
-                if Self.shouldRetryStaleRestore(saved: saved, currentLength: s.length, attempt: attempt) {
-                    try? await Task.sleep(for: .milliseconds(attempt == 0 ? 350 : 700))
-                    self.restore(saved, generation: generation, attempt: attempt + 1)
-                } else {
-                    self.canSave = true
-                    if let id = self.articleID { await self.positions?.save(nil, for: id) }
-                }
-                return
-            }
+            // A summary, pending translation, or empty cache body is not evidence that the
+            // saved full-article position is invalid. Leave ownership disabled until a later
+            // apply supplies a scrollable document; never erase durable state on a timer.
+            guard s.length > 0, s.viewport > 0, s.width > 0, s.owner == self.documentOwner, s.height > s.viewport else { return }
             if attempt > 0, let last = self.lastProgrammaticOffset, abs(s.y - last) > 4 {
                 return
             }
-            let target = saved.restoreOffset(blockTops: s.tops, contentHeight: s.height, viewportHeight: s.viewport)
+            // Different language/revised body: block indices no longer identify the same text.
+            let target = saved.isStale(forContentLength: s.length)
+                ? saved.fraction * max(0, s.height - s.viewport)
+                : saved.restoreOffset(blockTops: s.tops, contentHeight: s.height, viewportHeight: s.viewport)
             self.lastProgrammaticOffset = target
             self.run("window.scrollTo(0,\(Int(target)));true")
             self.canSave = true
@@ -360,3 +379,12 @@ final class ReaderWebView: WKWebView {
     }
 }
 #endif
+
+/// Await the last durable write while macOS holds normal application termination.
+public enum ReaderPositionLifecycle {
+    @MainActor public static func saveBeforeTermination() async {
+        await withCheckedContinuation { continuation in
+            ReaderWebHost.shared.flushPosition { continuation.resume() }
+        }
+    }
+}

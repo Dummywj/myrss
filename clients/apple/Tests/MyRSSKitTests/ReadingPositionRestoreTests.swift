@@ -9,15 +9,6 @@ import Testing
 @Suite("Reading position restore", .serialized)
 @MainActor
 struct ReadingPositionRestoreTests {
-    @Test func staleRestoreWaitsForTransientlyShortDocument() {
-        let saved = ReadingPosition(fraction: 0.5, blockIndex: 3, blockOffset: 10,
-                                    blockCount: 20, contentLength: 4_334)
-        #expect(ReaderWebHost.shouldRetryStaleRestore(saved: saved, currentLength: 17, attempt: 0))
-        #expect(ReaderWebHost.shouldRetryStaleRestore(saved: saved, currentLength: 17, attempt: 1))
-        #expect(!ReaderWebHost.shouldRetryStaleRestore(saved: saved, currentLength: 17, attempt: 2))
-        #expect(!ReaderWebHost.shouldRetryStaleRestore(saved: saved, currentLength: 4_200, attempt: 0))
-    }
-
     static func content(_ id: String, images: Bool = false) -> ReaderWebContent {
         let image = images ? #"<img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="600" height="300" data-w="600" data-h="300">"# : ""
         let body = (1...120).map { "<p>\(id) 第\($0)段：用来占满页面并确认阅读位置可以恢复。国家电网和南方电网的提前批在今年有了明显变化。</p>" + ($0 % 20 == 0 ? image : "") }.joined()
@@ -52,6 +43,7 @@ struct ReadingPositionRestoreTests {
             defer { try? FileManager.default.removeItem(at: file) }
             let store = ReadingPositionStore(fileURL: file)
             let host = ReaderWebHost.shared
+            host.client = nil
             host.positions = store
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
             window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
@@ -92,6 +84,7 @@ struct ReadingPositionRestoreTests {
             defer { try? FileManager.default.removeItem(at: file) }
             let store = ReadingPositionStore(fileURL: file)
             let host = ReaderWebHost.shared
+            host.client = nil
             host.positions = store
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
             window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
@@ -125,5 +118,84 @@ struct ReadingPositionRestoreTests {
             #expect((await store.position(for: "c")?.fraction ?? 0) > 0.5)
         }
     }
+    @Test func detachedViewportCannotOverwriteVisiblePosition() async throws {
+        try await withSharedHost {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("positions-\(UUID().uuidString).json")
+            defer { try? FileManager.default.removeItem(at: file) }
+            let store = ReadingPositionStore(fileURL: file)
+            let host = ReaderWebHost.shared
+            host.client = nil
+            host.positions = store
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+            host.web.frame = window.contentView!.bounds
+            window.contentView!.addSubview(host.web)
+            defer { host.web.removeFromSuperview() }
+            host.apply(Self.content("detach-a"), paneWidth: 700)
+            try await Self.waitFor(host, "detach-a 第120段")
+            try await Task.sleep(for: .milliseconds(600))
+            let maxY = await Self.eval(host, "document.documentElement.scrollHeight - window.innerHeight")
+            try await Self.scrollAndWaitForSave(host, store, id: "detach-a", target: (maxY * 0.6).rounded())
+            let saved = try #require(await store.position(for: "detach-a"))
+            for frame in [NSRect.zero, NSRect(x: 0, y: 0, width: 0, height: 700)] {
+                host.web.frame = frame
+                try await Task.sleep(for: .milliseconds(150))
+                #expect(await Self.eval(host, "window.innerHeight == 0 || window.innerWidth == 0 ? 1 : 0") == 1)
+                host.flushPosition()
+                try await Task.sleep(for: .milliseconds(200))
+                let after = try #require(await store.position(for: "detach-a"))
+                #expect(after == saved)
+            }
+            host.web.frame = window.contentView!.bounds
+            _ = try await host.web.evaluateJavaScript("window.__testOwner=document.documentElement.getAttribute('data-reader-owner');document.documentElement.setAttribute('data-reader-owner','foreign-generation');true")
+            await ReaderPositionLifecycle.saveBeforeTermination()
+            #expect(await store.position(for: "detach-a") == saved)
+            _ = try await host.web.evaluateJavaScript("document.documentElement.setAttribute('data-reader-owner',window.__testOwner);window.scrollTo(0,1000);true")
+            await ReaderPositionLifecycle.saveBeforeTermination()
+            let durable = try #require(await ReadingPositionStore(fileURL: file).position(for: "detach-a"))
+            #expect(abs(durable.fraction - 1000 / maxY) < 0.002)
+        }
+    }
+
+    /// A reopened article can first expose a summary/cache body, then receive the full detail.
+    /// The full detail is real captured article HTML; only the provisional body is synthetic.
+    @Test func provisionalBodyCannotEraseFullArticlePosition() async throws {
+        try await withSharedHost {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("positions-\(UUID().uuidString).json")
+            defer { try? FileManager.default.removeItem(at: file) }
+            let store = ReadingPositionStore(fileURL: file)
+            let host = ReaderWebHost.shared
+            host.client = nil
+            host.positions = store
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+            host.web.frame = window.contentView!.bounds
+            window.contentView!.addSubview(host.web)
+            defer { host.web.removeFromSuperview() }
+            let detail = try ee35Detail()
+            var full = Self.content(detail.article.id)
+            full.html = try #require(ArticlePresentation.readerHTML(detail: detail))
+            host.apply(full, paneWidth: 700)
+            try await Self.waitFor(host, "Wow, things have changed.")
+            try await Task.sleep(for: .milliseconds(600))
+            let maxY = await Self.eval(host, "document.documentElement.scrollHeight - window.innerHeight")
+            try await Self.scrollAndWaitForSave(host, store, id: full.id, target: (maxY * 0.6).rounded())
+            let saved = try #require(await store.position(for: full.id))
+            host.apply(Self.content("other-article"), paneWidth: 700)
+            try await Self.waitFor(host, "other-article 第120段")
+            var provisional = full
+            provisional.html = "<p>暂时显示摘要，等待完整正文加载。</p>"
+            host.apply(provisional, paneWidth: 700)
+            try await Self.waitFor(host, "暂时显示摘要")
+            try await Task.sleep(for: .milliseconds(1800))
+            #expect(await store.position(for: full.id)?.contentLength == saved.contentLength)
+            #expect(abs((await store.position(for: full.id)?.fraction ?? 0) - saved.fraction) < 0.001)
+            host.apply(full, paneWidth: 700)
+            try await Self.waitFor(host, "Wow, things have changed.")
+            try await Task.sleep(for: .milliseconds(1800))
+            let restored = await Self.eval(host, "window.scrollY")
+            print("PROVISIONAL id=\(full.id) savedLength=\(saved.contentLength) target=\(maxY * 0.6) restored=\(restored)")
+            #expect(abs(restored - maxY * 0.6) < 100)
+        }
+    }
+
 }
 #endif

@@ -285,7 +285,7 @@ public enum ArticleHTML {
     })(); true
     """
 
-    /// Reports `[blockTops, scrollHeight, viewportHeight, contentLength, scrollY, firstVisibleBlock, offsetInBlock]`.
+    /// Reports `[blockTops, scrollHeight, viewportHeight, contentLength, scrollY, firstVisibleBlock, offsetInBlock, viewportWidth, owner, images, pendingVisibleImages]`.
     public static let positionScript = """
     (function () {
       var sel = 'p,h1,h2,h3,h4,h5,h6,li,pre,blockquote,figure,table,.video';
@@ -295,7 +295,7 @@ public enum ArticleHTML {
         if (first < 0 && r.bottom > 1) { first = i; off = Math.max(0, -r.top); }
       });
       if (first < 0) first = Math.max(0, tops.length - 1);
-      return [tops, document.documentElement.scrollHeight, window.innerHeight, document.body.textContent.length, y, first, off];
+      return [tops, document.documentElement.scrollHeight, window.innerHeight, document.body.textContent.length, y, first, off, window.innerWidth, document.documentElement.getAttribute('data-reader-owner') || '', document.images.length, Array.from(document.images).filter(i => { var r=i.getBoundingClientRect(); return !i.complete && r.bottom > 0 && r.top < window.innerHeight; }).length];
     })()
     """
 
