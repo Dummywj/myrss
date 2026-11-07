@@ -239,18 +239,29 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
                         blockIndex: s.first, blockOffset: s.offset, blockCount: s.tops.count, contentLength: s.length)
     }
 
+    private var hasUsableNativeViewport: Bool {
+        #if os(iOS)
+        // WebKit can report its previous innerWidth/innerHeight while UIKit has
+        // detached the shared view and relaid the outgoing body at zero width.
+        return web.window != nil && web.bounds.width > 0 && web.bounds.height > 0
+        #else
+        return true
+        #endif
+    }
+
     /// Save where the reader is now. The script is queued before any later body swap, so it sees this article.
     func flushPosition(completion: (@MainActor () -> Void)? = nil) {
         saveTask?.cancel()
-        guard canSave, let id = articleID, let store = positions else { completion?(); return }
+        guard canSave, hasUsableNativeViewport, let id = articleID, let store = positions else { completion?(); return }
         let owner = documentOwner
         // The result may arrive after apply advances the host. Match the DOM's owner at
         // evaluation time, not the host's current id/generation at callback time.
         web.evaluateJavaScript(ArticleHTML.positionScript, in: nil, in: .defaultClient) { result in
             // SwiftUI detaches the shared view between readers. WebKit can still return text
-            // and scrollY then, but innerHeight is 0 and scrollHeight reflects a zero-width
-            // layout. Its fraction would overwrite the valid, visible snapshot with ~0.
-            guard case .success(let value) = result, let snapshot = Self.parse(value),
+            // and scrollY then, with a zero viewport on Mac or a stale positive viewport
+            // on iOS. Neither describes the visible article layout.
+            guard MainActor.assumeIsolated({ self.hasUsableNativeViewport }),
+                  case .success(let value) = result, let snapshot = Self.parse(value),
                   snapshot.length > 0, snapshot.height > 0, snapshot.viewport > 0, snapshot.width > 0, snapshot.owner == owner else { MainActor.assumeIsolated { completion?() }; return }
             let position = MainActor.assumeIsolated { self.trace("save", snapshot: snapshot, id: id); return self.position(from: snapshot) }
             Task { await store.save(position, for: id); await MainActor.run { completion?() } }
