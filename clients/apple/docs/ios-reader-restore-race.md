@@ -64,3 +64,9 @@ Computer Use selected `com.apple.ScreenContinuity` and visibly connected to the 
 2. Keep reading through delayed image loading and background article refresh; verify position remains stable.
 3. Leave article A at a recognizable paragraph, open B, then return to A and verify position.
 4. Normally leave the app and reopen; verify the expected article/position survives. Record observed results separately from injected probes and mirrored pointer scrolling.
+
+### Developer verification follow-up
+
+Coordinator relayed the user's “好了” as completion of developer verification. Retried launch of the already installed identity-bearing ab306646 build without reinstalling: CoreDevice returned `Launched application with app.myrss.yuweijie101.ios bundle identifier.` The developer-trust launch blocker is therefore cleared. This is process-launch evidence only; the user's reply does not report acceptance results.
+
+Computer Use then showed `iPhone in Use`, `iPhone Mirroring ended due to iPhone use`, and `Lock your iPhone to connect`. No reader UI was visible. Did not lock the phone or ask the user to lock it independently; reported this new blocker to the coordinator for a hand-test or authorized mirror handoff. All four physical interaction acceptance items remain unverified.
