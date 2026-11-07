@@ -12,9 +12,17 @@ struct MyRSSApp: App {
 
     var body: some Scene {
         WindowGroup {
+            #if DEBUG && os(iOS)
+            if ProcessInfo.processInfo.environment["MYRSS_RESTORE_PROBE"] == "1" {
+                ReaderRestoreProbe()
+            } else {
+                RootView().environment(connection).task { await connection.load() }
+            }
+            #else
             RootView()
                 .environment(connection)
                 .task { await connection.load() }
+            #endif
         }
         #if os(macOS)
         .defaultSize(width: 1100, height: 720)

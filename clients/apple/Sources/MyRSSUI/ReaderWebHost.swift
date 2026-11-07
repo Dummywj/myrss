@@ -81,6 +81,9 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var saveTask: Task<Void, Never>?
     private var restoreGeneration = 0
     private var lastProgrammaticOffset: Double?
+    private var readerOwnsPosition = false
+    private var interactionGeneration = 0
+    private var activeNavigation: WKNavigation?
     #if os(iOS)
     private var offsetObservation: NSKeyValueObservation?
     #endif
@@ -102,6 +105,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         view.allowsBackForwardNavigationGestures = false
         observeScrolling()
         #if os(iOS)
+        view.scrollView.panGestureRecognizer.addTarget(self, action: #selector(readerPanChanged(_:)))
         view.onInsetChange = { [weak self] in self?.scroll.reserve = $0 }
         #endif
     }
@@ -132,7 +136,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         // Keep the scroll offset only when the reader already owns it. If the previous apply of this article has not
         // finished restoring yet (cached body, then the revalidated body), a "refresh" would mark the offset 0 as the
         // reader's own and overwrite the saved position, so that case is a fresh open that restores again.
-        let refresh = articleID == content.id && templateReady && canSave
+        let refresh = articleID == content.id && templateReady && (canSave || readerOwnsPosition)
+        readerOwnsPosition = false
         documentKey = key
         articleID = content.id
         canSave = false
@@ -168,7 +173,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         loadedTemplate = template
         templateReady = false
         initialDocument = true
-        web.loadHTMLString(document.replacingOccurrences(of: "<html ", with: "<html data-reader-owner=\"\(documentOwner)\" "), baseURL: nil)
+        activeNavigation = web.loadHTMLString(document.replacingOccurrences(of: "<html ", with: "<html data-reader-owner=\"\(documentOwner)\" "), baseURL: nil)
     }
 
     private func run(_ script: String) {
@@ -178,7 +183,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private func contentReady(generation: Int, saved: Task<ReadingPosition?, Never>?, keepScroll: Bool = false) {
         guard generation == restoreGeneration else { return }
         run(ArticleHTML.imageUpgradeScript)
-        if keepScroll { canSave = true; return }
+        if keepScroll || readerOwnsPosition { canSave = true; return }
         scroll.offset = 0
         onScroll(0, nil)
         Task { [weak self] in
@@ -206,7 +211,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         #if DEBUG
         guard let path = ProcessInfo.processInfo.environment["MYRSS_POSITION_TRACE"], path.hasPrefix("/") else { return }
         var row: [String: Any] = ["event": event, "id": id ?? articleID ?? "", "generation": restoreGeneration,
-                                   "canSave": canSave, "time": Date().timeIntervalSince1970]
+                                   "canSave": canSave, "interaction": interactionGeneration, "readerOwnsPosition": readerOwnsPosition, "time": Date().timeIntervalSince1970]
         if let snapshot {
             row["y"] = snapshot.y; row["length"] = snapshot.length; row["height"] = snapshot.height
             row["images"] = snapshot.images; row["pendingVisibleImages"] = snapshot.pendingImages; row["width"] = snapshot.width; row["owner"] = snapshot.owner; row["viewport"] = snapshot.viewport; row["blocks"] = snapshot.tops.count
@@ -263,10 +268,11 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     }
 
     private func restore(_ saved: ReadingPosition?, generation: Int, attempt: Int) {
-        guard generation == restoreGeneration else { return }
+        guard generation == restoreGeneration, !readerOwnsPosition else { return }
         guard let saved, saved.isWorthRestoring else { canSave = true; return }
+        let interaction = interactionGeneration
         Task { [weak self] in
-            guard let self, let s = await self.snapshot(), generation == self.restoreGeneration else { return }
+            guard let self, let s = await self.snapshot(), generation == self.restoreGeneration, interaction == self.interactionGeneration, !self.readerOwnsPosition else { return }
             // A summary, pending translation, or empty cache body is not evidence that the
             // saved full-article position is invalid. Leave ownership disabled until a later
             // apply supplies a scrollable document; never erase durable state on a timer.
@@ -278,16 +284,34 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             let target = saved.isStale(forContentLength: s.length)
                 ? saved.fraction * max(0, s.height - s.viewport)
                 : saved.restoreOffset(blockTops: s.tops, contentHeight: s.height, viewportHeight: s.viewport)
+            self.trace("restore-apply-\(attempt)", snapshot: s)
             self.lastProgrammaticOffset = target
             self.run("window.scrollTo(0,\(Int(target)));true")
             self.canSave = true
             guard attempt < 2 else { return }
             try? await Task.sleep(for: .milliseconds(attempt == 0 ? 350 : 700))
+            guard generation == self.restoreGeneration, interaction == self.interactionGeneration, !self.readerOwnsPosition else { return }
             self.restore(saved, generation: generation, attempt: attempt + 1)
         }
     }
 
     // MARK: Scrolling
+
+    /// A pan owns the position from drag recognition through deceleration, including while an
+    /// asynchronous DOM snapshot or disk lookup is outstanding. Offset comparisons cannot
+    /// establish this: UIKit and DOM offsets differ by the reserved inset on iPhone.
+    func readerBeganScrolling() {
+        interactionGeneration += 1
+        readerOwnsPosition = true
+        canSave = true
+        trace("reader-owns-position")
+    }
+
+    #if os(iOS)
+    @objc private func readerPanChanged(_ pan: UIPanGestureRecognizer) {
+        if pan.state == .began { readerBeganScrolling() }
+    }
+    #endif
 
     private func observeScrolling() {
         #if os(iOS)
@@ -319,6 +343,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     // MARK: Navigation and images
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard navigation === activeNavigation else { return }
         templateReady = true
         // The header may have been measured while the template was still loading.
         run(ArticleHTML.headHeightScript(headHeight))
