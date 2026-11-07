@@ -47,3 +47,20 @@ Output is under the simulator device's `data/tmp/reader-probe.log`. All four `IO
 Full Swift package suite: 217 tests passed, including Mac A→B→A, cache refresh and provisional-body preservation. macOS arm64 Debug and iOS Simulator Debug builds passed. Targeted position suite was rerun following interaction-generation changes. Existing macOS lifecycle flush continues to be used; an actual terminate/relaunch session was not rerun in this task.
 
 The deterministic iOS race is fixed in the candidate; whether it accounts for every occurrence on the user's phone remains unverified. Physical acceptance requires the phone connected to this Mac, unlocked and trusted, then version inspection before any proposed installation. Preserve the existing app container and all reading positions when installing; do not uninstall.
+
+## Physical delivery attempt (2026-11-07, device clock)
+
+Started on clean `feat/apple-client` at `ab306646330fb8a6c13f51a12cb417f0913f9480`. CoreDevice now lists physical iPhone-cherry, iPhone 17 (iPhone18,3), UDID `00008150-000625690E9B401C`, as available/paired. Before and after installation the device reports `app.myrss.yuweijie101.ios`, marketing version `0.1.0`, build `1`; those numbers alone do not identify the fix.
+
+Built the exact clean source with Xcode Debug / generic iOS into `/tmp/myrss-device-ab306646`. The existing embed script only applies to macOS, so the final iOS build used a temporary copy of `Configuration/Info-Debug.plist` at `/tmp/myrss-ab306646-Info.plist`, with `MyRSSGitCommit=ab306646330fb8a6c13f51a12cb417f0913f9480` and `MyRSSGitBranch=feat/apple-client`, passed via `INFOPLIST_FILE`. No implementation or project change was needed. Xcode processed and signed this plist normally; `plutil` confirmed the full commit in the final bundle and `codesign --verify --deep --strict` passed. Team: `M7FNUMRM94`; signed timestamp: Nov 7 2026 12:00:28. Final `MyRSS.debug.dylib` SHA-256: `d480285cdc4bcfb6f7d3caa1726bc0fe3a54654f157d47a9697523f14cb1c316`.
+
+`devicectl device install app` succeeded as an in-place update. Final bundle installation URL ends in `6FE24690-E98B-49DC-B8F3-D75FC675141D/MyRSS.app/`; the earlier unsigned-identity build was also installed in place before the final identity-bearing rebuild. Neither attempt uninstalled the app, cleared caches/positions, or read/migrated credentials. Temporary build/install/query records remain under `/tmp/myrss-device-*`; no secrets or user containers were copied into Git. No server or installed Mac app was changed. Existing 217 tests and two-platform checks above were not rerun for this delivery-only work.
+
+Computer Use selected `com.apple.ScreenContinuity` and visibly connected to the actual iPhone home screen without asking the user to lock the phone. Launch then failed with CoreDevice 10002 / FBSOpenApplicationErrorDomain 3 (Security). The real mirrored screen displayed “无法验证 App” and required an Internet connection to verify trust in the development signer; the app is unavailable until verification. Local signature validity does not establish device trust. No trust/network settings were changed and no security prompt was bypassed.
+
+**Acceptance remains blocked:** no real reader screen, touchscreen pan, image load, background refresh, A-B-A or normal exit/reopen was tested on this installed fix. Coordinator was notified to have the user complete device developer verification with Internet connectivity and open myrss. After that, the hand-test checklist is:
+
+1. Open a long article with a saved position and immediately scroll by finger before restoration completes; old restoration must not seize the position or jump near the bottom.
+2. Keep reading through delayed image loading and background article refresh; verify position remains stable.
+3. Leave article A at a recognizable paragraph, open B, then return to A and verify position.
+4. Normally leave the app and reopen; verify the expected article/position survives. Record observed results separately from injected probes and mirrored pointer scrolling.
