@@ -86,7 +86,10 @@ extension HTMLWebView: NSViewRepresentable {
 }
 #else
 extension HTMLWebView: UIViewRepresentable {
-    func makeUIView(context: Context) -> WKWebView { host.web }
+    func makeUIView(context: Context) -> WKWebView {
+        host.beginPresentation()
+        return host.web
+    }
     func updateUIView(_ view: WKWebView, context: Context) { update() }
     static func dismantleUIView(_ view: WKWebView, coordinator: ()) {}
 }

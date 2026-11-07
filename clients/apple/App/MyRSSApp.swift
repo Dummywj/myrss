@@ -13,7 +13,9 @@ struct MyRSSApp: App {
     var body: some Scene {
         WindowGroup {
             #if DEBUG && os(iOS)
-            if ProcessInfo.processInfo.environment["MYRSS_RESTORE_PROBE"] == "1" {
+            if ProcessInfo.processInfo.environment["MYRSS_NAVIGATION_PROBE"] == "1" {
+                ReaderNavigationProbe()
+            } else if ProcessInfo.processInfo.environment["MYRSS_RESTORE_PROBE"] == "1" {
                 ReaderRestoreProbe()
             } else {
                 RootView().environment(connection).task { await connection.load() }

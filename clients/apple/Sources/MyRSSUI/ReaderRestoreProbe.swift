@@ -130,3 +130,74 @@ public struct ReaderRestoreProbe: UIViewRepresentable {
     public func updateUIView(_ view: WKWebView, context: Context) {}
 }
 #endif
+
+#if DEBUG && os(iOS)
+/// Real reader/model/representable under a SwiftUI list navigation lifecycle.
+public struct ReaderNavigationProbe: View {
+    @State private var path: [String] = []
+    @State private var articles: ArticlesModel?
+    @State private var library: LibraryModel?
+    @State private var connection = ConnectionModel(tokenStore: InMemoryTokenStore())
+    public init() {}
+    public var body: some View {
+        NavigationStack(path: $path) {
+            List {
+                if let articles, let id = articles.knownArticles.keys.first {
+                    NavigationLink("Fixture A", value: id)
+                }
+            }
+            .navigationDestination(for: String.self) { id in
+                if let articles, let library {
+                    ArticleReaderView(id: id, articles: articles, library: library)
+                }
+            }
+        }
+        .environment(connection)
+        .task {
+            do {
+                let host = ReaderWebHost.shared
+                let dir = FileManager.default.temporaryDirectory.appendingPathComponent("navigation-probe")
+                let store = ReadingPositionStore(fileURL: dir.appendingPathComponent("positions.json"))
+                host.positions = store
+                let cache = ArticleDiskCache(directory: dir.appendingPathComponent("cache"))
+                let raw = try Data(contentsOf: FileManager.default.temporaryDirectory.appendingPathComponent("switch-detail.json"))
+                let detail = try JSONCoding.decoder().decode(ArticleDetail.self, from: raw)
+                await cache.save(raw: raw, detail: detail)
+                let client = APIClient(endpoint: try ServerEndpoint(parsing: "http://127.0.0.1:9"), token: "isolated-probe", maxNetworkRetries: 0, articleCache: cache)
+                let model = ArticlesModel(client: client)
+                self.articles = model
+                self.library = LibraryModel(client: client)
+                let coldSaved = await store.position(for: detail.article.id)
+                // The reader loads the fixture from its real isolated disk cache.
+                path = [detail.article.id]
+                try await Task.sleep(for: .seconds(2))
+                if ProcessInfo.processInfo.environment["MYRSS_NAV_REOPEN"] == "1" {
+                    let restored = try await report("cold-reopen", host: host, store: store, id: detail.article.id)
+                    print("IOS_NAV cold-pass=\(coldSaved.map { Double($0.blockIndex) == restored[0] && abs($0.blockOffset-restored[1]) < 8 } ?? false)")
+                    fflush(stdout)
+                    return
+                }
+                host.web.scrollView.setContentOffset(CGPoint(x: 0, y: 12000), animated: false)
+                try await Task.sleep(for: .seconds(1))
+                let before = try await report("before-pop", host: host, store: store, id: detail.article.id)
+                path = []
+                try await Task.sleep(for: .seconds(1))
+                _ = try await report("after-pop", host: host, store: store, id: detail.article.id)
+                path = [detail.article.id]
+                try await Task.sleep(for: .seconds(2))
+                let reopened = try await report("same-A-reopen", host: host, store: store, id: detail.article.id)
+                print("IOS_NAV same-A-pass=\(before[0] == reopened[0] && abs(before[1]-reopened[1]) < 8)")
+                fflush(stdout)
+            } catch { print("IOS_NAV error=\(error)"); fflush(stdout) }
+        }
+    }
+    @MainActor private func report(_ label: String, host: ReaderWebHost, store: ReadingPositionStore, id: String) async throws -> [Double] {
+        let dom = try await host.web.evaluateJavaScript(ArticleHTML.positionScript, in: nil, contentWorld: .defaultClient) as! [Any]
+        let s = host.web.scrollView
+        let saved = await store.position(for: id)
+        print("IOS_NAV \(label) id=\(id) bounds=\(host.web.bounds) window=\(host.web.window != nil) native=\(s.contentOffset.y) inset=\(s.adjustedContentInset) size=\(s.contentSize) domY=\(dom[4]) height=\(dom[1]) viewport=\(dom[2]) width=\(dom[7]) owner=\(dom[8]) block=\(dom[5])/\(dom[6]) saved=\(String(describing: saved))")
+        fflush(stdout)
+        return [(dom[5] as! NSNumber).doubleValue, (dom[6] as! NSNumber).doubleValue]
+    }
+}
+#endif

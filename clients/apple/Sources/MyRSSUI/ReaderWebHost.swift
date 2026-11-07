@@ -119,6 +119,20 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     // MARK: Content
 
+    #if os(iOS)
+    /// A new representable can adopt the same document after returning from the list.
+    /// UIKit may clamp its retained offset during reparenting, so matching HTML is
+    /// not evidence that this presentation has restored its reading position.
+    func beginPresentation() {
+        trace("begin-presentation")
+        flushPosition()
+        canSave = false
+        readerOwnsPosition = false
+        restoreGeneration += 1
+        documentKey = nil
+    }
+    #endif
+
     func setHeadHeight(_ height: Double) {
         guard height.isFinite, abs(height - headHeight) >= 0.5 else { return }
         headHeight = height
@@ -212,6 +226,14 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         guard let path = ProcessInfo.processInfo.environment["MYRSS_POSITION_TRACE"], path.hasPrefix("/") else { return }
         var row: [String: Any] = ["event": event, "id": id ?? articleID ?? "", "generation": restoreGeneration,
                                    "canSave": canSave, "interaction": interactionGeneration, "readerOwnsPosition": readerOwnsPosition, "time": Date().timeIntervalSince1970]
+        row["hostOwner"] = documentOwner
+        #if os(iOS)
+        row["nativeWidth"] = web.bounds.width; row["nativeHeight"] = web.bounds.height
+        row["mounted"] = web.window != nil; row["nativeY"] = web.scrollView.contentOffset.y
+        row["nativeContentHeight"] = web.scrollView.contentSize.height
+        row["nativeInsetTop"] = web.scrollView.adjustedContentInset.top
+        row["nativeInsetBottom"] = web.scrollView.adjustedContentInset.bottom
+        #endif
         if let snapshot {
             row["y"] = snapshot.y; row["length"] = snapshot.length; row["height"] = snapshot.height
             row["images"] = snapshot.images; row["pendingVisibleImages"] = snapshot.pendingImages; row["width"] = snapshot.width; row["owner"] = snapshot.owner; row["viewport"] = snapshot.viewport; row["blocks"] = snapshot.tops.count
@@ -251,6 +273,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     /// Save where the reader is now. The script is queued before any later body swap, so it sees this article.
     func flushPosition(completion: (@MainActor () -> Void)? = nil) {
+        trace("flush-request")
         saveTask?.cancel()
         guard canSave, hasUsableNativeViewport, let id = articleID, let store = positions else { completion?(); return }
         let owner = documentOwner
