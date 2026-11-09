@@ -15,6 +15,7 @@ from datetime import timedelta
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
+from myrss.aggregator import SHORT_FORM_PLATFORMS, teaser
 from myrss.config import settings
 from myrss.db import engine
 from myrss.models import Article, now
@@ -140,7 +141,6 @@ def paywalled(text):
 
 
 MIN_BODY_CHARS = 200
-SHORT_FORM_PLATFORMS = {"uestc", "zhihu", "bilibili"}
 
 
 def short_form(article):
@@ -150,11 +150,11 @@ def short_form(article):
 
 
 def too_short(article):
-    """A feed body under ~200 chars is a teaser until the page itself confirms it is that short:
-    only a body extracted from the page (content_source "web") may stay this short."""
+    """Tiny or explicitly truncated feed prose needs confirmation from the web page."""
     if short_form(article) or article.content_source == "web":
         return False
-    return len((article.content_text or "").strip()) < MIN_BODY_CHARS
+    return (len((article.content_text or "").strip()) < MIN_BODY_CHARS
+            or (article.content_source == "feed" and teaser(article.content_html)))
 
 
 def body_complete(article):

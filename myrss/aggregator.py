@@ -8,6 +8,23 @@ from lxml import html
 
 from myrss.display import image_url
 
+SHORT_FORM_PLATFORMS = {"uestc", "zhihu", "bilibili"}
+
+
+def teaser(value):
+    """Short feed prose ending in a truncation marker, possibly before a source link."""
+    root = fragment(value)
+    text = " ".join(root.itertext()).strip()
+    if len(text) >= 1500:
+        return False
+    links = root.xpath(".//a[@href]")
+    if links:
+        label = " ".join(links[-1].itertext()).strip()
+        if (re.fullmatch(r"Source|Read more|Continue reading|Read the full story", label, re.I)
+                and text.endswith(label)):
+            text = text[:-len(label)].rstrip()
+    return bool(re.search(r"(?:…|\.{3}|\[…\]|\[\.{3}\])$", text))
+
 
 def fragment(value):
     return html.fragment_fromstring(value or "", create_parent="div")
