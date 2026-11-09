@@ -1,0 +1,12 @@
+# Optional overlay: translate with Claude Haiku through the host-managed Claude CLI.
+# Enable by adding it to COMPOSE_FILE in the deploy .env (COMPOSE_FILE=compose.yaml:compose.claude.yaml).
+# The binary and settings.json (gateway URL + token) live outside Git, under the deploy user's home.
+services:
+  worker:
+    environment:
+      MYRSS_TRANSLATION_BACKEND: haiku
+      MYRSS_CLAUDE_EXECUTABLE: /usr/local/bin/claude
+      CLAUDE_CONFIG_DIR: /tmp/claude
+    volumes:
+      - ${MYRSS_CLAUDE_BINARY:?Set MYRSS_CLAUDE_BINARY}:/usr/local/bin/claude:ro
+      - ${MYRSS_CLAUDE_SETTINGS:?Set MYRSS_CLAUDE_SETTINGS}:/etc/claude-code/managed-settings.json:ro

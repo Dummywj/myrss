@@ -159,3 +159,15 @@ DeepSeek API 的 function name 只接受字母、数字、下划线和连字符�
 ## 可选宿主浏览器刷新集成
 
 功能分支已提供默认关闭的 `myrss browser-worker`，通过 `MYRSS_BROWSER_WORKER_ENABLED` 接入现有刷新任务/日程、全局并发1、代次和租约、观察对应检查、净化/去重入库与现有文章API。生产尚未启用；具体审核、同版本宿主用户服务、启用和回滚见 [宿主浏览器 Worker 接入与验收](browser-worker-integration.md)。`MYRSS_BROWSER_CREATE_BLANK_GROUP` 是独立管理员开关，仅允许在受检组不存在时创建自己的空白组，已有非空白仍阻断。
+
+## 使用 Claude Haiku 翻译（可选）
+
+默认翻译走 DeepSeek。要让 Worker 容器改用 Claude Haiku，在部署目录的 `.env` 中设置：
+
+```
+COMPOSE_FILE=compose.yaml:compose.claude.yaml
+MYRSS_CLAUDE_BINARY=/home/<user>/.local/share/myrss-claude/claude
+MYRSS_CLAUDE_SETTINGS=/home/<user>/.config/myrss/claude/settings.json
+```
+
+`MYRSS_CLAUDE_BINARY` 是固定版本的 Claude Code 可执行文件；`MYRSS_CLAUDE_SETTINGS` 是只含 `env`（网关地址、令牌）的 settings.json，权限 0600、位于 Git 之外，容器内只读挂载为 managed-settings。Haiku 拒绝或返回非法 JSON 时按原有重试处理，不会发布拒绝文本。
