@@ -28,8 +28,8 @@ public enum ArticleContent {
     }
 
     /// The summary, shown above the body only when it adds something the body does not already say.
-    public static func lead(_ detail: ArticleDetail) -> String? {
-        var summary = stripHeading(plainText(detail.article.summary).trimmingCharacters(in: .whitespacesAndNewlines))
+    public static func lead(_ detail: ArticleDetail, summary: String? = nil) -> String? {
+        var summary = stripHeading(plainText(summary ?? detail.article.summary).trimmingCharacters(in: .whitespacesAndNewlines))
         while summary.hasSuffix("…") || summary.hasSuffix("...") {
             summary = String(summary.dropLast(summary.hasSuffix("…") ? 1 : 3)).trimmingCharacters(in: .whitespacesAndNewlines)
         }

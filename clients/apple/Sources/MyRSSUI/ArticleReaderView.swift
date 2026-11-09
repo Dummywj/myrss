@@ -52,7 +52,8 @@ struct ArticleReaderView: View {
                 }
                 // A representable's ideal/native size must never become the
                 // viewport's minimum. Allocate the remaining height explicitly.
-                ArticleWebView(id: model.id, html: html, lead: showingTranslation ? nil : ArticleContent.lead(detail), embed: embed,
+                ArticleWebView(id: model.id, html: html, lead: ArticleContent.lead(detail,
+                    summary: ArticlePresentation.displaySummary(for: detail.article, showTranslation: showingTranslatedTitle)), embed: embed,
                                baseURL: ArticleHTML.browserURL(model.article?.url),
                                onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) }) { layout in
                     if let article = model.article { nativeHeader(article, layout: layout) }
@@ -90,14 +91,16 @@ struct ArticleReaderView: View {
                         if model.message != nil || model.stateMessage != nil { errors }
                         if let detail = model.detail {
                             if let text = detail.contentText, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                if let lead = ArticleContent.lead(detail) {
+                                if let lead = ArticleContent.lead(detail,
+                                    summary: ArticlePresentation.displaySummary(for: detail.article, showTranslation: showingTranslatedTitle)) {
                                     Text(lead).font(.callout).foregroundStyle(.secondary).lineSpacing(5).textSelection(.enabled)
                                     Divider()
                                 }
                                 Text(text).font(.body).lineSpacing(6).textSelection(.enabled)
                             } else {
-                                if !detail.article.summary.isEmpty {
-                                    Text(detail.article.summary).font(.body).lineSpacing(6).textSelection(.enabled)
+                                let summary = ArticlePresentation.displaySummary(for: detail.article, showTranslation: showingTranslatedTitle)
+                                if !summary.isEmpty {
+                                    Text(summary).font(.body).lineSpacing(6).textSelection(.enabled)
                                 }
                                 ContentUnavailableView("此文章没有正文", systemImage: "doc.text",
                                     description: Text("可以通过“打开原文”阅读来源网站。"))
