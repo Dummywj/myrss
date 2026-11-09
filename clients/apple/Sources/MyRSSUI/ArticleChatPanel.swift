@@ -58,8 +58,17 @@ struct ArticleChatPanel: View {
                                 Text("回答可能需要两分钟").font(.caption).foregroundStyle(.secondary)
                             }
                             Button("取消等待") { stop() }
-                        } else if model.isBusy {
+                        } else if model.isBusy && model.phase != .sending {
                             ProgressView(model.phase == .clearing ? "正在清空…" : "正在加载对话…")
+                        }
+                        if let error = model.errorMessage {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("AI").font(.caption).foregroundStyle(.secondary)
+                                Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                                    .padding(12)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                            }
                         }
                         Color.clear.frame(height: 1).id("bottom")
                     }.padding()
@@ -67,9 +76,7 @@ struct ArticleChatPanel: View {
                 .onChange(of: model.messages.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
                 .onChange(of: model.reveal?.visibleCount) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
                 .onChange(of: model.pendingQuestion) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
-            }
-            if let error = model.errorMessage {
-                Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled).padding(.horizontal)
+                .onChange(of: model.errorMessage) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
             }
             if let question = model.retryQuestion, !model.isBusy {
                 if model.messages.last?.content != question {
@@ -104,17 +111,10 @@ struct ArticleChatPanel: View {
         }
         .background(.background)
         .task { await model.load() }
-        .task(id: model.reveal?.messageID) {
+        .task(id: model.reveal?.id) {
             guard model.reveal != nil else { return }
             if reduceMotion { model.finishReveal(); return }
-            let clock = ContinuousClock()
-            let start = clock.now
-            while !Task.isCancelled && model.reveal != nil {
-                do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
-                guard !Task.isCancelled else { return }
-                let elapsed = start.duration(to: clock.now).components
-                model.advanceReveal(elapsed: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
-            }
+            await model.animateReveal()
         }
         .onChange(of: reduceMotion) { _, enabled in if enabled { model.finishReveal() } }
         .onDisappear { stop() }

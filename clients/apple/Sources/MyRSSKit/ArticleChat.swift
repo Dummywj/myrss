@@ -112,6 +112,7 @@ public final class ArticleChatModel {
             }
         } catch {
             guard ticket == generation, !Task.isCancelled else { return }
+            pendingQuestion = nil
             errorMessage = Self.message(for: error)
             // 5xx stores the question. Reconcile server IDs instead of inventing a duplicate local message.
             if let history = try? await service.chatHistory(articleID: articleID), ticket == generation, !Task.isCancelled {
@@ -157,6 +158,17 @@ public final class ArticleChatModel {
     }
 
     public func finishReveal() { reveal = nil }
+
+    public func animateReveal(clock: any ChatRevealClock = ContinuousChatRevealClock()) async {
+        guard let id = reveal?.id else { return }
+        let start = clock.elapsed
+        while reveal?.id == id && !Task.isCancelled {
+            do { try await clock.nextFrame() } catch { return }
+            // A suspended frame from an old answer must never advance its replacement.
+            guard reveal?.id == id, !Task.isCancelled else { return }
+            advanceReveal(elapsed: clock.elapsed - start)
+        }
+    }
 
     public nonisolated static func message(for error: Error) -> String {
         guard let api = error as? APIError else { return "对话请求失败，请重试。" }

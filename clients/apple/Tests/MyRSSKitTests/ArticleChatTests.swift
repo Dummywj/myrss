@@ -204,4 +204,88 @@ extension ArticleChatModelTests {
         await task.value
         #expect(model.reveal == nil) // A late cancelled response cannot start an animation.
     }
+
+    @Test func injectedClockDrivesFramesWithoutWallTime() async throws {
+        let model = ArticleChatModel(articleID: "a1", service: ChatServiceStub())
+        await model.load()
+        model.draft = "为什么？"
+        await model.send()
+        let answer = try #require(model.messages.last)
+        var frames: [String] = []
+        let clock = ScriptedRevealClock(times: [0.06, 0.09, 1]) {
+            frames.append(model.displayedContent(for: answer))
+        }
+        await model.animateReveal(clock: clock)
+        #expect(clock.frameCount == 3)
+        #expect(frames.first == "")
+        #expect(frames[1] == String(answer.content.prefix(3)))
+        #expect(frames[2] == String(answer.content.prefix(5)))
+        #expect(model.reveal == nil)
+        #expect(model.displayedContent(for: answer) == answer.content)
+    }
+
+    @Test(arguments: [false, true])
+    func finishOrCloseStopsScheduledReveal(close: Bool) async throws {
+        let model = ArticleChatModel(articleID: "a1", service: ChatServiceStub())
+        await model.load()
+        model.draft = "为什么？"
+        await model.send()
+        let answer = try #require(model.messages.last)
+        let clock = ScriptedRevealClock(times: [0.05]) {
+            if close { model.cancel() } else { model.finishReveal() }
+        }
+        await model.animateReveal(clock: clock)
+        #expect(clock.frameCount == 1)
+        #expect(model.reveal == nil)
+        #expect(model.displayedContent(for: answer) == answer.content)
+    }
+
+    @Test func oldScheduledFrameCannotAdvanceReplacementReveal() async throws {
+        let model = ArticleChatModel(articleID: "a1", service: ChatServiceStub())
+        await model.load()
+        model.draft = "为什么？"
+        await model.send()
+        let oldID = model.reveal?.id
+        let clock = ScriptedRevealClock(times: [1]) {
+            model.draft = "新问题"
+            await model.send()
+        }
+        await model.animateReveal(clock: clock)
+        #expect(model.reveal != nil && model.reveal?.id != oldID)
+        #expect(model.reveal?.visibleCount == 0)
+    }
+
+    @Test func failureRemovesThinkingWithoutStartingReveal() async throws {
+        let service = ChatServiceStub()
+        let model = ArticleChatModel(articleID: "a1", service: service)
+        await model.load()
+        await service.setFailure(.server(status: 503, ProblemDetails(code: "chat_unavailable")))
+        model.draft = "为什么？"
+        await model.send()
+        #expect(model.pendingQuestion == nil && model.reveal == nil)
+        #expect(model.errorMessage?.contains("不可用") == true)
+        #expect(model.retryQuestion == "为什么？")
+    }
+}
+
+@MainActor private final class ScriptedRevealClock: ChatRevealClock {
+    var elapsed: TimeInterval = 100 // Verify the driver measures relative time.
+    private let times: [TimeInterval]
+    private let beforeFrame: @MainActor () async -> Void
+    private(set) var frameCount = 0
+
+    init(times: [TimeInterval], beforeFrame: @escaping @MainActor () async -> Void) {
+        self.times = times
+        self.beforeFrame = beforeFrame
+    }
+
+    func nextFrame() async throws {
+        guard frameCount < times.count else {
+            Issue.record("Unexpected extra scheduled frame")
+            throw CancellationError()
+        }
+        await beforeFrame()
+        elapsed = 100 + times[frameCount]
+        frameCount += 1
+    }
 }
