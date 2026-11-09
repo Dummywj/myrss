@@ -6,8 +6,8 @@
 
 | 用途 | 主机与目录 | 分支或版本 | 使用方式 |
 | --- | --- | --- | --- |
-| Apple 客户端开发 | Mac：`/Users/cherrywj/Desktop/20-venture/myrss` | `feat/apple-client` | 修改 `clients/apple/`，构建和真实 App 验收 |
-| 服务端开发 | 服务器：`/home/yuweijie/projects/myrss-rsshub` | `feature/server-rsshub-browser-worker` | RSSHub、Codex、Chrome/OpenCLI 与采集 Worker 集成 |
+| Apple 客户端开发 | Mac：`/Users/cherrywj/Desktop/20-venture/myrss` | 每项任务的 `feat/apple-<topic>` 等分支 | 修改 `clients/apple/`，构建和真实 App 验收 |
+| 服务端开发 | 服务器：`/home/yuweijie/projects/myrss-rsshub` | 每项任务的 `feat/server-<topic>` 等分支 | 采集、翻译、API 与 Worker |
 | Git 同步基线 | 服务器：`/home/yuweijie/projects/myrss` | `main` | 获取与检查集成结果，不在此实现功能或部署 |
 | 生产部署 | 服务器：`/home/yuweijie/projects/myrss-deploy` | detached HEAD，固定已审查 SHA | 仅部署与运行；更新前记录旧 SHA、备份和回滚步骤 |
 
@@ -24,7 +24,7 @@ git rev-parse HEAD
 git status --short --branch
 ```
 
-当前两个功能分支继续完成已有工作，不为统一名字改写历史。后续分支统一采用 `feat/<area>-<topic>`、`fix/<area>-<topic>` 或 `docs/<topic>`，从最新 `origin/main` 创建；通过 Orca 管理新 worktree。不要在另一个 Agent 正在使用的检出中切分支。
+`feat/apple-client` 与 `feature/server-rsshub-browser-worker` 已于 2026-11-09 合入 `main`（`c365d29`），生产也固定在 `main` 的提交上。新任务不再续用这两个分支：分支统一采用 `feat/<area>-<topic>`、`fix/<area>-<topic>` 或 `docs/<topic>`，从最新 `origin/main` 创建；通过 Orca 管理新 worktree。不要在另一个 Agent 正在使用的检出中切分支。
 
 Apple 与服务器分别提交，公共 API 或契约变更先协调双方。提交描述说明具体行为变化；文档、测试和实现保持一致。提交前检查差异与暂存区，只加入本任务文件；避免 `git add .` 把其他 Agent 的未完成工作带入。推送使用普通 fast-forward，不强推共享分支。
 

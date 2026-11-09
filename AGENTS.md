@@ -3,7 +3,7 @@
 Read [docs/development.md](docs/development.md) before changing this repository.
 
 - Develop on a task branch in its own checkout/worktree. Do not commit feature work on `main`, change another active worker's branch, discard unrelated edits, or force-push shared branches.
-- Current Apple work belongs to `feat/apple-client` on the Mac. Current server work belongs to `feature/server-rsshub-browser-worker` in `/home/yuweijie/projects/myrss-rsshub`. The server's `/home/yuweijie/projects/myrss` checkout is the `main` baseline, not the server development directory.
+- Start each task on its own branch from the latest `origin/main` (`feat/<area>-<topic>`, `fix/<area>-<topic>`, `docs/<topic>`). Apple work happens in the Mac checkout; server work happens in `/home/yuweijie/projects/myrss-rsshub`. The server's `/home/yuweijie/projects/myrss` checkout is the `main` baseline, not a development directory. Merge reviewed branches back to `main` and pin production to a `main` commit.
 - Production runs from `/home/yuweijie/projects/myrss-deploy`, pinned to a reviewed commit. Never run production Compose commands from the baseline or a development checkout. Preserve the existing Compose project, environment, volumes, and user data.
 - Before editing, verify the working directory, branch, HEAD, and working tree status. Before delivery, review the diff, run checks appropriate to the changed component, and report the commit and remaining limitations.
 - Keep Apple implementation changes under `clients/apple/`; coordinate server and shared contract changes with the other active worker. Do not mix unrelated feature changes in a commit.
