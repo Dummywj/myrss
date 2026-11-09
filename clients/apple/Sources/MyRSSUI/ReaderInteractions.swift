@@ -38,13 +38,14 @@ enum ReaderInteractions {
       }
       function draw() {
         if(layer) layer.remove();
-        layer=document.createElement('div'); layer.id='myrss-annotation-layer'; layer.style.cssText='position:absolute;left:0;top:0;pointer-events:none;z-index:1'; document.body.appendChild(layer);
+        layer=document.createElement('div'); layer.id='myrss-annotation-layer'; layer.style.cssText='position:absolute;left:0;top:0;width:100%;height:0;overflow:visible;pointer-events:none;z-index:1'; document.body.appendChild(layer);
         if(!enabled) return;
         for(const a of annotations) {
           if(a.orphaned) continue;
           const r=rangeFor(a.anchor); if(!r) continue;
           for(const box of r.getClientRects()) {
             const el=document.createElement('div');
+            el.setAttribute('role','button');el.setAttribute('aria-label','标注：'+a.anchor.quote);
             el.style.cssText=`position:absolute;pointer-events:auto;cursor:pointer;left:${box.left+scrollX}px;top:${box.top+scrollY}px;width:${box.width}px;height:${box.height}px;` + (a.style==='underline' ? 'border-bottom:2px solid #ef4444' : 'background:rgba(250,204,21,.32)');
             el.onclick=e=>{e.preventDefault();e.stopPropagation();post({kind:'annotation',id:a.id});}; layer.appendChild(el);
           }

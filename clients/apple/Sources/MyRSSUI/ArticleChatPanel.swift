@@ -40,6 +40,7 @@ struct ArticleChatPanel: View {
                                         .onTapGesture {
                                             if model.reveal?.messageID == message.id { model.finishReveal() }
                                         }
+                                        .accessibilityIdentifier("chatAnswer")
                                         .accessibilityAction(named: "显示完整回答") { model.finishReveal() }
                                 } else { Text(message.content).textSelection(.enabled) }
                             }.frame(maxWidth: .infinity, alignment: .leading).id(message.id)
