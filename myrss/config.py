@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     translation_backend: Literal["deepseek", "haiku"] = "deepseek"
     claude_executable: str = "claude"
     claude_model: str = "haiku"
+    chat_daily_usd: float = Field(default=5.0, ge=0)
+    chat_session_dir: str = "/data/claude-chat"
+    chat_claude_settings: str | None = None
     translation_max_articles: int = Field(default=0, ge=0)
     # Safety fuse against runaway retry loops, not a spending target.
     translation_daily_usd: float = Field(default=20.0, ge=0)

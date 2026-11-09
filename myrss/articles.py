@@ -96,6 +96,10 @@ def article_json(row, detail=False):
             {k: getattr(article, k) for k in ("content_html", "content_text", "content_source")}
         )
         value.update(detail_translation(article))
+        value["ai_summary_html"] = article.ai_summary_html
+        if value.get("content_html_zh") and article.ai_summary_html:
+            value["content_html_zh"] += ('<section data-ai-summary="1"><h2>Haiku 总结</h2>'
+                                         + article.ai_summary_html + "</section>")
     return value
 
 

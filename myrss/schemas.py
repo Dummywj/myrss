@@ -121,6 +121,7 @@ class TranslationOut(BaseModel):
 
 
 class ArticleDetail(ArticleOut):
+    ai_summary_html: str | None = None
     content_html_zh: str | None = None
     translation: TranslationOut | None = None
     content_html: str | None

@@ -213,6 +213,7 @@ class Article(Base):
     platform: Mapped[str | None] = mapped_column(String(64))
     content_type: Mapped[str | None] = mapped_column(String(64))
     content_html_zh: Mapped[str | None] = mapped_column(Text)
+    ai_summary_html: Mapped[str | None] = mapped_column(Text)
     title_zh: Mapped[str | None] = mapped_column(Text)
     summary_zh: Mapped[str | None] = mapped_column(Text)
     translation: Mapped[dict | None] = mapped_column(JSON)
@@ -269,3 +270,45 @@ class TranslationBudget(Base):
     __tablename__ = "translation_budgets"
     day: Mapped[str] = mapped_column(String(10), primary_key=True)
     reserved_usd: Mapped[float] = mapped_column(default=0.0)
+
+
+class Annotation(Base):
+    __tablename__ = "annotations"
+    __table_args__ = (
+        Index("annotations_owner_created", "owner_id", "created_at"),
+        Index("annotations_owner_article", "owner_id", "article_id"),
+        CheckConstraint("style IN ('underline', 'highlight')", name="annotations_style_valid"),
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    article_id: Mapped[str] = mapped_column(ForeignKey("articles.id", ondelete="CASCADE"))
+    style: Mapped[str] = mapped_column(String(16))
+    note: Mapped[str | None] = mapped_column(Text)
+    anchor: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ChatConversation(Base):
+    __tablename__ = "chat_conversations"
+    __table_args__ = (UniqueConstraint("owner_id", "article_id"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    article_id: Mapped[str] = mapped_column(ForeignKey("articles.id", ondelete="CASCADE"))
+    session_id: Mapped[str | None] = mapped_column(String(36))
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+    __table_args__ = (Index("chat_messages_order", "conversation_id", "created_at", "id"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("chat_conversations.id", ondelete="CASCADE"))
+    role: Mapped[str] = mapped_column(String(16))
+    content: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ChatBudget(Base):
+    __tablename__ = "chat_budgets"
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)
+    spent_usd: Mapped[float] = mapped_column(default=0.0)
