@@ -147,7 +147,7 @@ struct ArticleReaderView: View {
 
     private func nativeHeader(_ article: Article, layout: ReaderLayout) -> some View {
         ReaderHeaderView(
-            model: .init(title: article.title, meta: metaLine(article), badge: ArticlePresentation.typeBadge(for: article),
+            model: .init(title: ArticlePresentation.displayTitle(for: article, showTranslation: showTranslation), meta: metaLine(article), badge: ArticlePresentation.typeBadge(for: article),
                          isRead: article.isRead, isStarred: article.isStarred,
                          canOpen: ArticleHTML.browserURL(article.url) != nil,
                          translationLabel: model.detail?.availableChineseHTML != nil ? (showingTranslation ? "查看原文" : "查看译文") : nil),
@@ -167,7 +167,7 @@ struct ArticleReaderView: View {
     private var compactBar: some View {
         let shown = chrome.isVisible && chrome.showsTitle
         return HStack(spacing: 14) {
-            Text(model.article.map { $0.title.isEmpty ? "无标题" : $0.title } ?? "")
+            Text(model.article.map { ArticlePresentation.displayTitle(for: $0, showTranslation: showTranslation).isEmpty ? "无标题" : ArticlePresentation.displayTitle(for: $0, showTranslation: showTranslation) } ?? "")
                 .font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.tail)
                 .opacity(chrome.showsTitle ? 1 : 0)
             Spacer(minLength: 8)
@@ -189,7 +189,7 @@ struct ArticleReaderView: View {
     #else
     @ToolbarContentBuilder private var readerToolbar: some ToolbarContent {
         ToolbarItem(placement: .principal) {
-            Text(model.article.map { $0.title.isEmpty ? "无标题" : $0.title } ?? "")
+            Text(model.article.map { ArticlePresentation.displayTitle(for: $0, showTranslation: showTranslation).isEmpty ? "无标题" : ArticlePresentation.displayTitle(for: $0, showTranslation: showTranslation) } ?? "")
                 .font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.tail)
                 .opacity(chrome.showsTitle ? 1 : 0)
         }
@@ -217,7 +217,7 @@ struct ArticleReaderView: View {
     @ViewBuilder private var headerContent: some View {
         if let article = model.article {
             VStack(alignment: .leading, spacing: 12) {
-                Text(article.title.isEmpty ? "无标题" : article.title)
+                Text(ArticlePresentation.displayTitle(for: article, showTranslation: showTranslation).isEmpty ? "无标题" : ArticlePresentation.displayTitle(for: article, showTranslation: showTranslation))
                     .font(.system(size: titleSize, weight: .bold)).lineSpacing(4).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {

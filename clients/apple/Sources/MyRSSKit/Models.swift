@@ -300,6 +300,7 @@ public struct Article: Codable, Sendable, Equatable, Hashable, Identifiable {
     public let feedId: String
     public let subscriptionId: String?
     public let title: String
+    public let titleZh: String?
     public let url: String?
     public let author: String?
     public let publishedAt: Date?
@@ -317,6 +318,7 @@ public struct Article: Codable, Sendable, Equatable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, url, author, summary
+        case titleZh = "title_zh"
         case feedId = "feed_id"
         case subscriptionId = "subscription_id"
         case publishedAt = "published_at"
@@ -334,6 +336,13 @@ public struct Article: Codable, Sendable, Equatable, Hashable, Identifiable {
 }
 
 public enum ArticlePresentation {
+    public static func displayTitle(for article: Article, showTranslation: Bool) -> String {
+        if showTranslation, let translated = article.titleZh?.trimmingCharacters(in: .whitespacesAndNewlines), !translated.isEmpty {
+            return translated
+        }
+        return article.title
+    }
+
     public static func isVideo(_ article: Article) -> Bool {
         if let kind = article.mediaKind { return kind == "video" }
         return ["bilibili", "youtube", "tiktok", "douyin"].contains(article.platform?.lowercased() ?? "")

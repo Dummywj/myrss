@@ -111,6 +111,7 @@ private struct ArticleRow: View {
     @Environment(ConnectionModel.self) private var connection
     @State private var coverData: Data?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @AppStorage(ReaderPreferences.showTranslationKey) private var showTranslation = true
 
     var body: some View {
         #if os(macOS)
@@ -162,7 +163,7 @@ private struct ArticleRow: View {
                 Circle().fill(article.isRead ? Color.clear : Color.accentColor).frame(width: 7, height: 7)
                     .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
                     .accessibilityLabel(article.isRead ? "已读" : "未读")
-                Text(article.title.isEmpty ? "无标题" : article.title)
+                Text(displayTitle.isEmpty ? "无标题" : displayTitle)
                     .font(rowFont.weight(article.isRead ? .regular : .semibold))
                     .foregroundStyle(article.isRead ? .secondary : .primary)
                     .lineLimit(2)
@@ -181,6 +182,8 @@ private struct ArticleRow: View {
             .font(.caption).foregroundStyle(.secondary).padding(.leading, 13)
         }
     }
+
+    private var displayTitle: String { ArticlePresentation.displayTitle(for: article, showTranslation: showTranslation) }
 
     @ViewBuilder private var cover: some View {
         if let raw = ArticlePresentation.coverURL(for: article) {
