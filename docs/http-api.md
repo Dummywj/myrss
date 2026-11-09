@@ -272,3 +272,8 @@ v1 可新增可选字段、可选参数；删除字段、修改字段类型和�
 - [HTTP 语义 RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html)
 - [错误详情 RFC 9457](https://www.rfc-editor.org/rfc/rfc9457.html)
 - [OpenAPI 规范](https://spec.openapis.org/oas/latest.html)
+
+文章详情增加可空 `ai_summary_html`。有中文译文时，详情的 `content_html_zh` 在返回时追加
+`<section data-ai-summary="1"><h2>Haiku 总结</h2>…</section>`；原译文存储不变。
+新英文文章在正文翻译成功后生成 Haiku 总结，失败沿用翻译重试与放弃策略；不自动补历史文章。
+管理员可用 `myrss ai-summary --article ID [--article ID ...] [--force]` 显式生成。

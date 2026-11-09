@@ -213,6 +213,7 @@ class Article(Base):
     platform: Mapped[str | None] = mapped_column(String(64))
     content_type: Mapped[str | None] = mapped_column(String(64))
     content_html_zh: Mapped[str | None] = mapped_column(Text)
+    ai_summary_html: Mapped[str | None] = mapped_column(Text)
     title_zh: Mapped[str | None] = mapped_column(Text)
     summary_zh: Mapped[str | None] = mapped_column(Text)
     translation: Mapped[dict | None] = mapped_column(JSON)
@@ -269,3 +270,4 @@ class TranslationBudget(Base):
     __tablename__ = "translation_budgets"
     day: Mapped[str] = mapped_column(String(10), primary_key=True)
     reserved_usd: Mapped[float] = mapped_column(default=0.0)
+

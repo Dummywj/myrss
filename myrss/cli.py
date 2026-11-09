@@ -110,7 +110,20 @@ def main():
     execution = browser.add_mutually_exclusive_group()
     execution.add_argument("--live", action="store_true")
     execution.add_argument("--dry-run", action="store_true")
+    ai_summary = commands.add_parser("ai-summary", help="Generate Haiku summaries for chosen articles")
+    ai_summary.add_argument("--article", action="append", required=True)
+    ai_summary.add_argument("--force", action="store_true")
     args = parser.parse_args()
+    if args.command == "ai-summary":
+        import json
+
+        from myrss.ai_summary import ensure_ai_summary
+
+        results = {ident: ensure_ai_summary(ident, force=args.force) for ident in args.article}
+        print(json.dumps(results))
+        if any(state != "done" for state in results.values()):
+            raise SystemExit(1)
+        return
     if args.command in {"pipeline-report", "pipeline-run"}:
         import json
 

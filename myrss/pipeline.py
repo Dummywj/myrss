@@ -438,6 +438,15 @@ def step_process(ident):
         if state != "done":
             raise StageFailure({"code": "translation_" + state,
                                 "message": "摘要翻译未完成"}, TRANSLATION_RETRY_HOURS)
+    if needs_translation:
+        from myrss.ai_summary import ensure_ai_summary
+
+        state = ensure_ai_summary(ident)
+        if state == "pending":
+            raise Deferred(3600, "translation_budget_fuse")
+        if state != "done":
+            raise StageFailure({"code": "ai_summary_" + state,
+                                "message": "Haiku 总结未完成"}, TRANSLATION_RETRY_HOURS)
     set_stage(ident, "assets_ready", "processed")
 
 
@@ -463,6 +472,8 @@ def publish_violations(article, pending_images):
         if (cached.get("fingerprint") != fingerprint(article.content_html)
                 or cached.get("status") != "done" or not article.content_html_zh):
             problems.append("untranslated")
+        if not article.ai_summary_html:
+            problems.append("ai_summary_missing")
     if english_title(article.title) and not article.title_zh:
         problems.append("untranslated_title")
     if needs_summary(article) and not article.summary_zh:

@@ -13202,6 +13202,17 @@
             "type": "boolean",
             "title": "Is Starred"
           },
+          "ai_summary_html": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Summary Html"
+          },
           "content_html_zh": {
             "anyOf": [
               {
