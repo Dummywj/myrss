@@ -80,6 +80,9 @@ struct ArticleContentTests {
         #expect(ArticleContent.lead(try detail(summary: "一句话总结", html: "<p>完全不同的完整正文。</p>")) == "一句话总结")
         #expect(ArticleContent.lead(try detail(summary: "一句话总结", html: nil, text: "完整正文")) == "一句话总结")
         #expect(ArticleContent.lead(try detail(summary: "一句话总结", html: "<h2>文章简介</h2><p>开头 一句话总结 结尾</p>")) == nil)
+        // A translated summary is shown, but redundancy is judged on the original summary and body.
+        #expect(ArticleContent.lead(try detail(summary: "One line.", html: "<p>Different body.</p>"), summary: "一句话。") == "一句话。")
+        #expect(ArticleContent.lead(try detail(summary: "One line.", html: "<p>One line. More.</p>"), summary: "一句话。") == nil)
         #expect(ArticleContent.lead(try detail(summary: "正文开头…", html: "<p>正文开头继续更多内容</p>")) == nil)
         #expect(ArticleContent.lead(try detail(summary: "视频简介\n真实简介", html: "<p>别的内容</p>")) == "真实简介")
         #expect(ArticleContent.lead(try detail(summary: "", html: "<p>正文</p>")) == nil)

@@ -28,17 +28,23 @@ public enum ArticleContent {
     }
 
     /// The summary, shown above the body only when it adds something the body does not already say.
+    /// Redundancy is judged on the original summary and body; `summary` (e.g. the Chinese translation) is what is shown.
     public static func lead(_ detail: ArticleDetail, summary: String? = nil) -> String? {
-        var summary = stripHeading(plainText(summary ?? detail.article.summary).trimmingCharacters(in: .whitespacesAndNewlines))
-        while summary.hasSuffix("…") || summary.hasSuffix("...") {
-            summary = String(summary.dropLast(summary.hasSuffix("…") ? 1 : 3)).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        let normalizedSummary = normalize(summary)
-        guard !normalizedSummary.isEmpty else { return nil }
+        guard let original = cleanSummary(detail.article.summary) else { return nil }
+        let normalizedSummary = normalize(original)
         let html = ArticlePresentation.readerHTML(detail: detail)
         let body = normalize(html.map(plainText) ?? detail.contentText ?? "")
         guard !body.isEmpty, !body.contains(normalizedSummary), !normalizedSummary.contains(body) else { return nil }
-        return summary
+        guard let summary else { return original }
+        return cleanSummary(summary) ?? original
+    }
+
+    private static func cleanSummary(_ text: String) -> String? {
+        var summary = stripHeading(plainText(text).trimmingCharacters(in: .whitespacesAndNewlines))
+        while summary.hasSuffix("…") || summary.hasSuffix("...") {
+            summary = String(summary.dropLast(summary.hasSuffix("…") ? 1 : 3)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return normalize(summary).isEmpty ? nil : summary
     }
 
     private static func normalize(_ text: String) -> String {
