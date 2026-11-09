@@ -72,9 +72,6 @@ struct ArticleReaderView: View {
         .toolbar {
             ToolbarItem {
                 Button { chatPresented.toggle() } label: { Label("问 AI", systemImage: "bubble.left.and.text.bubble.right") }
-                    #if os(macOS)
-                    .keyboardShortcut("j", modifiers: .command)
-                    #endif
             }
         }
     }
