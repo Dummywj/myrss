@@ -430,7 +430,7 @@ def parse_feed(content, base):
         raise FetchError("invalid_feed", "无法识别订阅格式")
     entries = []
     for entry in parsed.entries:
-        from myrss.aggregator import footer, self_post_body, stub
+        from myrss.aggregator import SHORT_FORM_PLATFORMS, footer, self_post_body, stub, teaser
 
         content_value = next(
             (x.get("value") for x in entry.get("content", []) if x.get("value")), None
@@ -485,6 +485,9 @@ def parse_feed(content, base):
             }
         )
         value = entries[-1]
+        if (value["platform"] not in SHORT_FORM_PLATFORMS and value["media_kind"] != "video"
+                and teaser(html)):
+            value["content_extent"] = "summary"
         body = self_post_body(value)
         if body:
             value.update(content_html=body + footer(value), content_text=plain(body),
