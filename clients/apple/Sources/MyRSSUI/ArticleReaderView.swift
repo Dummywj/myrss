@@ -164,18 +164,20 @@ struct ArticleReaderView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if showingTranslation, let anchor = selectionAnchor {
-                HStack {
-                    Button("下划线") { beginDraft(anchor, style: .underline) }
-                    Button("高亮") { beginDraft(anchor, style: .highlight) }
-                    Button("注释") { beginDraft(anchor, style: .highlight, addNote: true) }
-                }.buttonStyle(.bordered).padding(8).disabled(savingMark)
-            }
-            if model.article?.publishedAt != nil {
-                publicationDate
-                    .padding(.horizontal, Theme.readerInset).padding(.vertical, 8)
-                    .background(Theme.readerBackground(colorScheme))
-                    .overlay(alignment: .top) { Divider().opacity(0.5) }
+            VStack(spacing: 0) {
+                if showingTranslation, let anchor = selectionAnchor {
+                    HStack {
+                        Button("下划线") { beginDraft(anchor, style: .underline) }
+                        Button("高亮") { beginDraft(anchor, style: .highlight) }
+                        Button("注释") { beginDraft(anchor, style: .highlight, addNote: true) }
+                    }.buttonStyle(.bordered).padding(8).disabled(savingMark)
+                }
+                if model.article?.publishedAt != nil {
+                    publicationDate
+                        .padding(.horizontal, Theme.readerInset).padding(.vertical, 8)
+                        .background(Theme.readerBackground(colorScheme))
+                        .overlay(alignment: .top) { Divider().opacity(0.5) }
+                }
             }
         }
         .background(Theme.readerBackground(colorScheme))

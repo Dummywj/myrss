@@ -71,7 +71,6 @@ struct AnnotationsPanel: View {
     @State private var thisArticle: Bool
     @State private var editDraft: AnnotationDraft?
     @State private var editArticleID = ""
-    @State private var showEditor = false
     init(model: AnnotationsModel, articleID: String? = nil, onOpen: @escaping (Annotation) -> Void) {
         self.model = model; self.articleID = articleID; self.onOpen = onOpen
         _thisArticle = State(initialValue: articleID != nil)
@@ -96,7 +95,6 @@ struct AnnotationsPanel: View {
                         Button("编辑注释") {
                             editArticleID = item.articleID
                             editDraft = AnnotationDraft(existing: item, anchor: item.anchor, style: item.style, note: item.note ?? "")
-                            showEditor = true
                         }
                     }
                 }
@@ -110,8 +108,8 @@ struct AnnotationsPanel: View {
             }
         }
         .navigationTitle("注释")
-        .sheet(isPresented: $showEditor) {
-            if let value = editDraft { AnnotationEditor(model: model, articleID: editArticleID, draft: $editDraft, value: value) }
+        .sheet(item: $editDraft) { value in
+            AnnotationEditor(model: model, articleID: editArticleID, draft: $editDraft, value: value)
         }
         .task(id: thisArticle) { await model.load(articleID: thisArticle ? articleID : nil) }
     }
