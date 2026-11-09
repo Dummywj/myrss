@@ -20,8 +20,6 @@ public struct AppSettingsView: View {
                 }
             }
             .tabItem { Label("调度", systemImage: "clock") }
-            ReaderSettingsView()
-                .tabItem { Label("阅读", systemImage: "text.book.closed") }
         }
         .navigationTitle("设置")
         #if os(macOS)
@@ -129,17 +127,3 @@ private struct TimezonePicker: View {
     }
 }
 
-private struct ReaderSettingsView: View {
-    @AppStorage(ReaderPreferences.showTranslationKey) private var showTranslation = true
-
-    var body: some View {
-        Form {
-            Section {
-                Toggle("英文文章显示中文译文", isOn: $showTranslation)
-            } footer: {
-                Text("英文文章提供完整中文译文时，优先显示译文正文；可在文章标题下切换查看原文。没有译文时显示原文。")
-            }
-        }
-        .formStyle(.grouped)
-    }
-}

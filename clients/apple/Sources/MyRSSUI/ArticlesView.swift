@@ -111,7 +111,6 @@ private struct ArticleRow: View {
     @Environment(ConnectionModel.self) private var connection
     @State private var coverData: Data?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @AppStorage(ReaderPreferences.showTranslationKey) private var showTranslation = true
 
     var body: some View {
         #if os(macOS)
@@ -183,7 +182,7 @@ private struct ArticleRow: View {
         }
     }
 
-    private var displayTitle: String { ArticlePresentation.displayTitle(for: article, showTranslation: showTranslation) }
+    private var displayTitle: String { ArticlePresentation.displayTitle(for: article, showTranslation: true) }
 
     @ViewBuilder private var cover: some View {
         if let raw = ArticlePresentation.coverURL(for: article) {

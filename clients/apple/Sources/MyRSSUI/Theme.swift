@@ -36,8 +36,3 @@ struct TypeBadge: View {
             .background(.quaternary.opacity(0.7), in: Capsule())
     }
 }
-
-/// Reader display preferences stored in UserDefaults.
-enum ReaderPreferences {
-    static let showTranslationKey = "MyRSS.Reader.ShowTranslation"
-}

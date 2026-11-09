@@ -6,7 +6,6 @@ struct ArticleReaderView: View {
     let library: LibraryModel
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(ReaderPreferences.showTranslationKey) private var showTranslation = true
 
     @ScaledMetric(relativeTo: .title2) private var titleSize = 24.0
     @State private var translationOverride: (id: String, show: Bool)?
@@ -20,13 +19,13 @@ struct ArticleReaderView: View {
     private var showingTranslation: Bool {
         guard model.detail?.availableChineseHTML != nil else { return false }
         if let translationOverride, translationOverride.id == model.id { return translationOverride.show }
-        return showTranslation
+        return true
     }
 
-    /// Titles follow the reader's 查看原文/查看译文 choice, but do not wait for the detail to load.
+    /// Chinese by default; only the reader's 查看原文 switches this article to the original. Titles do not wait for the detail.
     private var showingTranslatedTitle: Bool {
         if let translationOverride, translationOverride.id == model.id { return translationOverride.show }
-        return showTranslation
+        return true
     }
 
     private func title(_ article: Article) -> String {
