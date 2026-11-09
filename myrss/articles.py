@@ -2,10 +2,11 @@ from datetime import datetime
 
 from fastapi import APIRouter
 from pydantic import StrictBool, model_validator
-from sqlalchemy import and_, func, or_, select, tuple_
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from myrss.auth import DB, Owner
+from myrss.display import CONTENT_LABELS
 from myrss.errors import Problem
 from myrss.models import Article, ArticleState, Group, Subscription, now, uid
 from myrss.routes import Limit, Write
@@ -29,6 +30,7 @@ class StatePatch(Write):
 
 
 def article_query(owner):
+    # Clients only ever see articles that completed the whole pipeline.
     return (
         select(Article, ArticleState, Subscription)
         .outerjoin(
@@ -39,7 +41,17 @@ def article_query(owner):
             Subscription,
             and_(Subscription.feed_id == Article.feed_id, Subscription.owner_id == owner),
         )
+        .where(Article.stage == "published")
     )
+
+
+def list_summary(article):
+    """The source summary shared by list serialization and translation."""
+    from myrss.aggregator import stub
+
+    if article.content_source == "web" and article.content_extent == "full" and stub(article.summary):
+        return (article.content_text or "")[:2000]
+    return article.summary
 
 
 def article_json(row, detail=False):
@@ -50,22 +62,40 @@ def article_json(row, detail=False):
             "id",
             "feed_id",
             "title",
+            "title_zh",
+            "summary_zh",
             "url",
             "author",
             "published_at",
             "first_seen_at",
             "summary",
+            "cover_image_url",
+            "media_kind",
+            "platform",
+            "content_type",
+            "content_extent",
+            "fulltext_error",
         )
     }
+    from myrss.zh_spacing import space_zh_text
+
+    value["title_zh"] = space_zh_text(value["title_zh"])
+
+    value["summary_zh"] = space_zh_text(value["summary_zh"])
+    value["summary"] = list_summary(article)
     value.update(
+        content_type_label=CONTENT_LABELS.get(article.content_type, article.content_type),
         subscription_id=subscription.id if subscription else None,
         is_read=state.is_read if state else False,
         is_starred=state.is_starred if state else False,
     )
     if detail:
+        from myrss.translation import detail_translation
+
         value.update(
             {k: getattr(article, k) for k in ("content_html", "content_text", "content_source")}
         )
+        value.update(detail_translation(article))
     return value
 
 
@@ -118,28 +148,58 @@ def articles(
         stmt = stmt.where(Subscription.group_id.in_(descendants))
     binding = [owner, "articles", subscription_id, group_id, is_read, is_starred]
     last = cursor_decode(cursor, binding)
+    state_version = db.scalar(
+        select(func.max(ArticleState.updated_at)).where(
+            ArticleState.owner_id == owner,
+        )
+    )
+    version = state_version.isoformat() if state_version else None
+    read_order = func.coalesce(ArticleState.is_read, False)
     upper = now()
     if last is not None:
         try:
+            if last["v"] != 2 or last["state"] != version or type(last["read"]) is not bool:
+                raise ValueError()
             upper = datetime.fromisoformat(last["upper"])
-            time = datetime.fromisoformat(last["time"])
-            if not upper.tzinfo or not time.tzinfo or not isinstance(last["id"], str):
+            time = datetime.fromisoformat(last["published"]) if last["published"] else None
+            if not upper.tzinfo or (time and not time.tzinfo) or not isinstance(last["id"], str):
                 raise ValueError()
         except (KeyError, ValueError, TypeError):
-            raise Problem(400, "invalid_cursor", "分页游标无效") from None
-        stmt = stmt.where(tuple_(Article.first_seen_at, Article.id) < tuple_(time, last["id"]))
+            raise Problem(400, "invalid_cursor", "分页游标无效，请刷新列表") from None
+        later_time = (
+            or_(
+                Article.published_at < time,
+                Article.published_at.is_(None),
+                and_(Article.published_at == time, Article.id > last["id"]),
+            )
+            if time
+            else and_(Article.published_at.is_(None), Article.id > last["id"])
+        )
+        stmt = stmt.where(
+            or_(
+                False if last["read"] else read_order.is_(True),
+                and_(read_order == last["read"], later_time),
+            )
+        )
     stmt = (
         stmt.where(Article.first_seen_at <= upper)
-        .order_by(Article.first_seen_at.desc(), Article.id.desc())
+        .order_by(read_order.asc(), Article.published_at.desc().nulls_last(), Article.id.asc())
         .limit(limit + 1)
     )
     rows = list(db.execute(stmt))
     next_cursor = None
     if len(rows) > limit:
-        tail = rows[limit - 1][0]
+        tail, state, _ = rows[limit - 1]
         next_cursor = cursor_encode(
             binding,
-            {"upper": upper.isoformat(), "time": tail.first_seen_at.isoformat(), "id": tail.id},
+            {
+                "v": 2,
+                "state": version,
+                "upper": upper.isoformat(),
+                "published": tail.published_at.isoformat() if tail.published_at else None,
+                "read": state.is_read if state else False,
+                "id": tail.id,
+            },
         )
     return {"items": [article_json(row) for row in rows[:limit]], "next_cursor": next_cursor}
 

@@ -1,0 +1,11 @@
+```json
+{
+  "schema_version": "1.0",
+  "task_id": "eval-67079745-http",
+  "status": "blocked_captcha",
+  "reason": "HTTP 412 error indicating security challenge; Bilibili blocking the feed request",
+  "stop_reason": "none",
+  "pages_visited": 1,
+  "items": []
+}
+```

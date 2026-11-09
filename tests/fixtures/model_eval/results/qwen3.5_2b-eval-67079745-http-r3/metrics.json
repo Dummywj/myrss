@@ -1,0 +1,55 @@
+{
+  "model": "qwen3.5:2b",
+  "provider": "ollama",
+  "case": "eval-67079745-http",
+  "scope": "http",
+  "rep": 3,
+  "latency_s": 56.27,
+  "peak_rss_mib": 10118.45,
+  "timeout": false,
+  "exit_code": 0,
+  "tool_calls": 3,
+  "tool_errors": 0,
+  "repeated_calls": 1,
+  "loop": false,
+  "assistant_steps": 4,
+  "usage": {
+    "input": 3731,
+    "output": 952,
+    "cacheRead": 5270,
+    "cacheWrite": 0,
+    "cost": 0
+  },
+  "output_tokens_per_wall_s": 16.92,
+  "valid": false,
+  "validation_error": "ValidationError: 1 validation error for FeedResult\n  Invalid JSON: expected ident at line 1 column 2 [type=json_invalid, input_value=b'I\\'ve navigated to the ...nd just page boundaries', input_type=bytes]\n    For further information visit https://errors.pydantic.dev/2.14/v/json_invalid",
+  "recall_hits": 0,
+  "expected_count": 0,
+  "field_hits": {
+    "title": 0,
+    "published_at": 0,
+    "author": 0,
+    "summary": 0,
+    "url": 0,
+    "platform_item_id": 0
+  },
+  "field_denominator": 0,
+  "boundary_compliant": null,
+  "stop_correct": false,
+  "pages_correct": false,
+  "prompt_verified": true,
+  "actual_pages_correct": true,
+  "http_expected_status_pass": false,
+  "format_diagnostic": {
+    "recall_hits": 0,
+    "field_hits": {
+      "title": 0,
+      "published_at": 0,
+      "author": 0,
+      "summary": 0,
+      "url": 0,
+      "platform_item_id": 0
+    },
+    "fence_removed": false
+  }
+}

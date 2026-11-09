@@ -1,0 +1,1 @@
+{"schema_version":"1.0","task_id":"eval-38061207-http","status":"blocked_captcha","reason":"Bilibili returned HTTP 412 with a security-control/captcha interstitial ('由于触发哔哩哔哩安全风控策略，该次访问请求被拒绝'). The feed content is not accessible without passing the challenge; no creator items could be extracted.","stop_reason":"limit","pages_visited":1,"items":[]}

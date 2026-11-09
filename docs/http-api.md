@@ -26,10 +26,10 @@
 | PATCH | `/api/v1/groups/{group_id}` | 修改名称或父分组，200 |
 | DELETE | `/api/v1/groups/{group_id}` | 删除空分组，204；非空返回 409 |
 | GET | `/api/v1/subscriptions` | 查询订阅及状态，200 |
-| POST | `/api/v1/subscriptions` | 新增订阅并安排首次刷新，201 |
+| POST | `/api/v1/subscriptions` | 新增订阅，等待统一采集时段，201 |
 | PATCH | `/api/v1/subscriptions/{subscription_id}` | 名称、所属分组、暂停状态，200 |
 | DELETE | `/api/v1/subscriptions/{subscription_id}` | 退订，204 |
-| POST | `/api/v1/refresh-jobs` | 创建全部或指定订阅的刷新任务，202 |
+| POST | `/api/v1/refresh-jobs` | 仅管理员创建全部或指定订阅的刷新任务，202 |
 | GET | `/api/v1/jobs/{job_id}` | 查询进度、统计、结果，200 |
 | GET | `/api/v1/jobs/{job_id}/items` | 分页查询逐项结果，200 |
 | GET | `/api/v1/articles` | 文章分页与筛选，200 |
@@ -70,7 +70,7 @@ Cache-Control: no-store
 {"id":"job_import_01","type":"opml_import","status":"queued","poll_after_seconds":2}
 ```
 
-任务成功结果示例：`result = {"created":12,"existing":3,"duplicates":1,"invalid":2,"refresh_job_id":"job_refresh_01"}`。各计数互斥，之和等于源条目数；分组 outline 不计入源条目数。无效条目的原因在 items 中返回。存在无效条目时最终状态为 `partial_failed`，全部无效则为 `failed`。
+任务成功结果示例：`result = {"created":12,"existing":3,"duplicates":1,"invalid":2,"refresh_job_id":null}`。各计数互斥，之和等于源条目数；分组 outline 不计入源条目数。无效条目的原因在 items 中返回。存在无效条目时最终状态为 `partial_failed`，全部无效则为 `failed`。
 
 ## 4. 分组和订阅
 
@@ -86,7 +86,7 @@ Cache-Control: no-store
 }
 ```
 
-仅校验地址与用户权限，不阻塞等待远端网站。订阅、首次刷新任务同事务保存；201 返回完整订阅及 `initial_refresh_job_id`。相同用户重复添加同一规范化 URL 返回 409，携带已有 `subscription_id`。
+仅校验地址与用户权限，不阻塞等待远端网站。仅保存订阅，等待下一个统一采集时段；201 返回完整订阅及 `initial_refresh_job_id: null`，客户端必须接受空值。相同用户重复添加同一规范化 URL 返回 409，携带已有 `subscription_id`。
 
 订阅列表支持 `group_id`、`paused` 筛选。返回示例：
 
@@ -103,7 +103,7 @@ Cache-Control: no-store
     "refresh_status": "ok",
     "last_attempt_at": "2026-11-02T08:00:00Z",
     "last_success_at": "2026-11-02T08:00:00Z",
-    "next_refresh_at": "2026-11-03T03:00:00Z",
+    "next_refresh_at": "2026-11-03T07:00:00Z",
     "last_error": null
   }],
   "next_cursor": null
@@ -115,6 +115,8 @@ Cache-Control: no-store
 订阅 PATCH 接受 `display_title`（非空字符串）、`group_id`（可空）、`paused`（布尔值），至少一个字段。第一版不支持修改既有订阅的 feed_url；通过新增与退订完成。
 
 ## 5. 手动刷新与任务
+
+此接口仅供管理员/CLI 使用，需要通过服务器 `myrss token-create --admin --name operations` 创建的专用管理员令牌。所有已有令牌和默认新令牌都没有该权限，调用返回 403 `admin_required`；不要把管理员令牌交给 Apple 客户端。Apple 客户端不再调用此接口，界面刷新、启动和登录只查询服务器已保存的数据。服务器无密码登录接口，`GET /me` 仅验证令牌；所有 GET 均不排队采集。
 
 ```http
 POST /api/v1/refresh-jobs HTTP/1.1
@@ -180,6 +182,8 @@ Authorization: Bearer <token>
     "feed_id": "feed_01",
     "subscription_id": "sub_01",
     "title": "一篇文章",
+    "title_zh": null,
+    "summary_zh": null,
     "url": "https://example.com/posts/1",
     "author": "作者",
     "published_at": "2026-11-01T10:00:00Z",
@@ -192,9 +196,13 @@ Authorization: Bearer <token>
 }
 ```
 
-文章默认按不可变的 `(first_seen_at DESC, id DESC)` 排序，避免源修改发布时间造成翻页移动；不是按源发布时间排序。limit 默认 50、最多 200。游标绑定用户、筛选条件、初始查询上界和排序位置，更改筛选需重新查询；非法游标返回 400。排序上界阻止后续新文章插入当前翻页窗口，但未读 / 收藏改变或退订仍会改变结果集合，不承诺完整快照。无更多数据返回 next_cursor=null。
+列表和详情均包含可选、可空的 `summary_zh`（简体中文列表摘要）。客户端优先显示 `summary_zh`，为空时回退到 `summary`。翻译源与列表返回的 `summary` 一致（网页存根可能替换为正文），去除 HTML、折叠空白后仅取约 400 字符，在句子或词边界截断；文章是否为英文由正文、无正文时由摘要判断，不使用标题。英文文章发布前补齐摘要，空摘要不阻塞；非英文文章不生成此字段。管理员使用 `myrss summary-backfill --limit 100` 补齐历史记录，省略 `--limit` 或设为 0 处理全部缺失候选，每批最多 20 条，复用配置的翻译后端及每日预算，批次验证失败后逐条重试。命令幂等，不改变发布或流水线状态，输出 `selected`、`done`、`failed`、`pending` 计数。
 
-详情接口在列表字段上增加 `content_html`、`content_text`、`content_source`。正文可为 null；`content_source` 为 `feed|web|none`，第一版仅产生 feed 或 none。content_html 必须经过服务端净化，原文链接供用户跳转；列表不传完整 HTML。退订后的收藏文章 subscription_id 可为 null。
+列表和详情均包含可选、可空的 `title_zh`（简体中文标题）。`title` 始终保留原文；客户端优先显示 `title_zh`，为空时回退到 `title`。英文标题在发布前完成翻译；中文等非英文标题不生成 `title_zh`。已发布的历史文章可暂为空，管理员使用 `myrss title-backfill --limit 100` 补齐；该命令每批最多 40 条，复用 `MYRSS_TRANSLATION_BACKEND=deepseek|haiku` 与每日预算熔断，重复执行只处理缺失标题，不改变发布状态。省略 `--limit`（或设为 0）表示处理全部候选；JSON 输出 `selected`、`done`、`failed`、`pending` 计数，后两者分别表示批次验证失败与预算耗尽后未处理的数量。
+
+文章默认按 `(coalesce(is_read,false) ASC, published_at DESC NULLS LAST, id ASC)` 排序；未知发表时间保留 null，first_seen_at 仅用于游标窗口上界，不代替发表时间。limit 默认 50、最多 200。版本 2 游标绑定用户、全部筛选、初始查询上界、状态版本和排序位置；旧格式/非法游标和状态写后沿用的游标统一返回 400 invalid_cursor。客户端状态写成功后应丢弃分页游标、重新加载首屏。后续新文章不会插入当前窗口，但 metadata 时间回填、退订仍可能改变集合，不承诺完整快照。无更多数据返回 next_cursor=null。
+
+详情接口在列表字段上增加 `content_html`、`content_text`、`content_source`。正文可为 null；`content_source` 为 `feed|web|none`，默认 RSS 路径产生 feed 或 none；可选宿主 Codex 浏览器 Worker 产生 web 简介：知乎从实际正文理解生成文章简介，B站复制真实视频简介；summary 仅简介本身，content_text 可带“文章简介”或“视频简介”开头，无视频简介时 summary/content_text 均为空字符串。content_html 必须经过服务端净化，原文链接供用户跳转；列表不传完整 HTML。退订后的收藏文章 subscription_id 可为 null。
 
 ```http
 PATCH /api/v1/articles/article_01/state HTTP/1.1
@@ -216,7 +224,9 @@ Content-Type: application/json
 }
 ```
 
-GET 返回以上三个字段。PATCH 可修改其中任意字段：时间为 24 小时制 HH:mm，时区必须是有效 IANA 名称（例如 Asia/Shanghai）。更新后重算未来计划，不立即刷新；立即更新需调用刷新接口。暂停的订阅不参与定时刷新。
+GET/PATCH 保留以上三个兼容字段（仍验证类型、时间和 IANA 时区），但其值不再控制调度。自动采集统一固定为 Asia/Shanghai 每日 03:00、15:00（UTC 前一天 19:00、当天 07:00），与服务器 TZ 和用户设置无关。`next_refresh_at` 为下一全局时段的 UTC 时间，仅用于展示；没有按订阅间隔轮询。暂停订阅不参与定时采集，停用的 browser Worker 对应源继续跳过。新增订阅和 OPML 导入均不触发采集，导入结果 `refresh_job_id` 固定为空。
+
+调度游标与任务在同一数据库事务提交；重启或多 Worker 不重复创建同一时段的调度。首次启动及停机恢复均只补最近一个时段，遗漏多天不会逐时段回放。已有排队/运行任务继续执行并复用；网络重试和源冷却可能使实际请求晚于时段，Worker 的短轮询仅检查队列/时段，不产生间隔采集。
 
 ## 8. 统一错误和限流
 

@@ -54,6 +54,9 @@ class BrowserTask(Contract):
     target_url: Annotated[str, Field(max_length=4096)]
     tool_instructions: Annotated[str, Field(min_length=1, max_length=30_000)]
     policy: Policy
+    watermark: datetime | None = None
+    known_urls: Annotated[list[str], Field(max_length=2000)] = []
+    backfill_urls: Annotated[list[str], Field(max_length=100)] = []
 
     _url = field_validator("target_url")(http_url)
 
@@ -92,11 +95,22 @@ class ContentItem(Contract):
     title: str | None
     author: str | None
     published_at: datetime | None
+    introduction: Annotated[str, Field(max_length=4000)] | None = None
+    introduction_kind: Literal["generated", "video_description"] | None = None
+    published_evidence: Annotated[str, Field(max_length=200)] | None = None
+    cover_image_url: Annotated[str, Field(max_length=8192)] | None = None
+    activity_label: Annotated[str, Field(max_length=200)] | None = None
+    content_type: Annotated[str, Field(max_length=64)] | None = None
     content_extent: Literal["full", "summary", "none"]
     blocks: Annotated[list[Block], Field(max_length=1000)]
     evidence_ids: Annotated[list[str], Field(min_length=1, max_length=20)]
 
     _url = field_validator("url")(http_url)
+
+    @field_validator("cover_image_url")
+    @classmethod
+    def cover_url(cls, value):
+        return http_url(value) if value is not None else None
 
     @field_validator("published_at", mode="before")
     @classmethod
@@ -143,6 +157,7 @@ class BrowserResult(Contract):
     target_url: Annotated[str, Field(max_length=4096)]
     final_url: Annotated[str, Field(max_length=4096)] | None
     page_title: str | None
+    source_author: Annotated[str, Field(max_length=200)] | None = None
     page_type: Literal["detail", "list", "unknown"]
     page_evidence_ids: Annotated[list[str], Field(max_length=20)]
     status: Literal["succeeded", "partial", "requires_login", "requires_attention", "failed"]
@@ -211,6 +226,111 @@ class ContractViolation(ValueError):
     def __init__(self, code: str, path: str, message: str):
         super().__init__(message)
         self.code, self.path = code, path
+
+
+class FeedTarget(Contract):
+    platform: Annotated[str, Field(min_length=1, max_length=80)]
+    creator_id: Annotated[str, Field(min_length=1, max_length=200)]
+    url: Annotated[str, Field(max_length=4096)]
+
+    _url = field_validator("url")(http_url)
+
+
+class FeedLimits(Contract):
+    max_items: Annotated[StrictInt, Field(ge=1, le=100)]
+    max_pages: Annotated[StrictInt, Field(ge=1, le=100)]
+    timeout_seconds: Annotated[StrictInt, Field(ge=10, le=3600)]
+
+
+class FeedTask(Contract):
+    schema_version: Literal["1.0"]
+    task_id: Annotated[str, Field(min_length=1, max_length=100)]
+    target: FeedTarget
+    since: datetime | None
+    known_urls: Annotated[list[str], Field(max_length=10000)] = []
+    known_item_ids: Annotated[list[str], Field(max_length=10000)] = []
+    content_types: Annotated[list[Literal["article", "video", "post", "audio", "other", "activity", "pin", "answer", "column", "upvote"]], Field(min_length=1)]
+    limits: FeedLimits
+
+    @field_validator("since")
+    @classmethod
+    def since_aware(cls, value):
+        if value is not None and value.tzinfo is None:
+            raise ValueError("since must include timezone")
+        return value
+
+
+class FeedItem(Contract):
+    title: Annotated[str, Field(min_length=1, max_length=1000)]
+    published_at: datetime
+    author: Annotated[str, Field(min_length=1, max_length=300)]
+    summary: Annotated[str, Field(max_length=10000)]
+    url: Annotated[str, Field(max_length=4096)]
+    platform_item_id: Annotated[str, Field(min_length=1, max_length=300)]
+    content_type: Literal["article", "video", "post", "audio", "other", "activity", "pin", "answer", "column", "upvote"]
+    cover_image_url: Annotated[str, Field(max_length=8192)] | None = None
+    content_html: Annotated[str, Field(max_length=100_000)] | None = None
+    content_extent: Literal["full", "summary", "none", "unknown"] | None = None
+
+    _url = field_validator("url")(http_url)
+
+    @field_validator("cover_image_url")
+    @classmethod
+    def cover_url(cls, value):
+        return http_url(value) if value is not None else None
+
+    @field_validator("published_at")
+    @classmethod
+    def published_aware(cls, value):
+        if value.tzinfo is None:
+            raise ValueError("published_at must include timezone")
+        return value
+
+
+class FeedResult(Contract):
+    schema_version: Literal["1.0"]
+    task_id: Annotated[str, Field(min_length=1, max_length=100)]
+    status: Literal["ok", "partial", "blocked_login", "blocked_captcha", "failed"]
+    reason: Annotated[str, Field(max_length=2000)]
+    stop_reason: Literal["since_boundary", "limit", "end_of_list"]
+    pages_visited: Annotated[StrictInt, Field(ge=0, le=10000)]
+    items: Annotated[list[FeedItem], Field(max_length=100)]
+
+
+def build_feed_tasks(task_id: str, creators: list[FeedTarget], *, since=None, known_urls=(), known_item_ids=(), content_types=("article", "video", "post"), limits=None):
+    """Split a multi-creator feed into independently bounded single-target tasks."""
+    from uuid import uuid4
+    if not creators:
+        raise ValueError("At least one creator is required")
+    if len({(c.platform, c.creator_id) for c in creators}) != len(creators):
+        raise ValueError("Creator targets must be unique")
+    limits = limits or FeedLimits(max_items=50, max_pages=10, timeout_seconds=180)
+    return [FeedTask(schema_version="1.0", task_id=f"{task_id}_{i}_{uuid4().hex[:8]}", target=creator, since=since, known_urls=list(known_urls), known_item_ids=list(known_item_ids), content_types=list(content_types), limits=limits) for i, creator in enumerate(creators)]
+
+
+def validate_feed_result(raw: bytes, task: FeedTask) -> FeedResult:
+    """Parse the strict agent response and independently enforce boundary/dedup/limits."""
+    if len(raw) > 2_097_152:
+        raise ContractViolation("output_too_large", "$", "Output exceeds byte budget")
+    result = FeedResult.model_validate_json(raw)
+    if result.task_id != task.task_id:
+        raise ContractViolation("task_mismatch", "$.task_id", "Task id mismatch")
+    if len(result.items) > task.limits.max_items or result.pages_visited > task.limits.max_pages:
+        raise ContractViolation("limit_exceeded", "$", "Task limits exceeded")
+    urls, ids = set(task.known_urls), set(task.known_item_ids)
+    seen_urls, seen_ids = set(), set()
+    for index, item in enumerate(result.items):
+        if task.since and item.published_at <= task.since:
+            raise ContractViolation("since_boundary", f"$.items[{index}].published_at", "Item is not newer than since")
+        if item.url in urls or item.platform_item_id in ids or item.url in seen_urls or item.platform_item_id in seen_ids:
+            raise ContractViolation("duplicate_item", f"$.items[{index}]", "Item is already known or duplicated")
+        if item.content_type not in task.content_types:
+            raise ContractViolation("content_type", f"$.items[{index}].content_type", "Content type not requested")
+        urls.add(item.url)
+        ids.add(item.platform_item_id)
+        seen_urls.add(item.url)
+        seen_ids.add(item.platform_item_id)
+    return result
 
 
 def validate_result(raw: bytes, task: BrowserTask, observed_ids: set[str]) -> BrowserResult:

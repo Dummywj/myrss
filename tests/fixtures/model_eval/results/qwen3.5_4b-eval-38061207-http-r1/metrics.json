@@ -1,0 +1,57 @@
+{
+  "fixture_sha256": "128c090c1d5d999d2e2ad0c7243783922da8d50a83319b6dcfe389cb80ab679d",
+  "contract_sha256": "ea9fb68b72fd4fba2856842045a1a95a850726b5cf49b9bb52d704c8633026b3",
+  "model": "qwen3.5:4b",
+  "provider": "ollama",
+  "case": "eval-38061207-http",
+  "scope": "http",
+  "rep": 1,
+  "latency_s": 22.995,
+  "peak_rss_mib": 12374.5,
+  "timeout": false,
+  "exit_code": 0,
+  "tool_calls": 2,
+  "tool_errors": 0,
+  "repeated_calls": 0,
+  "loop": false,
+  "assistant_steps": 3,
+  "usage": {
+    "input": 2163,
+    "output": 109,
+    "cacheRead": 2745,
+    "cacheWrite": 0,
+    "cost": 0
+  },
+  "output_tokens_per_wall_s": 4.74,
+  "valid": false,
+  "validation_error": "ValidationError: 1 validation error for FeedResult\n  Invalid JSON: expected value at line 1 column 1 [type=json_invalid, input_value=b'```json\\n{\\n  \"schema_v...\\n  \"items\": []\\n}\\n```', input_type=bytes]\n    For further information visit https://errors.pydantic.dev/2.14/v/json_invalid",
+  "recall_hits": 0,
+  "expected_count": 0,
+  "field_hits": {
+    "title": 0,
+    "published_at": 0,
+    "author": 0,
+    "summary": 0,
+    "url": 0,
+    "platform_item_id": 0
+  },
+  "field_denominator": 0,
+  "boundary_compliant": null,
+  "stop_correct": false,
+  "pages_correct": false,
+  "prompt_verified": true,
+  "format_diagnostic": {
+    "recall_hits": 0,
+    "field_hits": {
+      "title": 0,
+      "published_at": 0,
+      "author": 0,
+      "summary": 0,
+      "url": 0,
+      "platform_item_id": 0
+    },
+    "fence_removed": true
+  },
+  "actual_pages_correct": true,
+  "http_expected_status_pass": false
+}

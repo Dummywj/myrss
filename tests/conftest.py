@@ -24,6 +24,12 @@ from myrss.db import engine  # noqa: E402
 from myrss.models import ApiToken, Base, User  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def isolated_browser_lock(tmp_path, monkeypatch):
+    # Offline fixtures must neither block nor be blocked by a real host browser run.
+    monkeypatch.setattr("myrss.browser_runner.LOCK_DIRECTORY", tmp_path / "browser-lock")
+
+
 @pytest.fixture(scope="session", autouse=True)
 def database():
     admin = create_engine(test_url.set(database="postgres"), isolation_level="AUTOCOMMIT")
@@ -63,6 +69,45 @@ def auth(db):
     user = User(name="test")
     db.add(user)
     db.flush()
-    db.add(ApiToken(owner_id=user.id, digest=digest("test-token"), name="test"))
+    db.add(ApiToken(owner_id=user.id, digest=digest("test-token"), name="test", is_admin=True))
     db.commit()
     return {"Authorization": "Bearer test-token"}
+
+
+@pytest.fixture(autouse=True)
+def offline_translation(monkeypatch):
+    # Never spend host provider credentials during database/API tests.
+    monkeypatch.setattr("myrss.translation.credentials", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def offline_precheck(monkeypatch):
+    # Browser protocol tests never use host session cookies or external HTTP.
+    monkeypatch.setattr("myrss.precheck.precheck.check", lambda *args: ("unsupported", 0))
+
+
+@pytest.fixture(autouse=True)
+def legacy_articles_are_published(request, clean_database):
+    """Pre-pipeline tests create ready articles; pipeline tests opt out with @pytest.mark.pipeline."""
+    default = "discovered" if request.node.get_closest_marker("pipeline") else "published"
+    with engine().begin() as conn:
+        conn.exec_driver_sql(f"ALTER TABLE articles ALTER COLUMN stage SET DEFAULT '{default}'")
+    yield
+    with engine().begin() as conn:
+        conn.exec_driver_sql("ALTER TABLE articles ALTER COLUMN stage SET DEFAULT 'discovered'")
+
+
+@pytest.fixture(autouse=True)
+def isolated_image_store(tmp_path, monkeypatch):
+    monkeypatch.setenv("MYRSS_IMAGE_DIR", str(tmp_path / "images"))
+    from myrss.config import settings
+
+    settings.cache_clear()
+    yield
+    settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def unlock_stages(request, monkeypatch):
+    if request.node.get_closest_marker("unlocked"):
+        monkeypatch.setattr("myrss.worker.LOCKED_STAGES", ())

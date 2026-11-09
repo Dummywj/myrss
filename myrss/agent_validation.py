@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import secrets
+from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -60,24 +62,46 @@ def read_bounded(path, maximum):
     return content
 
 
+@dataclass(frozen=True)
+class _ApprovedCandidate:
+    reference: str
+    raw: bytes
+    digest: str
+
+
 class CandidateReview:
     """Runner-owned review gate; never trust a validation report supplied by the model.
 
-    The future Pi tool calls check(); only the runner calls accept(). Keep this object
+    Browser tools call check() and submit(); only this trusted gate calls accept(). Keep this object
     outside the agent process and enforce time / action budgets in the runner as well.
     """
 
-    def __init__(self, task: BrowserTask, observed_ids: set[str], max_attempts: int = 3):
+    def __init__(
+        self, task: BrowserTask, observed_ids: set[str], max_attempts: int = 3,
+        *, observation_authority: object | None = None,
+        candidate_verifier=None,
+    ):
         if not 1 <= max_attempts <= 3:
             raise ValueError("Allow between one and three validation attempts")
         self._task = task.model_copy(deep=True)
         self._observed_ids = frozenset(observed_ids)
         self._remaining = max_attempts
-        self._approved_digest = None
+        self._approved_candidate = None
         self._submitted = False
+        self._observation_authority = observation_authority or object()
+        self._candidate_verifier = candidate_verifier
+
+    def append_observations(self, observed_ids: set[str], *, authority: object):
+        """Runner capability only: revoke approval without replenishing review attempts."""
+        if authority is not self._observation_authority or self._submitted:
+            raise PermissionError("Only the active runner can append observations")
+        if any(not isinstance(value, str) or not 1 <= len(value) <= 200 for value in observed_ids):
+            raise ValueError("Invalid observation identifier")
+        self._observed_ids = self._observed_ids.union(observed_ids)
+        self._approved_candidate = None
 
     def check(self, raw: bytes) -> dict:
-        self._approved_digest = None
+        self._approved_candidate = None
         if self._submitted or self._remaining == 0:
             return {
                 "valid": False,
@@ -95,20 +119,49 @@ class CandidateReview:
             }
         self._remaining -= 1
         report = validation_report(raw, self._task, self._observed_ids)
+        if report["valid"] and self._candidate_verifier is not None:
+            audit = self._candidate_verifier(validate_result(raw, self._task, self._observed_ids))
+            report["content_audit"] = audit
+            if not audit["matched"]:
+                report.update(valid=False, errors=audit["errors"], next_action="revise_and_revalidate")
         if report["valid"]:
-            self._approved_digest = report["candidate_sha256"]
+            # Each check issues a fresh opaque reference, even for identical bytes.
+            # The per-task gate and revocation bind it to this observation generation.
+            self._approved_candidate = _ApprovedCandidate(
+                secrets.token_hex(32), bytes(raw), report["candidate_sha256"],
+            )
+            report.update(
+                candidate_ref=self._approved_candidate.reference,
+                next_action="submit_candidate_ref",
+            )
         elif self._remaining == 0:
             report["next_action"] = "stop_and_report"
         return {**report, "attempts_remaining": self._remaining}
 
+    def submit(self, candidate_ref: str):
+        """Explicitly select the last approved snapshot; never reconstruct model JSON."""
+        approved = self._approved_candidate
+        if self._submitted or approved is None or candidate_ref != approved.reference:
+            raise ContractViolation(
+                "unvalidated_submission", "$", "Submission must reference the last approved candidate"
+            )
+        return self.accept(approved.raw)
+
     def accept(self, raw: bytes):
         """Require a prior check of identical bytes and independently revalidate them."""
-        if self._submitted or self._approved_digest != hashlib.sha256(raw).hexdigest():
+        approved = self._approved_candidate
+        if (
+            self._submitted or approved is None
+            or approved.digest != hashlib.sha256(raw).hexdigest()
+        ):
             raise ContractViolation(
                 "unvalidated_submission", "$", "Final output must match the last approved candidate"
             )
         result = validate_result(raw, self._task, self._observed_ids)
+        if self._candidate_verifier is not None and not self._candidate_verifier(result)["matched"]:
+            raise ContractViolation("content_mismatch", "$", "Candidate must match cited observations")
         self._submitted = True
+        self._approved_candidate = None
         return result
 
 

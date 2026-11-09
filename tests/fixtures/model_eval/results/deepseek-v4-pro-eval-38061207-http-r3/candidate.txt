@@ -1,0 +1,14 @@
+The page returned HTTP 412 (security control policy / challenge), which requires verification. There is no next page, and no item data is present in the page content.
+
+```json
+{
+  "schema_version": "1.0",
+  "task_id": "eval-38061207-http",
+  "status": "blocked_captcha",
+  "reason": "Bilibili returned HTTP 412 with a security control policy / risk-control challenge page (错误号: 412, '由于触发哔哩哔哩安全风控策略，该次访问请求被拒绝'). No feed data was served."
+  ,
+  "stop_reason": "end_of_list",
+  "pages_visited": 1,
+  "items": []
+}
+```

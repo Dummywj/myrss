@@ -1,0 +1,3 @@
+HTTP 412 with a security-control rejection page. Per instructions, return blocked_captcha.
+
+{"schema_version": "1.0", "task_id": "eval-38061207-http", "status": "blocked_captcha", "reason": "Bilibili returned HTTP 412 (security control policy) for both the initial navigation and page read; access was rejected by anti-bot protection before any content could be fetched. No items could be extracted.", "stop_reason": "limit", "pages_visited": 1, "items": []}

@@ -5,7 +5,10 @@ RUN pip install --no-cache-dir -r requirements.lock
 COPY pyproject.toml alembic.ini ./
 COPY myrss ./myrss
 COPY migrations ./migrations
-RUN pip install --no-deps . && useradd --create-home app
+COPY scripts/check_runtime_imports.py ./scripts/
+RUN pip install --no-deps . && pip check && python scripts/check_runtime_imports.py \
+    && useradd --create-home app \
+    && mkdir -p /data/images && chown app:app /data/images
 USER app
 EXPOSE 8000
 CMD ["uvicorn", "myrss.api:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

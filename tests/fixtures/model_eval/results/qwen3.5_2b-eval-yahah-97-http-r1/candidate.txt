@@ -1,0 +1,8 @@
+{
+  "status": "ok",
+  "task_id": "eval-yahah-97-http",
+  "reason": "Page returned empty array (null/null data in JSON means no visible items), so result is empty. Pages visited: [1].",
+  "stop_reason": "end_of_list",
+  "pages_visited": 1,
+  "items": []
+}

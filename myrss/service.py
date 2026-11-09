@@ -1,14 +1,14 @@
 import base64
 import hashlib
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from urllib.parse import urlsplit, urlunsplit
-from zoneinfo import ZoneInfo
 
 from defusedxml.ElementTree import fromstring
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
+from myrss.config import settings
 from myrss.errors import Problem
 from myrss.models import (
     Feed,
@@ -68,26 +68,11 @@ def preferences(db, owner):
     return value
 
 
-def next_refresh(config, after=None):
-    after = after or now()
-    zone = ZoneInfo(config.timezone)
-    local = after.astimezone(zone)
-    hour, minute = map(int, config.daily_refresh_time.split(":"))
-    date = local.date()
-    if (local.hour, local.minute) >= (hour, minute):
-        date += timedelta(days=1)
-    while True:
-        candidate = datetime(date.year, date.month, date.day, hour, minute, tzinfo=zone)
-        result = candidate.astimezone(UTC)
-        # If wall time does not exist, select the first valid minute after the gap.
-        if result.astimezone(zone).replace(tzinfo=None) != candidate.replace(tzinfo=None):
-            while (result - timedelta(minutes=1)).astimezone(zone).replace(
-                tzinfo=None
-            ) >= candidate.replace(tzinfo=None):
-                result -= timedelta(minutes=1)
-        if result > after:
-            return result
-        date += timedelta(days=1)
+def next_refresh(config=None, after=None):
+    # Legacy settings remain readable, but never control collection scheduling.
+    from myrss.schedule import next_slot
+
+    return next_slot(after or now())
 
 
 def parse_opml(content):
@@ -119,9 +104,12 @@ def parse_opml(content):
     return entries
 
 
-def add_subscription(db, owner, url, title, group_id):
+def add_subscription(db, owner, url, title, group_id, *, collect_since=None):
     url = normalize_url(url)
-    stmt = insert(Feed).values(id=uid(), feed_url=url, refresh_status="never_fetched")
+    stmt = insert(Feed).values(
+        id=uid(), feed_url=url, refresh_status="never_fetched",
+        collect_since=collect_since if collect_since is not None else now(),
+    )
     db.execute(stmt.on_conflict_do_nothing(index_elements=["feed_url"]))
     feed = db.scalar(select(Feed).where(Feed.feed_url == url))
     existing = db.scalar(
@@ -134,7 +122,7 @@ def add_subscription(db, owner, url, title, group_id):
         owner_id=owner,
         feed_id=feed.id,
         group_id=group_id,
-        display_title=title or url,
+        display_title=title or (feed.title if feed.collection_mode == "browser" else None) or url,
         next_refresh_at=next_refresh(config),
     )
     db.add(value)
@@ -149,6 +137,19 @@ def refresh_job(db, owner, subscriptions, trigger="manual"):
     for sub in subscriptions:
         # Serialize shared feed task creation, including different owners.
         feed = db.scalar(select(Feed).where(Feed.id == sub.feed_id).with_for_update())
+        if feed.collection_mode == "browser" and not settings().browser_worker_enabled:
+            db.add(
+                JobItem(
+                    job_id=job.id,
+                    subscription_id=sub.id,
+                    status="failed",
+                    error={
+                        "code": "browser_worker_unavailable",
+                        "message": "浏览器采集服务尚未启用",
+                    },
+                )
+            )
+            continue
         task = db.scalar(
             select(FeedTask).where(
                 FeedTask.feed_id == sub.feed_id, FeedTask.status.in_(["queued", "running"])
@@ -169,7 +170,6 @@ def import_job(db, job):
     lock_owner(db, job.owner_id)
     result = {"created": 0, "existing": 0, "duplicates": 0, "invalid": 0}
     seen = set()
-    new_subs = []
     group_count = db.scalar(
         select(func.count()).select_from(Group).where(Group.owner_id == job.owner_id)
     )
@@ -207,13 +207,7 @@ def import_job(db, job):
         item.subscription_id = sub.id
         item.outcome = "created" if created else "existing"
         result[item.outcome] += 1
-        if created:
-            new_subs.append(sub)
-    result["refresh_job_id"] = (
-        refresh_job(db, job.owner_id, sorted(new_subs, key=lambda s: s.feed_id), "import").id
-        if new_subs
-        else None
-    )
+    result["refresh_job_id"] = None
     job.result = result
     job.status = (
         "failed"

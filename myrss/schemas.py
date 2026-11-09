@@ -38,7 +38,7 @@ class SubscriptionOut(BaseModel):
 
 
 class SubscriptionCreated(SubscriptionOut):
-    initial_refresh_job_id: str
+    initial_refresh_job_id: str | None
 
 
 class JobRef(BaseModel):
@@ -86,6 +86,15 @@ class SettingsOut(BaseModel):
 
 
 class ArticleOut(BaseModel):
+    title_zh: str | None = None
+    summary_zh: str | None = None
+    fulltext_error: ErrorInfo | None = None
+    cover_image_url: str | None = None
+    media_kind: Literal["video", "text"] | None = None
+    platform: str | None = None
+    content_type: str | None = None
+    content_type_label: str | None = None
+    content_extent: Literal["full", "summary", "none", "unknown"] | None = None
     id: str
     feed_id: str
     subscription_id: str | None
@@ -99,7 +108,21 @@ class ArticleOut(BaseModel):
     is_starred: bool
 
 
+class TranslationBlock(BaseModel):
+    index: int
+    source_text: str
+    translated_text: str | None
+
+
+class TranslationOut(BaseModel):
+    lang: Literal["zh-CN"]
+    status: Literal["done", "partial", "failed", "pending"]
+    blocks: list[TranslationBlock]
+
+
 class ArticleDetail(ArticleOut):
+    content_html_zh: str | None = None
+    translation: TranslationOut | None = None
     content_html: str | None
     content_text: str | None
     content_source: Literal["feed", "web", "none"]

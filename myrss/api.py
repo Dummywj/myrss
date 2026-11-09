@@ -72,7 +72,8 @@ async def request_context(request: Request, call_next):
         log.error("request_failed request_id=%s", request.state.request_id)
         result = response(request, 500, "服务暂时无法处理请求", "internal_error")
     result.headers["X-Request-ID"] = request.state.request_id
-    result.headers["Cache-Control"] = "no-store"
+    # Routes that opt into caching (immutable images) keep their own value.
+    result.headers.setdefault("Cache-Control", "no-store")
     if result.status_code == 429:
         result.headers["Retry-After"] = "60"
     log.info(
@@ -116,3 +117,7 @@ app.include_router(router)
 from myrss.articles import router as article_router  # noqa: E402
 
 app.include_router(article_router)
+
+from myrss.images import router as image_router  # noqa: E402
+
+app.include_router(image_router)

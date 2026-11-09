@@ -1,0 +1,1 @@
+{"schema_version": "1.0", "task_id": "eval-38061207-http", "status": "blocked_captcha", "reason": "Bilibili returned HTTP 412 (security control policy / captcha challenge) for the creator's video page. No feed items could be retrieved.", "stop_reason": "end_of_list", "pages_visited": 1, "items": []}

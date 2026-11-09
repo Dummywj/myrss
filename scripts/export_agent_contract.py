@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from myrss.agent_contract import BrowserResult, BrowserTask
+from myrss.agent_contract import BrowserResult, BrowserTask, FeedResult, FeedTask
 
 
 def main():
@@ -12,6 +12,8 @@ def main():
     for name, model in (
         ("browser-agent-task", BrowserTask),
         ("browser-agent-result", BrowserResult),
+        ("browser-feed-task", FeedTask),
+        ("browser-feed-result", FeedResult),
     ):
         schema = model.model_json_schema()
         schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"

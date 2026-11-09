@@ -7,7 +7,7 @@ from fastapi import APIRouter, File, Header, Query, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 from sqlalchemy import func, select
 
-from myrss.auth import DB, Owner
+from myrss.auth import DB, Admin, Owner
 from myrss.errors import Problem
 from myrss.models import (
     Article,
@@ -198,7 +198,9 @@ def subscription_json(db, sub):
             (ArticleState.article_id == Article.id) & (ArticleState.owner_id == sub.owner_id),
         )
         .where(
-            Article.feed_id == sub.feed_id, func.coalesce(ArticleState.is_read, False).is_(False)
+            Article.feed_id == sub.feed_id,
+            Article.stage == "published",
+            func.coalesce(ArticleState.is_read, False).is_(False),
         )
     )
     return {
@@ -212,7 +214,7 @@ def subscription_json(db, sub):
         "refresh_status": feed.refresh_status,
         "last_attempt_at": feed.last_attempt_at,
         "last_success_at": feed.last_success_at,
-        "next_refresh_at": sub.next_refresh_at,
+        "next_refresh_at": next_refresh(),
         "last_error": feed.last_error,
     }
 
@@ -251,9 +253,8 @@ def create_subscription(body: SubscriptionCreate, db: DB, owner: Owner):
     sub, created = add_subscription(db, owner, body.feed_url, body.display_title, body.group_id)
     if not created:
         raise Problem(409, "subscription_exists", "该订阅已存在", subscription_id=sub.id)
-    job = refresh_job(db, owner, [sub])
     db.commit()
-    return {**subscription_json(db, sub), "initial_refresh_job_id": job.id}
+    return {**subscription_json(db, sub), "initial_refresh_job_id": None}
 
 
 @router.patch("/subscriptions/{subscription_id}", response_model=SubscriptionOut)
@@ -305,7 +306,7 @@ def create_refresh(
     body: RefreshRequest,
     response: Response,
     db: DB,
-    owner: Owner,
+    owner: Admin,
     idempotency_key: Annotated[str | None, Header()] = None,
 ):
     def create():

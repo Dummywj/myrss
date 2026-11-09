@@ -1,0 +1,1 @@
+{"schema_version":"1.0","task_id":"eval-38061207-http","status":"blocked_captcha","reason":"HTTP 412 returned by bilibili security control policy; request rejected, no items visible.","stop_reason":"end_of_list","pages_visited":1,"items":[]}

@@ -75,6 +75,39 @@
     },
     "policy": {
       "$ref": "#/$defs/Policy"
+    },
+    "watermark": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Watermark"
+    },
+    "known_urls": {
+      "default": [],
+      "items": {
+        "maxLength": 100000,
+        "type": "string"
+      },
+      "maxItems": 2000,
+      "title": "Known Urls",
+      "type": "array"
+    },
+    "backfill_urls": {
+      "default": [],
+      "items": {
+        "maxLength": 100000,
+        "type": "string"
+      },
+      "maxItems": 100,
+      "title": "Backfill Urls",
+      "type": "array"
     }
   },
   "required": [

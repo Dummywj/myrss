@@ -1,0 +1,3 @@
+The page returned HTTP 412 (bilibili security control / captcha challenge). No items are visible.
+
+{"schema_version": "1.0", "task_id": "eval-67079745-http", "status": "blocked_captcha", "reason": "HTTP 412 from bilibili: security control policy rejected the request (captcha challenge). No page content was retrievable.", "stop_reason": "limit", "pages_visited": 1, "items": []}

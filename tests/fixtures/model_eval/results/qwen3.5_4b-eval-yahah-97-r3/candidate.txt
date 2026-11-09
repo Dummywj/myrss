@@ -1,0 +1,11 @@
+```json
+{
+  "schema_version": "1.0",
+  "task_id": "eval-yahah-97",
+  "status": "ok",
+  "reason": "No articles found published after 2026-10-29T08:00:00+00:00",
+  "stop_reason": "since_boundary",
+  "pages_visited": 3,
+  "items": []
+}
+```

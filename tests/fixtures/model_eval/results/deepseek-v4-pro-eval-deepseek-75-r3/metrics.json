@@ -1,0 +1,54 @@
+{
+  "model": "deepseek-v4-pro",
+  "provider": "deepseek",
+  "case": "eval-deepseek-75",
+  "scope": "synthetic",
+  "rep": 3,
+  "latency_s": 7.466,
+  "peak_rss_mib": 196.69,
+  "timeout": false,
+  "exit_code": 0,
+  "tool_calls": 4,
+  "tool_errors": 0,
+  "repeated_calls": 0,
+  "loop": false,
+  "assistant_steps": 5,
+  "usage": {
+    "input": 2150,
+    "output": 527,
+    "cacheRead": 5632,
+    "cacheWrite": 0,
+    "cost": 0.005172728
+  },
+  "output_tokens_per_wall_s": 70.59,
+  "valid": false,
+  "validation_error": "ValidationError: 1 validation error for FeedResult\n  Invalid JSON: expected value at line 1 column 1 [type=json_invalid, input_value=b'All pages read. Page 1 ...st\"\\n    }\\n  ]\\n}\\n```', input_type=bytes]\n    For further information visit https://errors.pydantic.dev/2.14/v/json_invalid",
+  "recall_hits": 0,
+  "expected_count": 2,
+  "field_hits": {
+    "title": 0,
+    "published_at": 0,
+    "author": 0,
+    "summary": 0,
+    "url": 0,
+    "platform_item_id": 0
+  },
+  "field_denominator": 2,
+  "boundary_compliant": false,
+  "stop_correct": false,
+  "pages_correct": false,
+  "actual_pages_correct": true,
+  "prompt_verified": true,
+  "format_diagnostic": {
+    "recall_hits": 0,
+    "field_hits": {
+      "title": 0,
+      "published_at": 0,
+      "author": 0,
+      "summary": 0,
+      "url": 0,
+      "platform_item_id": 0
+    },
+    "fence_removed": false
+  }
+}

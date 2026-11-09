@@ -1,7 +1,17 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, text
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -29,6 +39,7 @@ class ApiToken(Base):
     owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     digest: Mapped[str] = mapped_column(String(64), unique=True)
     name: Mapped[str] = mapped_column(String(200))
+    is_admin: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -37,6 +48,12 @@ class WorkerHeartbeat(Base):
     __tablename__ = "worker_heartbeats"
     id: Mapped[str] = mapped_column(String(100), primary_key=True)
     seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class CollectionSchedule(Base):
+    __tablename__ = "collection_schedule"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    last_slot_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class RateLimit(Base):
@@ -64,8 +81,18 @@ class Group(Base):
 
 class Feed(Base):
     __tablename__ = "feeds"
+    __table_args__ = (
+        CheckConstraint("collection_mode IN ('rss', 'browser')", name="feeds_collection_mode_valid"),
+        CheckConstraint(
+            "collection_mode = 'rss' OR browser_target_url IS NOT NULL",
+            name="feeds_browser_target_required",
+        ),
+    )
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     feed_url: Mapped[str] = mapped_column(Text, unique=True)
+    collection_mode: Mapped[str] = mapped_column(String(16), default="rss", server_default="rss")
+    browser_target_url: Mapped[str | None] = mapped_column(Text)
+    collect_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     title: Mapped[str | None] = mapped_column(Text)
     etag: Mapped[str | None] = mapped_column(Text)
     last_modified: Mapped[str | None] = mapped_column(Text)
@@ -161,6 +188,12 @@ class Article(Base):
     __table_args__ = (
         UniqueConstraint("feed_id", "dedupe_key"),
         Index("articles_read_order", "first_seen_at", "id"),
+        Index("articles_stage", "stage", "next_attempt_at"),
+        CheckConstraint(
+            "stage IN ('discovered','body_ready','assets_ready','processed','published',"
+            "'failed_retryable','failed_permanent')",
+            name="articles_stage_valid",
+        ),
     )
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     feed_id: Mapped[str] = mapped_column(ForeignKey("feeds.id"), index=True)
@@ -169,11 +202,50 @@ class Article(Base):
     url: Mapped[str | None] = mapped_column(Text)
     author: Mapped[str | None] = mapped_column(Text)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    browser_metadata: Mapped[dict | None] = mapped_column(JSON)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     summary: Mapped[str] = mapped_column(Text)
     content_html: Mapped[str | None] = mapped_column(Text)
     content_text: Mapped[str | None] = mapped_column(Text)
     content_source: Mapped[str] = mapped_column(default="none")
+    cover_image_url: Mapped[str | None] = mapped_column(Text)
+    media_kind: Mapped[str | None] = mapped_column(String(16))
+    platform: Mapped[str | None] = mapped_column(String(64))
+    content_type: Mapped[str | None] = mapped_column(String(64))
+    content_html_zh: Mapped[str | None] = mapped_column(Text)
+    title_zh: Mapped[str | None] = mapped_column(Text)
+    summary_zh: Mapped[str | None] = mapped_column(Text)
+    translation: Mapped[dict | None] = mapped_column(JSON)
+    fulltext_error: Mapped[dict | None] = mapped_column(JSON)
+    content_extent: Mapped[str | None] = mapped_column(String(16))
+    stage: Mapped[str] = mapped_column(String(24), server_default="discovered")
+    stage_attempts: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    stage_error: Mapped[dict | None] = mapped_column(JSON)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    first_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    stage_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    published_to_clients_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ArticleImage(Base):
+    __tablename__ = "article_images"
+    __table_args__ = (UniqueConstraint("article_id", "source_url"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    article_id: Mapped[str] = mapped_column(
+        ForeignKey("articles.id", ondelete="CASCADE"), index=True
+    )
+    source_url: Mapped[str] = mapped_column(Text)
+    is_cover: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    # pending | stored | removed
+    status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    sha256: Mapped[str | None] = mapped_column(String(64), index=True)
+    ext: Mapped[str | None] = mapped_column(String(8))
+    content_type: Mapped[str | None] = mapped_column(String(32))
+    size: Mapped[int | None]
+    attempts: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    first_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[dict | None] = mapped_column(JSON)
 
 
 class ArticleState(Base):
@@ -185,3 +257,15 @@ class ArticleState(Base):
     is_read: Mapped[bool] = mapped_column(default=False)
     is_starred: Mapped[bool] = mapped_column(default=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class TranslationRun(Base):
+    __tablename__ = "translation_runs"
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    articles: Mapped[int] = mapped_column(default=0)
+
+
+class TranslationBudget(Base):
+    __tablename__ = "translation_budgets"
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)
+    reserved_usd: Mapped[float] = mapped_column(default=0.0)

@@ -1,0 +1,6 @@
+{"name":"opencli_navigate","page":1,"error":null,"time":1793727596161}
+{"name":"opencli_read_page","page":1,"error":null,"time":1793727596790}
+{"name":"opencli_next_page","page":2,"error":null,"time":1793727598252}
+{"name":"opencli_read_page","page":2,"error":null,"time":1793727600166}
+{"name":"opencli_next_page","page":2,"error":"no next page","time":1793727601589}
+{"name":"opencli_read_page","page":2,"error":null,"time":1793727602790}
