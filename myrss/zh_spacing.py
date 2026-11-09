@@ -1,4 +1,4 @@
-"""Deterministic CJK/ASCII spacing without rewriting markup or protected text."""
+"""Deterministic Chinese punctuation and CJK/ASCII spacing in editable text."""
 
 import re
 from html.parser import HTMLParser
@@ -7,13 +7,89 @@ CJK = r"\u2e80-\u2fff\u3040-\u30ff\u3100-\u312f\u3400-\u9fff\uf900-\ufaff\U00020
 BOUNDARY = re.compile(rf"(?<=[{CJK}])\s*(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])\s*(?=[{CJK}])")
 PROTECTED = re.compile(r"(?:https?://|ftp://|www\.)[^\s<>\[\]]+|`[^`]*`", re.I)
 MARKERS = re.compile(r"\[\[/?N\d+\]\]")
-EXCLUDED = {"pre", "code", "script", "style", "svg", "math"}
+EXCLUDED = {"pre", "code", "kbd", "samp", "script", "style", "svg", "math"}
 INLINE = {"a", "abbr", "b", "bdi", "bdo", "cite", "del", "em", "i", "ins",
           "label", "mark", "q", "s", "small", "span", "strong", "sub", "sup", "u"}
 
 
+CJK_CHAR = re.compile(rf"[{CJK}]")
+PUNCTUATION = str.maketrans(",;:?!", "，；：？！")
+FULL_WIDTH = re.compile(r"\s*([，；：？！。、（）“”‘’「」『』【】《》〈〉…])\s*")
+
+
+def _apply_edits(parts, edits):
+    """Keep each original character in its text slot when markup splits a clause."""
+    chars = [(char, i) for i, part in enumerate(parts) for char in part]
+    for start, end, replacement in sorted(edits, reverse=True):
+        # All replacements have a nonempty source span.
+        owner = next((slot for char, slot in chars[start:end] if not char.isspace()),
+                     chars[start][1])
+        chars[start:end] = [(char, owner) for char in replacement]
+    result = ["" for _ in parts]
+    for char, slot in chars:
+        result[slot] += char
+    return result
+
+
+def _punctuated_parts(parts):
+    value = "".join(parts)
+    protected = [(m.start(), m.end()) for m in PROTECTED.finditer(value)]
+
+    def editable(start, end):
+        return not any(a < end and b > start for a, b in protected)
+
+    edits = []
+    for match in re.finditer(r"[,;:?!]|\.{3,}|\.", value):
+        start, end = match.span()
+        if not editable(start, end):
+            continue
+        left, right = value[:start].rstrip(), value[end:].lstrip()
+        before = bool(left and CJK_CHAR.fullmatch(left[-1]))
+        after = bool(right and CJK_CHAR.fullmatch(right[0]))
+        if match[0] in ",;:?!" and (before or after):
+            # Preserve numeric separators and Latin identifiers verbatim.
+            if (start and end < len(value)
+                    and value[start - 1].isascii() and value[start - 1].isalnum()
+                    and value[end].isascii() and value[end].isalnum()):
+                continue
+            edits.append((start, end, match[0].translate(PUNCTUATION)))
+        elif match[0].startswith("...") and before:
+            edits.append((start, end, "……"))
+        elif (match[0] == "." and start and CJK_CHAR.fullmatch(value[start - 1])
+              and (end == len(value) or value[end].isspace()
+                   or CJK_CHAR.fullmatch(value[end]))):
+            edits.append((start, end, "。"))
+
+    stack = []
+    for match in re.finditer(r"[()]", value):
+        i = match.start()
+        if not editable(i, i + 1):
+            continue
+        if match[0] == "(":
+            stack.append(i)
+        elif stack:
+            start = stack.pop()
+            left, right = value[:start].rstrip(), value[i + 1:].lstrip()
+            if (CJK_CHAR.search(value[start + 1:i])
+                    or (left and CJK_CHAR.fullmatch(left[-1]))
+                    or (right and CJK_CHAR.fullmatch(right[0]))):
+                edits.extend([(start, start + 1, "（"), (i, i + 1, "）")])
+    for match in re.finditer(r'"([^"\n]*)"', value):
+        if CJK_CHAR.search(match[1]):
+            for i, replacement in ((match.start(), "“"), (match.end() - 1, "”")):
+                if editable(i, i + 1):
+                    edits.append((i, i + 1, replacement))
+    parts = _apply_edits(parts, edits)
+    value = "".join(parts)
+    protected = [(m.start(), m.end()) for m in PROTECTED.finditer(value)]
+    return _apply_edits(parts, [(m.start(), m.end(), m[1])
+                               for m in FULL_WIDTH.finditer(value)
+                               if editable(m.start(), m.end())])
+
+
 def _spaced_parts(parts):
     """Place spaces in the original text slots, including across inline boundaries."""
+    parts = _punctuated_parts(parts)
     joined = "".join(parts)
     protected = [(m.start(), m.end()) for m in PROTECTED.finditer(joined)]
     edits = [m for m in BOUNDARY.finditer(joined)

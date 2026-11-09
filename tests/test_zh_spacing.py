@@ -1,3 +1,5 @@
+import pytest
+
 from myrss.zh_spacing import space_zh_html, space_zh_marked, space_zh_text, space_zh_translation
 
 
@@ -60,3 +62,50 @@ def test_translation_persists_spaced_html_title_and_blocks(db, monkeypatch):
     assert article.translation['blocks'][0]['translated_text'] == '使用 AI 工具'
     assert validate({'blocks': [{'index': 0, 'translated_text': '使用AI工具'}]},
                     [{'index': 0, 'source_text': 'Use AI tools'}]) == {0: '使用 AI 工具'}
+
+
+@pytest.mark.parametrize(('source', 'expected'), [
+    ('缓存,因为等待会停顿', '缓存，因为等待会停顿'),
+    ('存储操作不会直接写入缓存,因为等待写入完成会导致处理器停顿',
+     '存储操作不会直接写入缓存，因为等待写入完成会导致处理器停顿'),
+    ('中文、 测试《 文档 》', '中文、测试《文档》'),
+    ('缓存 , 因为', '缓存，因为'),
+    ('中文;测试:为什么?当然!', '中文；测试：为什么？当然！'),
+    ('hello, 中文', 'hello，中文'),
+    ('缓存. 因为', '缓存。因为'),
+    ('缓存.因为', '缓存。因为'),
+    ('结束.', '结束。'),
+    ('等等... 再说', '等等……再说'),
+    ('AWS GovCloud (美国东部)', 'AWS GovCloud（美国东部）'),
+    ('中文 (API) 文档', '中文（API）文档'),
+    ('中文 (嵌套 (测试))', '中文（嵌套（测试））'),
+    ('"中文AI" 很好', '“中文 AI”很好'),
+    ('缓存， 因为； 现在： 可以？ 是！ 好。 结束', '缓存，因为；现在：可以？是！好。结束'),
+    ('GovCloud (US-East)', 'GovCloud (US-East)'),
+    ('1,000 a,b a;b a:b a?b a!b Inc. U.S. e.g. ... 1.25 v1.2.3 example.com a.txt',
+     '1,000 a,b a;b a:b a?b a!b Inc. U.S. e.g. ... 1.25 v1.2.3 example.com a.txt'),
+    ('中文.txt 中文.com 中文1.25版本', '中文.txt 中文.com 中文 1.25 版本'),
+    ('"English" (Latin) https://example.com/中文,测试?q=中文! `中文, 测试.`',
+     '"English" (Latin) https://example.com/中文,测试?q=中文! `中文, 测试.`'),
+])
+def test_chinese_punctuation(source, expected):
+    assert space_zh_text(source) == expected
+    assert space_zh_text(expected) == expected
+
+
+@pytest.mark.parametrize('tag', ['code', 'pre', 'kbd', 'samp'])
+def test_punctuation_preserves_protected_html_and_attributes(tag):
+    source = (f'<p title="中文, AI">缓存<b>, </b>因为AI停顿.</p>'
+              f'<{tag}>中文, AI (中文). "中文"</{tag}>'
+              '<p>https://example.com/中文,测试</p>')
+    expected = source.replace('缓存<b>, </b>因为AI停顿.', '缓存<b>，</b>因为 AI 停顿。')
+    assert space_zh_html(source) == expected
+    assert space_zh_html(expected) == expected
+
+
+def test_punctuation_across_markers_preserves_inline_content():
+    source = '[[N0]]"中文[[/N0]][[N1]]AI[[/N1]][[N2]]", 测试[[/N2]]'
+    expected = '[[N0]]“中文 [[/N0]][[N1]]AI[[/N1]][[N2]]”，测试[[/N2]]'
+    result = space_zh_translation({'blocks': [{'translated_marked': source}]})
+    assert result['blocks'][0]['translated_marked'] == expected
+    assert space_zh_marked(expected) == expected

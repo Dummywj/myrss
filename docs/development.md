@@ -58,6 +58,15 @@ xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
 
 数据库测试和迁移检查使用专用测试库，不能清空生产库。HTTP API 或 Agent 契约变更同时验证对应快照和调用方。真实浏览器源验收要覆盖页面读取、候选校验和提交、数据库增量入库、刷新任务结果、HTTP 查询及客户端展示；单次浏览器原型成功不能等同完整功能交付。
 
+## 中文排版修复
+
+管理员可用 `myrss zh-typography-backfill --dry-run` 预览已有译文的确定性排版修复，
+再用 `myrss zh-typography-backfill` 写入。命令输出 JSON：`scanned` 为扫描行数，
+`changed` 为需修改行数，`updated` 为实际更新行数，三个译文字段名对应各字段的修改行数。
+只更新有变化的 `title_zh`、`summary_zh`、`content_html_zh`，不调用模型，不改翻译指纹、
+原文、阶段或发布时间。命令在一个事务中锁定扫描行；运行时须使用明确选定的数据库配置。
+HTML 标签和属性、代码块、URL 保留原样；实体引用和块级标签之间不会跨边界推断标点。
+
 ## 部署与回滚
 
 部署前完成代码审查、相关检查和具体部署计划，记录目标 SHA、当前生产 SHA、数据库迁移影响、备份位置及回滚命令。协调者根据用户现有授权完成审查和执行，不把例行实施转交用户。

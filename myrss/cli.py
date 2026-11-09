@@ -94,6 +94,10 @@ def main():
     titles.add_argument("--limit", type=int, default=0, help="0: all missing titles, daily budget applies")
     summaries = commands.add_parser("summary-backfill", help="Admin: fill missing Chinese summaries")
     summaries.add_argument("--limit", type=int, default=0, help="0: all missing summaries")
+    typography = commands.add_parser(
+        "zh-typography-backfill", help="Admin: normalize existing Chinese typography without model calls"
+    )
+    typography.add_argument("--dry-run", action="store_true")
     retranslate = commands.add_parser("translation-redo", help="Admin: discard and redo translation of given articles")
     retranslate.add_argument("articles", nargs="+")
     retranslate.add_argument("--backup-dir", required=True)
@@ -143,6 +147,13 @@ def main():
         if args.limit < 0:
             parser.error("--limit must be nonnegative")
         print(json.dumps(summary_backfill(limit=args.limit)))
+        return
+    if args.command == "zh-typography-backfill":
+        import json
+
+        from myrss.zh_typography_backfill import backfill
+
+        print(json.dumps(backfill(dry_run=args.dry_run)))
         return
     if args.command == "translation-redo":
         import json
