@@ -277,3 +277,11 @@ v1 可新增可选字段、可选参数；删除字段、修改字段类型和�
 `<section data-ai-summary="1"><h2>Haiku 总结</h2>…</section>`；原译文存储不变。
 新英文文章在正文翻译成功后生成 Haiku 总结，失败沿用翻译重试与放弃策略；不自动补历史文章。
 管理员可用 `myrss ai-summary --article ID [--article ID ...] [--force]` 显式生成。
+
+标注按用户隔离：`GET /api/v1/annotations?article_id=ID&limit=100&cursor=...`（1–200，
+最新优先）；`POST /api/v1/articles/{id}/annotations` 返回 201；
+`PATCH /api/v1/annotations/{id}` 修改 style/note；`DELETE` 返回 204。
+style 仅 underline/highlight，note 可空且最多 2000 字符；anchor 含 quote（1–1000）、
+prefix/suffix（各最多 32）、非负 start 与大于 start 的 end，创建时 quote 必须等于
+当前返回中文 HTML（含总结）的 textContent[start:end]。不合并块间空白、不额外插入换行。
+无中文译文返回 409 translation_unavailable；读取时 quote 已不在正文中则 orphaned=true。

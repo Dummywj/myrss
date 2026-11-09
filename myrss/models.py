@@ -271,3 +271,19 @@ class TranslationBudget(Base):
     day: Mapped[str] = mapped_column(String(10), primary_key=True)
     reserved_usd: Mapped[float] = mapped_column(default=0.0)
 
+
+class Annotation(Base):
+    __tablename__ = "annotations"
+    __table_args__ = (
+        Index("annotations_owner_created", "owner_id", "created_at"),
+        Index("annotations_owner_article", "owner_id", "article_id"),
+        CheckConstraint("style IN ('underline', 'highlight')", name="annotations_style_valid"),
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    article_id: Mapped[str] = mapped_column(ForeignKey("articles.id", ondelete="CASCADE"))
+    style: Mapped[str] = mapped_column(String(16))
+    note: Mapped[str | None] = mapped_column(Text)
+    anchor: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
