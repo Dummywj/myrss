@@ -134,3 +134,74 @@ struct ArticleChatModelTests {
         #expect(await service.questions.count == 1)
     }
 }
+
+@Suite("Simulated answer reveal")
+struct ChatAnswerRevealTests {
+    @Test func paceUnicodeAndDurationCeiling() {
+        let content = String(repeating: "你👨‍👩‍👧‍👦", count: 60)
+        var reveal = ChatAnswerReveal(messageID: "a1", content: content)
+        #expect(reveal.duration == 2)
+        #expect(reveal.visibleContent.isEmpty)
+        reveal.advance(elapsed: 0.5)
+        #expect(reveal.visibleContent == String(content.prefix(30)))
+        reveal.advance(elapsed: 0.25)
+        #expect(reveal.visibleCount == 30) // Never run the reveal backward.
+        reveal.advance(elapsed: 2)
+        #expect(reveal.isComplete && reveal.visibleContent == content)
+        var long = ChatAnswerReveal(messageID: "long", content: String(repeating: "字", count: 12000))
+        #expect(long.duration == 4)
+        long.advance(elapsed: 4)
+        #expect(long.isComplete)
+        #expect(ChatAnswerReveal(messageID: "empty", content: "").isComplete)
+    }
+}
+
+extension ArticleChatModelTests {
+    @Test func revealsOnlyNewAnswersAndCanFinishInstantly() async throws {
+        let service = ChatServiceStub()
+        let model = ArticleChatModel(articleID: "a1", service: service)
+        await model.load()
+        model.draft = "为什么？"
+        await model.send()
+        let answer = try #require(model.messages.last)
+        #expect(model.reveal?.messageID == answer.id)
+        #expect(model.displayedContent(for: answer).isEmpty)
+        model.advanceReveal(elapsed: 0.05)
+        #expect(!model.displayedContent(for: answer).isEmpty)
+        #expect(model.displayedContent(for: answer) != answer.content)
+        model.finishReveal() // Clicking/tapping the answer bubble.
+        #expect(model.displayedContent(for: answer) == answer.content)
+        await model.load()
+        #expect(model.reveal == nil)
+        #expect(model.displayedContent(for: answer) == answer.content) // History is already complete.
+        model.draft = "为什么？"
+        await model.send(reduceMotion: true)
+        #expect(model.reveal == nil)
+        model.draft = "为什么？"
+        await model.send()
+        #expect(model.reveal != nil)
+        model.advanceReveal(elapsed: 4)
+        #expect(model.reveal == nil)
+    }
+
+    @Test func sendingNextQuestionFinishesPreviousReveal() async throws {
+        let service = ChatServiceStub()
+        let model = ArticleChatModel(articleID: "a1", service: service)
+        await model.load()
+        model.draft = "为什么？"
+        await model.send()
+        #expect(model.reveal != nil)
+        let answer = try #require(model.messages.last)
+        await service.suspendNext()
+        model.draft = "下一个问题"
+        let task = Task { await model.send() }
+        while !(await service.isSuspended) { await Task.yield() }
+        #expect(model.reveal == nil)
+        #expect(model.displayedContent(for: answer) == answer.content)
+        #expect(model.phase == .sending)
+        task.cancel(); model.cancel()
+        try await service.finish()
+        await task.value
+        #expect(model.reveal == nil) // A late cancelled response cannot start an animation.
+    }
+}

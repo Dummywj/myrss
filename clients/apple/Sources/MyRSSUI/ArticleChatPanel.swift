@@ -6,6 +6,7 @@ struct ArticleChatPanel: View {
     let close: () -> Void
     @State private var operation: Task<Void, Never>?
     @State private var confirmsClear = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         @Bindable var model = model
@@ -29,15 +30,33 @@ struct ArticleChatPanel: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(message.role == "user" ? "你" : "AI").font(.caption).foregroundStyle(.secondary)
                                 if message.role == "assistant" {
-                                    Text((try? AttributedString(markdown: message.content,
-                                        options: .init(interpretedSyntax: .full))) ?? AttributedString(message.content))
+                                    Text((try? AttributedString(markdown: model.displayedContent(for: message),
+                                        options: .init(interpretedSyntax: .full))) ?? AttributedString(model.displayedContent(for: message)))
                                         .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+                                        .padding(12)
+                                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                                        .contentShape(Rectangle())
+                                        .onTapGesture {
+                                            if model.reveal?.messageID == message.id { model.finishReveal() }
+                                        }
+                                        .accessibilityAction(named: "显示完整回答") { model.finishReveal() }
                                 } else { Text(message.content).textSelection(.enabled) }
                             }.frame(maxWidth: .infinity, alignment: .leading).id(message.id)
                         }
                         if let pending = model.pendingQuestion {
                             Text(pending).textSelection(.enabled)
-                            ProgressView("AI 正在回答，可能需要两分钟…")
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("AI").font(.caption).foregroundStyle(.secondary)
+                                HStack(spacing: 8) {
+                                    if !reduceMotion { ProgressView().controlSize(.small) }
+                                    Text("思考中…").foregroundStyle(.secondary)
+                                }
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                                Text("回答可能需要两分钟").font(.caption).foregroundStyle(.secondary)
+                            }
                             Button("取消等待") { stop() }
                         } else if model.isBusy {
                             ProgressView(model.phase == .clearing ? "正在清空…" : "正在加载对话…")
@@ -46,6 +65,7 @@ struct ArticleChatPanel: View {
                     }.padding()
                 }
                 .onChange(of: model.messages.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+                .onChange(of: model.reveal?.visibleCount) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
                 .onChange(of: model.pendingQuestion) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
             }
             if let error = model.errorMessage {
@@ -57,7 +77,7 @@ struct ArticleChatPanel: View {
                 }
                 HStack {
                     Text("上次问题可重试").font(.caption).foregroundStyle(.secondary)
-                    Button("重试问题") { run { await model.send(retry: true) } }
+                    Button("重试问题") { run { await model.send(retry: true, reduceMotion: reduceMotion) } }
                 }.padding(8)
             }
             if !model.hasLoaded && !model.isBusy {
@@ -70,20 +90,33 @@ struct ArticleChatPanel: View {
                     #if os(macOS)
                     .onKeyPress(.return, phases: .down) { press in
                         if press.modifiers.contains(.shift) { return .ignored }
-                        if model.canSend { run { await model.send() } }
+                        if model.canSend { run { await model.send(reduceMotion: reduceMotion) } }
                         return .handled
                     }
                     #endif
                 HStack {
                     Text("\(model.draft.count)/2000").font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Button("发送", systemImage: "paperplane") { run { await model.send() } }
+                    Button("发送", systemImage: "paperplane") { run { await model.send(reduceMotion: reduceMotion) } }
                         .disabled(!model.canSend)
                 }
             }.padding()
         }
         .background(.background)
         .task { await model.load() }
+        .task(id: model.reveal?.messageID) {
+            guard model.reveal != nil else { return }
+            if reduceMotion { model.finishReveal(); return }
+            let clock = ContinuousClock()
+            let start = clock.now
+            while !Task.isCancelled && model.reveal != nil {
+                do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
+                guard !Task.isCancelled else { return }
+                let elapsed = start.duration(to: clock.now).components
+                model.advanceReveal(elapsed: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
+            }
+        }
+        .onChange(of: reduceMotion) { _, enabled in if enabled { model.finishReveal() } }
         .onDisappear { stop() }
         .confirmationDialog("清空当前文章的全部对话？", isPresented: $confirmsClear, titleVisibility: .visible) {
             Button("清空对话", role: .destructive) { run { await model.clear() } }

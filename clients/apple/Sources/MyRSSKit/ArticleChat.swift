@@ -56,6 +56,7 @@ public final class ArticleChatModel {
     public private(set) var retryQuestion: String?
     public private(set) var pendingQuestion: String?
     public private(set) var hasLoaded = false
+    public private(set) var reveal: ChatAnswerReveal?
     @ObservationIgnored private let service: any ArticleChatService
     @ObservationIgnored private var generation = UUID()
 
@@ -71,6 +72,7 @@ public final class ArticleChatModel {
 
     public func load() async {
         guard !isBusy else { return }
+        finishReveal()
         phase = .loading
         errorMessage = nil
         let ticket = generation
@@ -89,9 +91,10 @@ public final class ArticleChatModel {
         }
     }
 
-    public func send(retry: Bool = false) async {
+    public func send(retry: Bool = false, reduceMotion: Bool = false) async {
         let question = (retry ? retryQuestion ?? "" : draft).trimmingCharacters(in: .whitespacesAndNewlines)
         guard hasLoaded, !isBusy, !question.isEmpty, question.count <= 2000 else { return }
+        finishReveal()
         phase = .sending
         pendingQuestion = question
         retryQuestion = question
@@ -104,6 +107,9 @@ public final class ArticleChatModel {
             guard ticket == generation, !Task.isCancelled else { return }
             messages.append(contentsOf: [exchange.question, exchange.answer])
             retryQuestion = nil
+            if !reduceMotion && !exchange.answer.content.isEmpty {
+                reveal = ChatAnswerReveal(messageID: exchange.answer.id, content: exchange.answer.content)
+            }
         } catch {
             guard ticket == generation, !Task.isCancelled else { return }
             errorMessage = Self.message(for: error)
@@ -116,6 +122,7 @@ public final class ArticleChatModel {
 
     public func clear() async {
         guard !isBusy else { return }
+        finishReveal()
         phase = .clearing
         errorMessage = nil
         let ticket = generation
@@ -133,9 +140,23 @@ public final class ArticleChatModel {
     /// Invalidate in-flight completions, even when the transport ignores cancellation.
     public func cancel() {
         generation = UUID()
+        finishReveal()
         phase = .idle
         pendingQuestion = nil
     }
+
+    public func displayedContent(for message: ChatMessage) -> String {
+        if let reveal, reveal.messageID == message.id { return reveal.visibleContent }
+        return message.content
+    }
+
+    public func advanceReveal(elapsed: TimeInterval) {
+        guard var next = reveal else { return }
+        next.advance(elapsed: elapsed)
+        reveal = next.isComplete ? nil : next
+    }
+
+    public func finishReveal() { reveal = nil }
 
     public nonisolated static func message(for error: Error) -> String {
         guard let api = error as? APIError else { return "对话请求失败，请重试。" }
