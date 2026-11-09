@@ -251,7 +251,7 @@ public enum ArticleHTML {
     /// Nothing is re-parsed except the body, so the stylesheet, fonts and view survive between articles.
     /// `keepScroll` is set when the same article is refreshed in place, so the reader does not jump to the top.
     public static func swapScript(bodyHTML: String, lead: String?, headHeight: Double, keepScroll: Bool = false) -> String {
-        let content = (lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "") + bodyHTML
+        let content = (lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "") + "<div id=\"content\">\(bodyHTML)</div>"
         let head = headHeight.isFinite ? min(2000, max(0, headHeight)) : 0
         return "document.documentElement.style.setProperty('--head','\(Int(head))px');document.body.innerHTML=\(jsonString(content));\(keepScroll ? "" : "window.scrollTo(0,0);")true"
     }
@@ -366,7 +366,7 @@ public enum ArticleHTML {
         p.lead { font-size: 1.02em; line-height: 1.7; color: \(muted); margin: 0 0 1.6em; padding-bottom: 1.3em; border-bottom: 1px solid \(hairline); }
         .hn-meta { font-size: .8em; color: \(muted); border-top: 1px solid \(hairline); padding-top: 1em; margin-top: 2.4em; }
         .hn-meta a { color: inherit; }
-        </style></head><body>\(embed.map { "<div class=\"video\"><iframe src=\"\(escape($0.url.absoluteString))\" allowfullscreen allow=\"fullscreen; picture-in-picture; encrypted-media\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></div>" } ?? "")\(lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "")\(body)</body></html>
+        </style></head><body>\(embed.map { "<div class=\"video\"><iframe src=\"\(escape($0.url.absoluteString))\" allowfullscreen allow=\"fullscreen; picture-in-picture; encrypted-media\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></div>" } ?? "")\(lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "")<div id="content">\(body)</div></body></html>
         """
     }
 }

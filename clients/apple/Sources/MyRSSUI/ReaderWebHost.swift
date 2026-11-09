@@ -67,6 +67,23 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private let imageHandler = ImageSchemeHandler()
     var open: (URL) -> Void = { _ in }
     var onScroll: (Double, Double?) -> Void = { _, _ in }
+    var onInteraction: ([String: Any]) -> Void = { _ in }
+    var annotationEnabled = false
+    var annotations: [Annotation] = []
+    var lastAnnotationJumpID: String?
+    var pendingAnnotationJump: AnnotationAnchor?
+
+    func updateAnnotations() {
+        guard templateReady else { return }
+        run(ReaderInteractions.install)
+        let data = (try? JSONCoding.encoder().encode(annotations)) ?? Data("[]".utf8)
+        run("window.myrssInteractions.update(\(annotationEnabled),\(String(decoding: data, as: UTF8.self)));true")
+        if annotationEnabled, let anchor = pendingAnnotationJump, let data = try? JSONCoding.encoder().encode(anchor) {
+            pendingAnnotationJump = nil
+            readerBeganScrolling()
+            run("window.myrssInteractions.jump(\(String(decoding: data, as: UTF8.self)));true")
+        }
+    }
     var positions: ReadingPositionStore? = ReadingPositionStore.standard()
 
     private var initialDocument = true
@@ -104,6 +121,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         view.navigationDelegate = self
         view.allowsBackForwardNavigationGestures = false
         observeScrolling()
+        configuration.userContentController.add(self, contentWorld: .defaultClient, name: "interactions")
         #if os(iOS)
         view.scrollView.panGestureRecognizer.addTarget(self, action: #selector(readerPanChanged(_:)))
         view.onInsetChange = { [weak self] in self?.scroll.reserve = $0 }
@@ -197,6 +215,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private func contentReady(generation: Int, saved: Task<ReadingPosition?, Never>?, keepScroll: Bool = false) {
         guard generation == restoreGeneration else { return }
         run(ArticleHTML.imageUpgradeScript)
+        updateAnnotations()
         if keepScroll || readerOwnsPosition { canSave = true; return }
         scroll.offset = 0
         onScroll(0, nil)
@@ -370,6 +389,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "interactions", let value = message.body as? [String: Any] { onInteraction(value); return }
         guard let values = message.body as? [Double], values.count == 2 else { return }
         scrolled(values[0], values[1])
     }
