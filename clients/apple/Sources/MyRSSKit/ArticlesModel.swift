@@ -37,7 +37,7 @@ public final class ArticlesModel {
     @ObservationIgnored private(set) var cacheRevision = UUID()
     public private(set) var detailRevision = UUID()
 
-    @ObservationIgnored let client: APIClient
+    @ObservationIgnored public let client: APIClient
     @ObservationIgnored private let errorMessage: (Error) -> String
     @ObservationIgnored private let readChanged: (String, Int) -> Void
     @ObservationIgnored private var revision = UUID()
