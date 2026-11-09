@@ -134,6 +134,9 @@ def validate_titles(value, batch):
         r"(?:抱歉|对不起|无法|不能).{0,30}(?:翻译|提供|协助|帮助)|"
         r"(?:版权|政策).{0,20}(?:限制|原因|无法)", re.I)
     for row in rows:
+        # Models sometimes echo the request key ("title") for the translation; accept it.
+        if isinstance(row, dict) and set(row) == {"index", "title"}:
+            row = {"index": row["index"], "title_zh": row["title"]}
         if not isinstance(row, dict) or set(row) != {"index", "title_zh"}:
             raise ValueError("invalid title row")
         index, translated = row["index"], row["title_zh"]
@@ -243,6 +246,9 @@ def validate_summaries(value, batch):
         r"(?:抱歉|对不起|无法|不能).{0,30}(?:翻译|提供|协助|帮助)|"
         r"(?:版权|政策).{0,20}(?:限制|原因|无法)", re.I)
     for row in rows:
+        # Models sometimes echo the request key ("summary") for the translation; accept it.
+        if isinstance(row, dict) and set(row) == {"index", "summary"}:
+            row = {"index": row["index"], "summary_zh": row["summary"]}
         if not isinstance(row, dict) or set(row) != {"index", "summary_zh"}:
             raise ValueError("invalid summary row")
         index, translated = row["index"], row["summary_zh"]

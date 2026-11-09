@@ -255,3 +255,13 @@ def test_backfill_individual_fallback_budget_preserves_progress(db, article, mon
     assert translation.summary_backfill() == {'selected': 2, 'done': 1, 'failed': 0, 'pending': 1}
     db.expire_all()
     assert len(list(db.scalars(select(Article).where(Article.summary_zh.is_not(None))))) == 1
+
+
+def test_echoed_request_key_is_accepted():
+    from myrss.translation import validate_summaries, validate_titles
+
+    batch = [{"index": 0, "source_text": "A Grand Unified Theory of AI Economics"}]
+    assert validate_summaries({"summaries": [{"index": 0, "summary": "AI 经济学的大一统理论"}]}, batch) == {
+        0: "AI 经济学的大一统理论"}
+    assert validate_titles({"titles": [{"index": 0, "title": "AI 经济学的大一统理论"}]}, batch) == {
+        0: "AI 经济学的大一统理论"}
