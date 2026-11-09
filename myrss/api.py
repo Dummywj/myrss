@@ -22,7 +22,7 @@ app = FastAPI(
             "description": "API error",
             "content": {"application/problem+json": {"schema": ProblemOut.model_json_schema()}},
         }
-        for code in (400, 401, 403, 404, 409, 413, 415, 422, 429, 500, 503)
+        for code in (400, 401, 403, 404, 409, 413, 415, 422, 429, 500, 503, 504)
     },
 )
 app.add_exception_handler(HTTPException, http_error)
@@ -125,3 +125,7 @@ app.include_router(image_router)
 from myrss.annotations import router as annotation_router  # noqa: E402
 
 app.include_router(annotation_router)
+
+from myrss.chat import router as chat_router  # noqa: E402
+
+app.include_router(chat_router)

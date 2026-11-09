@@ -111,3 +111,13 @@ def isolated_image_store(tmp_path, monkeypatch):
 def unlock_stages(request, monkeypatch):
     if request.node.get_closest_marker("unlocked"):
         monkeypatch.setattr("myrss.worker.LOCKED_STAGES", ())
+
+
+@pytest.fixture(autouse=True)
+def offline_ai_summary(monkeypatch):
+    # New summary calls always use Haiku regardless of the translation backend.
+    def summary(*args, usage_callback=None, **kwargs):
+        if usage_callback:
+            usage_callback({"cost_usd": 0})
+        return {"summary_html": "<p>本文介绍了文章的主要观点，并概述了相关背景。</p>"}
+    monkeypatch.setattr("myrss.ai_summary.request_batch_haiku", summary)

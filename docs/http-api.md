@@ -285,3 +285,23 @@ style 仅 underline/highlight，note 可空且最多 2000 字符；anchor 含 qu
 prefix/suffix（各最多 32）、非负 start 与大于 start 的 end，创建时 quote 必须等于
 当前返回中文 HTML（含总结）的 textContent[start:end]。不合并块间空白、不额外插入换行。
 无中文译文返回 409 translation_unavailable；读取时 quote 已不在正文中则 orphaned=true。
+
+文章对话：`GET /api/v1/articles/{id}/chat` 返回按时间升序的 `{messages:[...]}`；
+`POST` 接受 `{question:"..."}`（1–2000 字符，至少一个非空白字符），返回 `{question,answer}`。
+消息含 id、role（user/assistant）、content、created_at；回答支持 Markdown，默认中文。
+`DELETE` 清空当前用户与文章的全部消息并重置 CLI 会话，返回 204。
+同一用户/文章仅允许一个生成或清空操作；同时请求返回 409 chat_busy。
+超时 120 秒返回 504 chat_timeout，CLI 不可用返回 503 chat_unavailable；5xx 时问题仍保留。
+今日独立预算用尽返回 429 chat_budget_exceeded；`MYRSS_CHAT_DAILY_USD` 默认 5 美元。
+每次先预留最多 1 美元，以 CLI total_cost_usd 结算；不确定费用（如超时）保留预留金额，
+并向 CLI 传入剩余请求预算。CLI 的预算检查发生在模型调用之间，单次调用可能超过余额。
+
+可选 compose.claude.yaml 为 API 挂载同一 pinned CLI 与 managed settings，并用 named volume
+claude-chat 保存会话；默认 compose.yaml 不变，没有 CLI 的 API 返回 503。
+每个 owner/article 保存一个 session_id，后续使用 --resume；会话文件丢失时用最近 20 条
+消息（每条最多 6000 字符）和文章参考重建。文章中英文各最多 45000 字符，视为不可信参考。
+CLI 内置工具、MCP、斜杠命令均禁用，项目与用户设置不自动加载；managed settings 仍加载。
+chat 子进程设置 CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000（已在本机 Claude 2.1.316 二进制确认
+该环境变量及 autoCompactWindow 设置的支持），不修改用户 ~/.claude/settings.json。
+宿主开发可设置 MYRSS_CHAT_SESSION_DIR 与 MYRSS_CHAT_CLAUDE_SETTINGS 指向专用会话目录及
+已有私有设置文件；不要将凭据或会话卷纳入 Git。

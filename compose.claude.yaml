@@ -10,3 +10,15 @@ services:
     volumes:
       - ${MYRSS_CLAUDE_BINARY:?Set MYRSS_CLAUDE_BINARY}:/usr/local/bin/claude:ro
       - ${MYRSS_CLAUDE_SETTINGS:?Set MYRSS_CLAUDE_SETTINGS}:/etc/claude-code/managed-settings.json:ro
+  api:
+    environment:
+      MYRSS_CLAUDE_EXECUTABLE: /usr/local/bin/claude
+      MYRSS_CHAT_SESSION_DIR: /data/claude-chat
+      MYRSS_CHAT_DAILY_USD: ${MYRSS_CHAT_DAILY_USD:-5}
+      CLAUDE_CONFIG_DIR: /data/claude-chat
+    volumes:
+      - ${MYRSS_CLAUDE_BINARY:?Set MYRSS_CLAUDE_BINARY}:/usr/local/bin/claude:ro
+      - ${MYRSS_CLAUDE_SETTINGS:?Set MYRSS_CLAUDE_SETTINGS}:/etc/claude-code/managed-settings.json:ro
+      - claude-chat:/data/claude-chat
+volumes:
+  claude-chat:

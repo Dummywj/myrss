@@ -64,3 +64,27 @@ def test_no_translation(client, db, auth, article):
     response = client.post(f"/api/v1/articles/{article.id}/annotations", headers=auth, json=body)
     assert response.status_code == 409
     assert response.json()["code"] == "translation_unavailable"
+
+
+def test_annotation_owner_isolation_and_cursor(client, db, auth, article):
+    from myrss.auth import digest
+    from myrss.models import ApiToken
+    body = {"style": "underline", "anchor": {"quote": "中文正文", "prefix": "", "suffix": "", "start": 0, "end": 4}}
+    path = f"/api/v1/articles/{article.id}/annotations"
+    for _ in range(2):
+        assert client.post(path, headers=auth, json=body).status_code == 201
+    page = client.get("/api/v1/annotations?limit=1", headers=auth).json()
+    assert page["next_cursor"]
+    second = client.get("/api/v1/annotations", headers=auth,
+                        params={"limit": 1, "cursor": page["next_cursor"]}).json()
+    assert second["items"][0]["id"] != page["items"][0]["id"]
+    user = User(name="other")
+    db.add(user)
+    db.flush()
+    db.add(ApiToken(owner_id=user.id, digest=digest("other-token"), name="other"))
+    db.commit()
+    other = {"Authorization": "Bearer other-token"}
+    ident = page["items"][0]["id"]
+    assert client.get("/api/v1/annotations", headers=other).json()["items"] == []
+    assert client.patch(f"/api/v1/annotations/{ident}", headers=other, json={"note": "x"}).status_code == 404
+    assert client.delete(f"/api/v1/annotations/{ident}", headers=other).status_code == 404
