@@ -109,3 +109,12 @@ def test_punctuation_across_markers_preserves_inline_content():
     result = space_zh_translation({'blocks': [{'translated_marked': source}]})
     assert result['blocks'][0]['translated_marked'] == expected
     assert space_zh_marked(expected) == expected
+
+
+@pytest.mark.parametrize("value", [
+    "OpenCL 的 fma() 内置函数",
+    "Iron(wood) 王座：Google TPU",
+    "已跻身最佳 LPDDR5(X) 实现之列",
+])
+def test_latin_attached_parentheses_stay_ascii(value):
+    assert space_zh_text(value) == value

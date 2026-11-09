@@ -69,8 +69,13 @@ def _punctuated_parts(parts):
             stack.append(i)
         elif stack:
             start = stack.pop()
+            inner = value[start + 1:i]
+            # Calls and Latin-attached parentheses stay ASCII: fma(), Iron(wood), LPDDR5(X).
+            if not CJK_CHAR.search(inner) and (not inner.strip() or (
+                    start and value[start - 1].isascii() and value[start - 1].isalnum())):
+                continue
             left, right = value[:start].rstrip(), value[i + 1:].lstrip()
-            if (CJK_CHAR.search(value[start + 1:i])
+            if (CJK_CHAR.search(inner)
                     or (left and CJK_CHAR.fullmatch(left[-1]))
                     or (right and CJK_CHAR.fullmatch(right[0]))):
                 edits.extend([(start, start + 1, "（"), (i, i + 1, "）")])
