@@ -13031,6 +13031,17 @@
             ],
             "title": "Title Zh"
           },
+          "summary_zh": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Zh"
+          },
           "fulltext_error": {
             "anyOf": [
               {
@@ -13275,6 +13286,17 @@
               }
             ],
             "title": "Title Zh"
+          },
+          "summary_zh": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Zh"
           },
           "fulltext_error": {
             "anyOf": [

@@ -33,6 +33,8 @@ def make_article(db, body=HTML):
 
 
 def fake_sender(batch, key):
+    if batch and batch[0].get("_summary_batch"):
+        return {"summaries": [{"index": b["index"], "summary_zh": "摘要"} for b in batch]}
     if batch and batch[0].get("_title_batch"):
         return {"titles": [{"index": b["index"], "title_zh": "中文标题"} for b in batch]}
     return {"blocks": [{"index": b["index"], "translated_text": (

@@ -45,6 +45,15 @@ def article_query(owner):
     )
 
 
+def list_summary(article):
+    """The source summary shared by list serialization and translation."""
+    from myrss.aggregator import stub
+
+    if article.content_source == "web" and article.content_extent == "full" and stub(article.summary):
+        return (article.content_text or "")[:2000]
+    return article.summary
+
+
 def article_json(row, detail=False):
     article, state, subscription = row
     value = {
@@ -54,6 +63,7 @@ def article_json(row, detail=False):
             "feed_id",
             "title",
             "title_zh",
+            "summary_zh",
             "url",
             "author",
             "published_at",
@@ -67,13 +77,12 @@ def article_json(row, detail=False):
             "fulltext_error",
         )
     }
-    from myrss.aggregator import stub
     from myrss.zh_spacing import space_zh_text
 
     value["title_zh"] = space_zh_text(value["title_zh"])
 
-    if article.content_source == "web" and article.content_extent == "full" and stub(article.summary):
-        value["summary"] = (article.content_text or "")[:2000]
+    value["summary_zh"] = space_zh_text(value["summary_zh"])
+    value["summary"] = list_summary(article)
     value.update(
         content_type_label=CONTENT_LABELS.get(article.content_type, article.content_type),
         subscription_id=subscription.id if subscription else None,

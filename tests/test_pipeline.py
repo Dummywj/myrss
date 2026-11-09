@@ -259,6 +259,7 @@ def test_english_article_is_translated_before_publish(db, feed, downloads, monke
     from tests.test_translation import fake_sender
 
     monkeypatch.setattr(pipeline, "api_key", lambda: "fake")
+    monkeypatch.setattr("myrss.translation.limited_request", fake_sender)
     monkeypatch.setattr(
         pipeline, "translator",
         lambda ident, key: __import__("myrss.translation", fromlist=["x"]).translate_one(

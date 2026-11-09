@@ -183,6 +183,7 @@ Authorization: Bearer <token>
     "subscription_id": "sub_01",
     "title": "一篇文章",
     "title_zh": null,
+    "summary_zh": null,
     "url": "https://example.com/posts/1",
     "author": "作者",
     "published_at": "2026-11-01T10:00:00Z",
@@ -194,6 +195,8 @@ Authorization: Bearer <token>
   "next_cursor": "opaque-cursor"
 }
 ```
+
+列表和详情均包含可选、可空的 `summary_zh`（简体中文列表摘要）。客户端优先显示 `summary_zh`，为空时回退到 `summary`。翻译源与列表返回的 `summary` 一致（网页存根可能替换为正文），去除 HTML、折叠空白后仅取约 400 字符，在句子或词边界截断；文章是否为英文由正文、无正文时由摘要判断，不使用标题。英文文章发布前补齐摘要，空摘要不阻塞；非英文文章不生成此字段。管理员使用 `myrss summary-backfill --limit 100` 补齐历史记录，省略 `--limit` 或设为 0 处理全部缺失候选，每批最多 20 条，复用配置的翻译后端及每日预算，批次验证失败后逐条重试。命令幂等，不改变发布或流水线状态，输出 `selected`、`done`、`failed`、`pending` 计数。
 
 列表和详情均包含可选、可空的 `title_zh`（简体中文标题）。`title` 始终保留原文；客户端优先显示 `title_zh`，为空时回退到 `title`。英文标题在发布前完成翻译；中文等非英文标题不生成 `title_zh`。已发布的历史文章可暂为空，管理员使用 `myrss title-backfill --limit 100` 补齐；该命令每批最多 40 条，复用 `MYRSS_TRANSLATION_BACKEND=deepseek|haiku` 与每日预算熔断，重复执行只处理缺失标题，不改变发布状态。省略 `--limit`（或设为 0）表示处理全部候选；JSON 输出 `selected`、`done`、`failed`、`pending` 计数，后两者分别表示批次验证失败与预算耗尽后未处理的数量。
 

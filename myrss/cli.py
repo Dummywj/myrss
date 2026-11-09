@@ -92,6 +92,8 @@ def main():
     translation.add_argument("--limit", type=int, default=0, help="0: all English articles, daily budget applies")
     titles = commands.add_parser("title-backfill", help="Admin: fill missing English title translations")
     titles.add_argument("--limit", type=int, default=0, help="0: all missing titles, daily budget applies")
+    summaries = commands.add_parser("summary-backfill", help="Admin: fill missing Chinese summaries")
+    summaries.add_argument("--limit", type=int, default=0, help="0: all missing summaries")
     retranslate = commands.add_parser("translation-redo", help="Admin: discard and redo translation of given articles")
     retranslate.add_argument("articles", nargs="+")
     retranslate.add_argument("--backup-dir", required=True)
@@ -132,6 +134,15 @@ def main():
         if args.limit < 0:
             parser.error("--limit must be nonnegative")
         print(json.dumps(title_backfill(limit=args.limit)))
+        return
+    if args.command == "summary-backfill":
+        import json
+
+        from myrss.translation import summary_backfill
+
+        if args.limit < 0:
+            parser.error("--limit must be nonnegative")
+        print(json.dumps(summary_backfill(limit=args.limit)))
         return
     if args.command == "translation-redo":
         import json

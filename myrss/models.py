@@ -214,6 +214,7 @@ class Article(Base):
     content_type: Mapped[str | None] = mapped_column(String(64))
     content_html_zh: Mapped[str | None] = mapped_column(Text)
     title_zh: Mapped[str | None] = mapped_column(Text)
+    summary_zh: Mapped[str | None] = mapped_column(Text)
     translation: Mapped[dict | None] = mapped_column(JSON)
     fulltext_error: Mapped[dict | None] = mapped_column(JSON)
     content_extent: Mapped[str | None] = mapped_column(String(16))

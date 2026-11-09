@@ -376,7 +376,7 @@ def translator(ident, key):
 
 
 def step_process(ident):
-    from myrss.translation import english, english_title
+    from myrss.translation import english, english_title, needs_summary
     from myrss.translation_dom import prepare
     from myrss.typography import normalize, normalize_structure
     from myrss.zh_spacing import space_zh_html
@@ -386,6 +386,7 @@ def step_process(ident):
         _, blocks, _ = prepare(article.content_html)
         needs_translation = bool(blocks) and english(blocks)
         needs_title = english_title(article.title) and not article.title_zh
+        translate_summary = needs_summary(article) and not article.summary_zh
         if not needs_translation:
             article.content_html = normalize(article.content_html)
             article.content_html_zh = None
@@ -425,13 +426,25 @@ def step_process(ident):
         if state != "done":
             raise StageFailure({"code": "translation_" + state,
                                 "message": "标题翻译未完成"}, TRANSLATION_RETRY_HOURS)
+    if translate_summary:
+        from myrss.translation import ensure_summary
+
+        key = api_key()
+        if not key:
+            raise Deferred(3600, "translation_unavailable")
+        state = ensure_summary(ident, key)
+        if state == "pending":
+            raise Deferred(3600, "translation_budget_fuse")
+        if state != "done":
+            raise StageFailure({"code": "translation_" + state,
+                                "message": "摘要翻译未完成"}, TRANSLATION_RETRY_HOURS)
     set_stage(ident, "assets_ready", "processed")
 
 
 def publish_violations(article, pending_images):
     import re
 
-    from myrss.translation import english, english_title
+    from myrss.translation import english, english_title, needs_summary
     from myrss.translation_dom import fingerprint, prepare
 
     problems = []
@@ -452,6 +465,8 @@ def publish_violations(article, pending_images):
             problems.append("untranslated")
     if english_title(article.title) and not article.title_zh:
         problems.append("untranslated_title")
+    if needs_summary(article) and not article.summary_zh:
+        problems.append("untranslated_summary")
     if not body_complete(article):
         problems.append("body_incomplete")
     return problems
