@@ -182,6 +182,7 @@ Authorization: Bearer <token>
     "feed_id": "feed_01",
     "subscription_id": "sub_01",
     "title": "一篇文章",
+    "title_zh": null,
     "url": "https://example.com/posts/1",
     "author": "作者",
     "published_at": "2026-11-01T10:00:00Z",
@@ -193,6 +194,8 @@ Authorization: Bearer <token>
   "next_cursor": "opaque-cursor"
 }
 ```
+
+列表和详情均包含可选、可空的 `title_zh`（简体中文标题）。`title` 始终保留原文；客户端优先显示 `title_zh`，为空时回退到 `title`。英文标题在发布前完成翻译；中文等非英文标题不生成 `title_zh`。已发布的历史文章可暂为空，管理员使用 `myrss title-backfill --limit 100` 补齐；该命令每批最多 40 条，复用 `MYRSS_TRANSLATION_BACKEND=deepseek|haiku` 与每日预算熔断，重复执行只处理缺失标题，不改变发布状态。省略 `--limit`（或设为 0）表示处理全部候选；JSON 输出 `selected`、`done`、`failed`、`pending` 计数，后两者分别表示批次验证失败与预算耗尽后未处理的数量。
 
 文章默认按 `(coalesce(is_read,false) ASC, published_at DESC NULLS LAST, id ASC)` 排序；未知发表时间保留 null，first_seen_at 仅用于游标窗口上界，不代替发表时间。limit 默认 50、最多 200。版本 2 游标绑定用户、全部筛选、初始查询上界、状态版本和排序位置；旧格式/非法游标和状态写后沿用的游标统一返回 400 invalid_cursor。客户端状态写成功后应丢弃分页游标、重新加载首屏。后续新文章不会插入当前窗口，但 metadata 时间回填、退订仍可能改变集合，不承诺完整快照。无更多数据返回 next_cursor=null。
 

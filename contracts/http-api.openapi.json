@@ -13020,6 +13020,17 @@
     "schemas": {
       "ArticleDetail": {
         "properties": {
+          "title_zh": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Zh"
+          },
           "fulltext_error": {
             "anyOf": [
               {
@@ -13191,17 +13202,6 @@
             ],
             "title": "Content Html Zh"
           },
-          "title_zh": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Title Zh"
-          },
           "translation": {
             "anyOf": [
               {
@@ -13265,6 +13265,17 @@
       },
       "ArticleOut": {
         "properties": {
+          "title_zh": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Zh"
+          },
           "fulltext_error": {
             "anyOf": [
               {

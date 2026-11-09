@@ -53,6 +53,7 @@ def article_json(row, detail=False):
             "id",
             "feed_id",
             "title",
+            "title_zh",
             "url",
             "author",
             "published_at",
@@ -67,6 +68,9 @@ def article_json(row, detail=False):
         )
     }
     from myrss.aggregator import stub
+    from myrss.zh_spacing import space_zh_text
+
+    value["title_zh"] = space_zh_text(value["title_zh"])
 
     if article.content_source == "web" and article.content_extent == "full" and stub(article.summary):
         value["summary"] = (article.content_text or "")[:2000]

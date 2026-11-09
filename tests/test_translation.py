@@ -33,6 +33,8 @@ def make_article(db, body=HTML):
 
 
 def fake_sender(batch, key):
+    if batch and batch[0].get("_title_batch"):
+        return {"titles": [{"index": b["index"], "title_zh": "中文标题"} for b in batch]}
     return {"blocks": [{"index": b["index"], "translated_text": (
         re.sub(r"(\[\[N\d+\]\]).*?(\[\[/N\d+\]\])", r"\1研究结果及其意义。\2",
                b["source_text"], flags=re.S) if "[[N" in b["source_text"] else "研究结果及其意义。"
@@ -221,9 +223,10 @@ def test_global_budget_across_feeds_and_stale_response(db, monkeypatch):
         return [{**v, 'translated_text': '旧译文'} for v in blocks]
 
     monkeypatch.setattr('myrss.translation.translate_document', changing)
+    monkeypatch.setattr('myrss.translation.limited_request', fake_sender)
     assert run_translation('new', 1, second.feed_id, key='fake')['done'] == 0
     db.refresh(second)
-    assert detail_translation(second) == {'translation': None, 'content_html_zh': None, 'title_zh': None}
+    assert detail_translation(second) == {'translation': None, 'content_html_zh': None, 'title_zh': '中文标题'}
 
 
 def test_provider_preserves_numeric_and_name_labels():
@@ -332,10 +335,11 @@ def test_detail_full_body_status_and_stale_geometry(client, auth, db, monkeypatc
     db.add(article)
     db.commit()
     monkeypatch.setattr('myrss.translation.translate_document', translated_rows)
+    monkeypatch.setattr('myrss.translation.limited_request', fake_sender)
     assert run_translation('unlimited', 0, key='fake')['done'] == 1
     payload = client.get('/api/v1/articles/' + article.id, headers=auth).json()
     assert payload['content_html_zh'] and 'first.png' in payload['content_html_zh']
-    assert payload['title'] == 'English title' and payload['title_zh'] is None
+    assert payload['title'] == 'English title' and payload['title_zh'] == '中文标题'
     assert payload['translation']['status'] == 'done'
     db.refresh(article)
     article.content_html = article.content_html.replace('first.png', 'second.png')
