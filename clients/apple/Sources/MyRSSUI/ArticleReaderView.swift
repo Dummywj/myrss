@@ -18,6 +18,7 @@ struct ArticleReaderView: View {
 
     @ScaledMetric(relativeTo: .title2) private var titleSize = 24.0
     @State private var translationOverride: (id: String, show: Bool)?
+    @State private var chatPresented = false
     @State private var chrome = ReaderChromeTracker()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -50,6 +51,40 @@ struct ArticleReaderView: View {
     }
 
     var body: some View {
+        Group {
+            #if os(macOS)
+            HStack(spacing: 0) {
+                reader.frame(maxWidth: .infinity)
+                if chatPresented {
+                    Divider()
+                    chatPanel.frame(width: 360)
+                }
+            }
+            #else
+            reader.sheet(isPresented: $chatPresented) {
+                chatPanel
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+            }
+            #endif
+        }
+        .toolbar {
+            ToolbarItem {
+                Button { chatPresented.toggle() } label: { Label("问 AI", systemImage: "bubble.left.and.text.bubble.right") }
+                    #if os(macOS)
+                    .keyboardShortcut("j", modifiers: .command)
+                    #endif
+            }
+        }
+    }
+
+    private var chatPanel: some View {
+        ArticleChatPanel(model: model.articles.chatModel(articleID: model.id), close: { chatPresented = false })
+            .id(model.id)
+    }
+
+    @ViewBuilder private var reader: some View {
         let embed = model.article.flatMap { ArticleHTML.videoEmbed(for: $0.url) }
         VStack(spacing: 0) {
             if let detail = model.detail, let html = webHTML(detail, embed: embed) {
@@ -150,7 +185,6 @@ struct ArticleReaderView: View {
         #endif
         #if os(iOS)
         .toolbar { if webMode { readerToolbar } }
-        .toolbar(webMode && !chrome.isVisible ? .hidden : .automatic, for: .navigationBar)
         #endif
         .toolbar { ToolbarItem { Button { showNotes = true } label: { Label("注释", systemImage: "note.text") } } }
         .sheet(isPresented: $showNotes, onDismiss: {

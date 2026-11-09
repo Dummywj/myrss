@@ -17,6 +17,7 @@ public struct APIRequest: Sendable {
     public var contentType: String?
     /// Set only for OPML import. Reused across network retries.
     public var idempotencyKey: String?
+    public var timeoutInterval: TimeInterval?
     public var authenticated: Bool
 
     public init(
@@ -155,7 +156,7 @@ public final class APIClient: Sendable {
     public static func defaultSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 120
+        config.timeoutIntervalForResource = 180
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.urlCache = nil
         config.httpCookieStorage = nil
@@ -165,6 +166,7 @@ public final class APIClient: Sendable {
 
     func urlRequest(for request: APIRequest) -> URLRequest {
         var r = URLRequest(url: endpoint.url(path: request.path, query: request.query))
+        if let timeout = request.timeoutInterval { r.timeoutInterval = timeout }
         r.httpMethod = request.method.rawValue
         r.setValue("application/json, application/problem+json", forHTTPHeaderField: "Accept")
         if request.authenticated {
