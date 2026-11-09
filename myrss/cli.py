@@ -90,6 +90,9 @@ def main():
     translation = commands.add_parser("translation-backfill", help="Admin: translate existing English articles")
     translation.add_argument("--feed-id")
     translation.add_argument("--limit", type=int, default=0, help="0: all English articles, daily budget applies")
+    retranslate = commands.add_parser("translation-redo", help="Admin: discard and redo translation of given articles")
+    retranslate.add_argument("articles", nargs="+")
+    retranslate.add_argument("--backup-dir", required=True)
     mode_command = commands.add_parser("feed-mode")
     mode_command.add_argument("feed")
     mode_command.add_argument("--mode", choices=("rss", "browser"), required=True)
@@ -118,6 +121,13 @@ def main():
         if args.limit < 0:
             parser.error("--limit must be nonnegative")
         print(json.dumps(backfill(feed_id=args.feed_id, limit=args.limit)))
+        return
+    if args.command == "translation-redo":
+        import json
+
+        from myrss.translation import redo
+
+        print(json.dumps(redo(args.articles, args.backup_dir)))
         return
     if args.command == "fulltext-backfill":
         import json

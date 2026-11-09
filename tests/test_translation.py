@@ -550,3 +550,40 @@ def test_cache_usage_settlement(db, monkeypatch, counters, expected_input):
     budgeted_request([{'index': 0, 'source_text': BODY}], 'fake')
     assert db.scalar(select(TranslationBudget)).reserved_usd == pytest.approx(
         (expected_input + 200 * 1.20) / 1_000_000)
+
+
+def test_haiku_backend_parses_fenced_json_and_reports_cost(monkeypatch):
+    import subprocess
+
+    from myrss import translation
+
+    monkeypatch.setenv("MYRSS_TRANSLATION_BACKEND", "haiku")
+    translation.settings.cache_clear()
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append((argv, kwargs["input"]))
+        payload = {"result": '```json\n{"blocks":[{"index":0,"translated_text":"你好"}]}\n```',
+                   "is_error": False, "stop_reason": "end_turn", "total_cost_usd": 0.002}
+        return subprocess.CompletedProcess(argv, 0, json.dumps(payload), "")
+
+    monkeypatch.setattr(translation.subprocess, "run", fake_run)
+    usage = []
+    batch = [{"index": 0, "source_text": "Hello"}]
+    assert translation.request_batch_haiku(batch, "k", usage.append) == {
+        "blocks": [{"index": 0, "translated_text": "你好"}]}
+    assert usage == [{"cost_usd": 0.002}]
+    assert "--tools" in calls[0][0] and "haiku" in calls[0][0]
+    translation.settings.cache_clear()
+
+
+def test_haiku_refusal_is_an_error_not_a_translation(monkeypatch):
+    import subprocess
+
+    from myrss import translation
+
+    payload = {"result": "抱歉，我无法输出全文译文。", "is_error": False, "stop_reason": "end_turn"}
+    monkeypatch.setattr(translation.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(
+        argv, 0, json.dumps(payload), ""))
+    with pytest.raises(ValueError):
+        translation.request_batch_haiku([{"index": 0, "source_text": "Hello"}], "k")

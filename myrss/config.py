@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -11,6 +12,10 @@ class Settings(BaseSettings):
     deepseek_api_key: SecretStr | None = None
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-flash"
+    # "haiku" runs batches through the local Claude CLI, so it only works on hosts that have it.
+    translation_backend: Literal["deepseek", "haiku"] = "deepseek"
+    claude_executable: str = "claude"
+    claude_model: str = "haiku"
     translation_max_articles: int = Field(default=0, ge=0)
     # Safety fuse against runaway retry loops, not a spending target.
     translation_daily_usd: float = Field(default=20.0, ge=0)
