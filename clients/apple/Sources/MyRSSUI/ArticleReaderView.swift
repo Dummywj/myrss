@@ -1,9 +1,18 @@
+import Foundation
 import MyRSSKit
 import SwiftUI
 
 struct ArticleReaderView: View {
     @State private var model: ArticleDetailModel
     let library: LibraryModel
+    @State private var notes: AnnotationsModel
+    @State private var selectionAnchor: AnnotationAnchor?
+    @State private var draft: AnnotationDraft?
+    @State private var zoomImage: ZoomImage?
+    @State private var showNotes = false
+    @State private var targetAnnotation: Annotation?
+    @State private var showEditor = false
+    @State private var savingMark = false
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
 
@@ -33,9 +42,11 @@ struct ArticleReaderView: View {
         return title.isEmpty ? "无标题" : title
     }
 
-    init(id: String, articles: ArticlesModel, library: LibraryModel) {
+    init(id: String, articles: ArticlesModel, library: LibraryModel, targetAnnotation: Annotation? = nil) {
         _model = State(initialValue: ArticleDetailModel(id: id, articles: articles))
         self.library = library
+        _notes = State(initialValue: AnnotationsModel(client: articles.client))
+        _targetAnnotation = State(initialValue: targetAnnotation)
     }
 
     var body: some View {
@@ -55,7 +66,9 @@ struct ArticleReaderView: View {
                 ArticleWebView(id: model.id, html: html, lead: ArticleContent.lead(detail,
                     summary: ArticlePresentation.displaySummary(for: detail.article, showTranslation: showingTranslatedTitle)), embed: embed,
                                baseURL: ArticleHTML.browserURL(model.article?.url),
-                               onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) }) { layout in
+                               onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) },
+                               annotations: notes.items.filter { $0.articleID == model.id }, annotationEnabled: showingTranslation,
+                               targetAnnotation: targetAnnotation, onInteraction: interaction) { layout in
                     if let article = model.article { nativeHeader(article, layout: layout) }
                 }
                 #if os(macOS)
@@ -116,6 +129,13 @@ struct ArticleReaderView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
+            if showingTranslation, let anchor = selectionAnchor {
+                HStack {
+                    Button("下划线") { beginDraft(anchor, style: .underline) }
+                    Button("高亮") { beginDraft(anchor, style: .highlight) }
+                    Button("注释") { beginDraft(anchor, style: .highlight, addNote: true) }
+                }.buttonStyle(.bordered).padding(8).disabled(savingMark)
+            }
             if model.article?.publishedAt != nil {
                 publicationDate
                     .padding(.horizontal, Theme.readerInset).padding(.vertical, 8)
@@ -132,12 +152,70 @@ struct ArticleReaderView: View {
         .toolbar { if webMode { readerToolbar } }
         .toolbar(webMode && !chrome.isVisible ? .hidden : .automatic, for: .navigationBar)
         #endif
+        .toolbar { ToolbarItem { Button { showNotes = true } label: { Label("注释", systemImage: "note.text") } } }
+        .sheet(isPresented: $showNotes, onDismiss: {
+            Task { await notes.load(articleID: model.id) }
+        }) { NotesBrowser(articles: model.articles, library: library, articleID: model.id) }
+        .sheet(isPresented: $showEditor) {
+            if let value = draft { AnnotationEditor(model: notes, articleID: model.id, draft: $draft, value: value) }
+        }
+        #if os(iOS)
+        .fullScreenCover(item: $zoomImage) { ImageZoomView(source: $0.source) }
+        #else
+        .sheet(item: $zoomImage) { ImageZoomView(source: $0.source) }
+        #endif
+        .onAppear {
+            if let targetAnnotation {
+                ReaderWebHost.shared.lastAnnotationJumpID = nil
+
+            }
+        }
+        .onChange(of: showingTranslation) { _, _ in selectionAnchor = nil }
+        .task(id: model.id) {
+            await notes.load(articleID: model.id)
+            while notes.nextCursor != nil, notes.message == nil { await notes.loadMore() }
+            if let targetAnnotation, targetAnnotation.orphaned {
+                draft = AnnotationDraft(existing: targetAnnotation, anchor: targetAnnotation.anchor, style: targetAnnotation.style, note: targetAnnotation.note ?? "")
+                showEditor = true
+            }
+        }
         .onChange(of: model.id) { _, _ in chrome.reset() }
         .task(id: model.articles.detailRevision) {
             model.cancelLoading()
             await model.load()
         }
         .onDisappear { model.cancelLoading(); ReaderWebHost.shared.flushPosition() }
+    }
+
+    private func beginDraft(_ anchor: AnnotationAnchor, style: AnnotationStyle, addNote: Bool = false) {
+        if draft != nil { showEditor = true; return }
+        draft = AnnotationDraft(anchor: anchor, style: style)
+        if addNote { showEditor = true; return }
+        savingMark = true
+        Task {
+            defer { savingMark = false }
+            if await notes.save(articleID: model.id, id: nil, style: style, note: nil, anchor: anchor) {
+                draft = nil; selectionAnchor = nil
+            } else { showEditor = true }
+        }
+    }
+
+    private func interaction(_ value: [String: Any]) {
+        switch value["kind"] as? String {
+        case "image":
+            guard let source = value["source"] as? String, let c = URLComponents(string: source), c.scheme == "myrss-image",
+                  let original = c.queryItems?.first(where: { $0.name == "url" })?.value else { return }
+            zoomImage = ZoomImage(source: ImageVariants.original(original))
+        case "selection":
+            guard showingTranslation else { selectionAnchor = nil; return }
+            selectionAnchor = (value["anchor"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+                .flatMap { try? JSONCoding.decoder().decode(AnnotationAnchor.self, from: $0) }
+        case "annotation":
+            guard showingTranslation, let item = notes.items.first(where: { $0.id == value["id"] as? String }) else { return }
+            if draft == nil { draft = AnnotationDraft(existing: item, anchor: item.anchor, style: item.style, note: item.note ?? "") }
+            showEditor = true
+        default: break
+        }
     }
 
     private var webMode: Bool {

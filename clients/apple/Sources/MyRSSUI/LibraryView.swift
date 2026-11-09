@@ -48,6 +48,7 @@ struct MainView: View {
     @State private var deletion: LibraryDeletion?
     @State private var showImport = false
     @State private var showJobs = false
+    @State private var showNotes = false
     @State private var fileMessage: String?
 
     init(client: APIClient, connection: ConnectionModel, showSettings: Binding<Bool>) {
@@ -81,6 +82,7 @@ struct MainView: View {
             .sheet(item: $editor) { request in
                 LibraryEditorView(request: request, library: library, jobs: jobs)
             }
+            .sheet(isPresented: $showNotes) { NotesBrowser(articles: articles, library: library) }
             .sheet(isPresented: $showJobs) { JobsView(jobs: jobs, library: library) }
             .fileImporter(isPresented: $showImport, allowedContentTypes: importTypes) { result in
                 switch result {
@@ -214,6 +216,7 @@ struct MainView: View {
     }
 
     @ToolbarContentBuilder private var mainToolbar: some ToolbarContent {
+        ToolbarItem { Button { showNotes = true } label: { Label("注释", systemImage: "note.text") } }
         ToolbarItemGroup {
             #if os(macOS)
             Button { openWindow(id: "myrss-settings") } label: { Label("设置", systemImage: "gearshape") }
