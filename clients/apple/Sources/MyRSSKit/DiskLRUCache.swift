@@ -1,0 +1,123 @@
+import CryptoKit
+import Foundation
+
+/// Size-bounded file cache with least-recently-used eviction. One file per key; each file holds a small
+/// tag (a revision or mime type) followed by the payload. Recency is tracked in memory and mirrored to the
+/// file's modification date so it survives a relaunch.
+public actor DiskLRUCache {
+    private struct Item { var size: Int; var used: Date }
+
+    public let directory: URL
+    public let limitBytes: Int
+    private let now: @Sendable () -> Date
+    private var index: [String: Item]?
+
+    public init(directory: URL, limitBytes: Int, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.directory = directory
+        self.limitBytes = limitBytes
+        self.now = now
+    }
+
+    public var totalBytes: Int { loadedIndex().values.reduce(0) { $0 + $1.size } }
+    public var count: Int { loadedIndex().count }
+
+    public func value(forKey key: String) -> (data: Data, tag: String)? {
+        let name = Self.fileName(for: key)
+        guard loadedIndex()[name] != nil else { return nil }
+        let url = directory.appendingPathComponent(name)
+        guard let raw = try? Data(contentsOf: url), let entry = Self.decode(raw) else {
+            discard(name)
+            return nil
+        }
+        touch(name, at: url)
+        return entry
+    }
+
+    /// Tag of a stored entry, without reading its payload into the caller.
+    public func tag(forKey key: String) -> String? { value(forKey: key)?.tag }
+
+    public func insert(_ data: Data, tag: String, forKey key: String) {
+        guard data.count <= limitBytes else { return }
+        let name = Self.fileName(for: key)
+        let url = directory.appendingPathComponent(name)
+        let encoded = Self.encode(data, tag: tag)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try encoded.write(to: url, options: .atomic)
+        } catch { return }
+        var table = loadedIndex()
+        table[name] = Item(size: encoded.count, used: now())
+        index = table
+        try? FileManager.default.setAttributes([.modificationDate: table[name]!.used], ofItemAtPath: url.path)
+        evict()
+    }
+
+    public func remove(key: String) { discard(Self.fileName(for: key)) }
+
+    public func removeAll() {
+        try? FileManager.default.removeItem(at: directory)
+        index = [:]
+    }
+
+    private func evict() {
+        var table = loadedIndex()
+        var total = table.values.reduce(0) { $0 + $1.size }
+        guard total > limitBytes else { return }
+        for (name, item) in table.sorted(by: { $0.value.used < $1.value.used }) {
+            guard total > limitBytes else { break }
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+            table[name] = nil
+            total -= item.size
+        }
+        index = table
+    }
+
+    private func touch(_ name: String, at url: URL) {
+        var table = loadedIndex()
+        let stamp = now()
+        table[name]?.used = stamp
+        index = table
+        try? FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: url.path)
+    }
+
+    private func discard(_ name: String) {
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        var table = loadedIndex()
+        table[name] = nil
+        index = table
+    }
+
+    private func loadedIndex() -> [String: Item] {
+        if let index { return index }
+        var table: [String: Item] = [:]
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
+        for file in files where file.pathExtension == "entry" {
+            let values = try? file.resourceValues(forKeys: Set(keys))
+            table[file.lastPathComponent] = Item(size: values?.fileSize ?? 0, used: values?.contentModificationDate ?? .distantPast)
+        }
+        index = table
+        return table
+    }
+
+    static func fileName(for key: String) -> String {
+        SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".entry"
+    }
+
+    /// Layout: 4-byte big-endian tag length, tag (UTF-8), payload.
+    static func encode(_ data: Data, tag: String) -> Data {
+        let tagBytes = Data(tag.utf8)
+        var length = UInt32(tagBytes.count).bigEndian
+        var out = Data(bytes: &length, count: 4)
+        out.append(tagBytes)
+        out.append(data)
+        return out
+    }
+
+    static func decode(_ raw: Data) -> (data: Data, tag: String)? {
+        guard raw.count >= 4 else { return nil }
+        let length = raw.prefix(4).reduce(0) { ($0 << 8) | Int($1) }
+        guard raw.count >= 4 + length, let tag = String(data: raw.subdata(in: 4..<(4 + length)), encoding: .utf8) else { return nil }
+        return (raw.subdata(in: (4 + length)..<raw.count), tag)
+    }
+}

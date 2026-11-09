@@ -1,0 +1,76 @@
+import Foundation
+import Observation
+
+@MainActor
+@Observable
+public final class ArticleDetailModel {
+    public let id: String
+    public var detail: ArticleDetail? { articles.detail(for: id) }
+    public private(set) var isLoading = false
+    public private(set) var message: String?
+    public let articles: ArticlesModel
+    @ObservationIgnored private var revision = UUID()
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var retryAt: Date?
+
+    public init(id: String, articles: ArticlesModel) {
+        self.id = id
+        self.articles = articles
+    }
+
+    public var article: Article? { articles.knownArticles[id] ?? detail?.article }
+    public var stateMessage: String? { articles.stateMessages[id] }
+
+    public func load() async {
+        guard !isLoading, retryAt.map({ $0 > Date() }) != true else { return }
+        cancelLoading()
+        message = nil
+        if articles.cachedDetail(for: id) != nil { return }
+        let currentRevision = revision
+        let cacheRevision = articles.cacheRevision
+        let detailRevision = articles.detailRevision
+        let stateRevision = articles.stateRevision(for: id)
+        func current(_ model: ArticleDetailModel) -> Bool {
+            model.revision == currentRevision && model.articles.cacheRevision == cacheRevision
+                && model.articles.detailRevision == detailRevision && !Task.isCancelled
+        }
+        isLoading = true
+        message = nil
+        let request = Task { [weak self] in
+            guard let self else { return }
+            defer { if self.revision == currentRevision { self.isLoading = false; self.task = nil } }
+            // A stored copy opens at once; the server is asked again only when its revision may differ.
+            var showingStored = false
+            if let disk = self.articles.client.articleCache, let stored = await disk.load(id: self.id) {
+                guard current(self) else { return }
+                self.articles.cacheStoredDetail(stored.detail)
+                showingStored = true
+                let refreshed = self.articles.refreshedDetails.contains(self.id)
+                if !ArticleDiskCache.needsRefresh(cached: stored, serverRevision: nil, refreshedThisSession: refreshed) { return }
+            }
+            do {
+                let (loaded, raw) = try await self.articles.client.articleWithRaw(id: self.id)
+                guard current(self) else { return }
+                self.articles.refreshedDetails.insert(self.id)
+                if let disk = self.articles.client.articleCache { await disk.save(raw: raw, detail: loaded) }
+                guard current(self) else { return }
+                self.articles.cacheDetail(loaded, stateRevision: stateRevision)
+                self.retryAt = nil
+            } catch {
+                guard current(self) else { return }
+                self.retryAt = ArticlesModel.retryDate(error)
+                // A failed background refresh must not cover the body the reader is already looking at.
+                if !showingStored { self.message = self.articles.describe(error) }
+            }
+        }
+        task = request
+        await withTaskCancellationHandler { await request.value } onCancel: { request.cancel() }
+    }
+
+    public func cancelLoading() {
+        revision = UUID()
+        task?.cancel()
+        task = nil
+        isLoading = false
+    }
+}

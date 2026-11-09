@@ -1,0 +1,69 @@
+import MyRSSKit
+import MyRSSUI
+import SwiftUI
+
+@main
+struct MyRSSApp: App {
+    @State private var connection = ConnectionModel()
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    @NSApplicationDelegateAdaptor(ReaderTerminationDelegate.self) private var terminationDelegate
+    #endif
+
+    var body: some Scene {
+        WindowGroup {
+            #if DEBUG && os(iOS)
+            if ProcessInfo.processInfo.environment["MYRSS_NAVIGATION_PROBE"] == "1" {
+                ReaderNavigationProbe()
+            } else if ProcessInfo.processInfo.environment["MYRSS_RESTORE_PROBE"] == "1" {
+                ReaderRestoreProbe()
+            } else {
+                RootView().environment(connection).task { await connection.load() }
+            }
+            #else
+            RootView()
+                .environment(connection)
+                .task { await connection.load() }
+            #endif
+        }
+        #if os(macOS)
+        .defaultSize(width: 1100, height: 720)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") { openWindow(id: "myrss-update") }
+            }
+            CommandGroup(replacing: .appSettings) {
+                Button("设置…") { openWindow(id: "myrss-settings") }
+                    .keyboardShortcut(",")
+            }
+        }
+        #endif
+
+        #if os(macOS)
+        Window("设置", id: "myrss-settings") {
+            NavigationStack { AppSettingsView() }
+                .environment(connection)
+        }
+        .defaultSize(width: 560, height: 560)
+        .windowResizability(.contentMinSize)
+
+        Window("检查更新", id: "myrss-update") {
+            UpdateView()
+        }
+        .windowResizability(.contentMinSize)
+        #endif
+    }
+}
+
+#if os(macOS)
+@MainActor
+final class ReaderTerminationDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task {
+            await ReaderPositionLifecycle.saveBeforeTermination()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}
+#endif

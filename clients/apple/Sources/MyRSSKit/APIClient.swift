@@ -1,0 +1,274 @@
+import Foundation
+
+public struct HTTPMethod: RawRepresentable, Sendable, Equatable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let get = HTTPMethod(rawValue: "GET")
+    public static let post = HTTPMethod(rawValue: "POST")
+    public static let patch = HTTPMethod(rawValue: "PATCH")
+    public static let delete = HTTPMethod(rawValue: "DELETE")
+}
+
+public struct APIRequest: Sendable {
+    public var method: HTTPMethod
+    public var path: String
+    public var query: [URLQueryItem]
+    public var body: Data?
+    public var contentType: String?
+    /// Set only for OPML import. Reused across network retries.
+    public var idempotencyKey: String?
+    public var authenticated: Bool
+
+    public init(
+        _ method: HTTPMethod, _ path: String, query: [URLQueryItem] = [], body: Data? = nil,
+        contentType: String? = nil, idempotencyKey: String? = nil, authenticated: Bool = true
+    ) {
+        self.method = method
+        self.path = path
+        self.query = query
+        self.body = body
+        self.contentType = contentType
+        self.idempotencyKey = idempotencyKey
+        self.authenticated = authenticated
+    }
+
+    public static func json<Body: Encodable>(
+        _ method: HTTPMethod, _ path: String, body: Body, idempotencyKey: String? = nil
+    ) throws -> APIRequest {
+        let data: Data
+        do { data = try JSONCoding.encoder().encode(body) } catch {
+            throw APIError.decoding("请求编码失败：\(error)")
+        }
+        return APIRequest(
+            method, path, body: data, contentType: "application/json", idempotencyKey: idempotencyKey)
+    }
+
+    /// Network retries are safe for reads and for writes protected by an idempotency key.
+    var isRetrySafe: Bool { method == .get || idempotencyKey != nil }
+}
+
+public struct APIResponse: Sendable {
+    public let data: Data
+    public let http: HTTPURLResponse
+}
+
+public final class APIClient: Sendable {
+    public let endpoint: ServerEndpoint
+    public let requests: RequestControl
+    private let images = ImageCache()
+    /// Persistent stores, present on the app's real client. Image bytes are cached on disk per source URL.
+    public let articleCache: ArticleDiskCache?
+    private let imageDisk: DiskLRUCache?
+    private let token: String
+    private let session: URLSession
+    private let maxNetworkRetries: Int
+    private let retryBaseDelay: Duration
+
+    public init(
+        endpoint: ServerEndpoint, token: String, session: URLSession = APIClient.defaultSession(),
+        maxNetworkRetries: Int = 2, retryBaseDelay: Duration = .milliseconds(500),
+        requests: RequestControl = RequestControl(), articleCache: ArticleDiskCache? = nil, imageCacheDirectory: URL? = nil
+    ) {
+        self.articleCache = articleCache
+        self.imageDisk = imageCacheDirectory.map { DiskLRUCache(directory: $0, limitBytes: 300 * 1024 * 1024) }
+        self.endpoint = endpoint
+        self.token = token
+        self.session = session
+        self.maxNetworkRetries = maxNetworkRetries
+        self.retryBaseDelay = retryBaseDelay
+        self.requests = requests
+    }
+
+    public static func needsImageProxy(_ url: URL) -> Bool {
+        let host = url.host?.lowercased() ?? ""
+        return url.scheme?.lowercased() == "https" && ["hdslb.com", "zhimg.com"].contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    /// Server-stored images (relative `/api/v1/images/...` or the same path on the API host) and CDN images
+    /// use the authenticated API; ordinary images never receive credentials.
+    public func imageData(for source: String) async throws -> (Data, String) {
+        if let cached = await images.value(for: source) { return cached }
+        if let stored = await imageDisk?.value(forKey: source) {
+            await images.insert(stored.data, mime: stored.tag, for: source)
+            return (stored.data, stored.tag)
+        }
+        do {
+            let loaded = try await fetchImage(source)
+            await store(loaded, for: source)
+            return loaded
+        } catch let error as APIError {
+            // A server that rejects `?w=` still serves the original.
+            let original = ImageVariants.original(source)
+            guard original != source, case .server = error else { throw error }
+            let loaded = try await imageData(for: original)
+            await store(loaded, for: source)
+            return loaded
+        }
+    }
+
+    private func store(_ image: (Data, String), for source: String) async {
+        await images.insert(image.0, mime: image.1, for: source)
+        await imageDisk?.insert(image.0, tag: image.1, forKey: source)
+    }
+
+    private func fetchImage(_ source: String) async throws -> (Data, String) {
+        var request: URLRequest
+        let authenticated: Bool
+        if let local = serverImageURL(source) {
+            request = urlRequest(for: APIRequest(.get, "/"))
+            request.url = local
+            authenticated = true
+        } else if let sourceURL = ArticleHTML.browserURL(source) {
+            authenticated = Self.needsImageProxy(sourceURL)
+            request = authenticated
+                ? urlRequest(for: APIRequest(.get, "/api/v1/images/proxy", query: [URLQueryItem(name: "url", value: source)]))
+                : URLRequest(url: sourceURL)
+        } else { throw APIError.transport("无效图片地址") }
+        request.setValue("image/*", forHTTPHeaderField: "Accept")
+        try await requests.check(authenticated: authenticated)
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw APIError.transport("非 HTTP 响应") }
+        guard (200..<300).contains(http.statusCode) else {
+            let error = Self.error(status: http.statusCode, data: data, response: http)
+            if authenticated { await requests.receive(error) }
+            throw error
+        }
+        let mime = http.mimeType ?? ""
+        guard mime.hasPrefix("image/"), data.count <= 20 * 1024 * 1024 else { throw APIError.transport("无效图片响应") }
+        return (data, mime)
+    }
+
+    /// Resolves a server-localized image source against the configured server, or nil for any other source.
+    func serverImageURL(_ source: String) -> URL? {
+        let prefix = endpoint.root.path + ArticleHTML.serverImagePrefix
+        if ArticleHTML.isServerImagePath(source) {
+            guard let c = URLComponents(string: source) else { return nil }
+            return endpoint.url(path: c.path, query: c.queryItems ?? [])
+        }
+        guard let url = ArticleHTML.browserURL(source), let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let root = URLComponents(url: endpoint.root, resolvingAgainstBaseURL: false),
+              c.scheme?.lowercased() == root.scheme, c.host?.lowercased() == root.host, c.port == root.port,
+              c.path.hasPrefix(prefix), !c.path.contains("/../") else { return nil }
+        return url
+    }
+
+    public static func defaultSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 120
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }
+
+    func urlRequest(for request: APIRequest) -> URLRequest {
+        var r = URLRequest(url: endpoint.url(path: request.path, query: request.query))
+        r.httpMethod = request.method.rawValue
+        r.setValue("application/json, application/problem+json", forHTTPHeaderField: "Accept")
+        if request.authenticated {
+            r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let contentType = request.contentType {
+            r.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        }
+        if let key = request.idempotencyKey {
+            r.setValue(key, forHTTPHeaderField: "Idempotency-Key")
+        }
+        r.httpBody = request.body
+        return r
+    }
+
+    public func send(_ request: APIRequest) async throws -> APIResponse {
+        let urlRequest = urlRequest(for: request)
+        var attempt = 0
+        while true {
+            if Task.isCancelled { throw APIError.cancelled }
+            try await requests.check(authenticated: request.authenticated)
+            do {
+                try Task.checkCancellation()
+                let (data, response) = try await session.data(for: urlRequest)
+                guard let http = response as? HTTPURLResponse else {
+                    throw APIError.transport("非 HTTP 响应")
+                }
+                if (200..<300).contains(http.statusCode) {
+                    return APIResponse(data: data, http: http)
+                }
+                let error = Self.error(status: http.statusCode, data: data, response: http)
+                await requests.receive(error)
+                throw error
+            } catch let error as APIError {
+                // Only pure network failures are retried; HTTP errors are returned as-is.
+                let networkFailure: Bool
+                switch error {
+                case .timedOut, .offline, .transport: networkFailure = true
+                default: networkFailure = false
+                }
+                guard networkFailure, request.isRetrySafe, attempt < maxNetworkRetries else { throw error }
+            } catch is CancellationError {
+                throw APIError.cancelled
+            } catch let error as URLError {
+                let mapped = APIError.from(urlError: error)
+                guard mapped.isTransient, request.isRetrySafe, attempt < maxNetworkRetries else { throw mapped }
+            } catch {
+                throw APIError.transport(error.localizedDescription)
+            }
+            attempt += 1
+            do {
+                try await Task.sleep(for: retryBaseDelay * (1 << (attempt - 1)))
+            } catch {
+                throw APIError.cancelled
+            }
+        }
+    }
+
+    public func send<T: Decodable>(_ request: APIRequest, as type: T.Type = T.self) async throws -> T {
+        let response = try await send(request)
+        return try Self.decode(T.self, from: response.data)
+    }
+
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        do {
+            return try JSONCoding.decoder().decode(T.self, from: data)
+        } catch {
+            throw APIError.decoding(String(describing: error))
+        }
+    }
+
+    static func error(status: Int, data: Data, response: HTTPURLResponse) -> APIError {
+        let problem = try? JSONCoding.decoder().decode(ProblemDetails.self, from: data)
+        switch status {
+        case 401:
+            return .unauthorized(problem)
+        case 429:
+            let retryAfter = APIError.parseRetryAfter(response.value(forHTTPHeaderField: "Retry-After"))
+            return .rateLimited(retryAfter: retryAfter, problem)
+        default:
+            return .server(status: status, problem)
+        }
+    }
+}
+
+public enum IdempotencyKey {
+    /// A new key per user-initiated operation; the client reuses it for that operation's retries.
+    public static func make() -> String { UUID().uuidString.lowercased() }
+}
+
+/// Per-connection, bounded memory cache so signing out discards authenticated image data.
+private actor ImageCache {
+    private let cache = NSCache<NSString, CachedImage>()
+    init() { cache.totalCostLimit = 48 * 1024 * 1024 }
+    func value(for key: String) -> (Data, String)? {
+        guard let value = cache.object(forKey: key as NSString) else { return nil }
+        return (value.data, value.mime)
+    }
+    func insert(_ data: Data, mime: String, for key: String) {
+        cache.setObject(CachedImage(data: data, mime: mime), forKey: key as NSString, cost: data.count)
+    }
+}
+private final class CachedImage {
+    let data: Data
+    let mime: String
+    init(data: Data, mime: String) { self.data = data; self.mime = mime }
+}
