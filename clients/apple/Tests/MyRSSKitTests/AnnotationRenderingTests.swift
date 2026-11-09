@@ -27,6 +27,9 @@ struct AnnotationRenderingTests {
             #expect(before == "中文正文Haiku 总结😀结论")
             let marks = try await host.web.evaluateJavaScript("document.getElementById('myrss-annotation-layer').children.length", in: nil, contentWorld: .defaultClient) as? Int
             #expect((marks ?? 0) > 0)
+            // The reader's body * max-width rule must not collapse the overlay's children.
+            let width = try await host.web.evaluateJavaScript("document.getElementById('myrss-annotation-layer').firstElementChild.getBoundingClientRect().width", in: nil, contentWorld: .defaultClient) as? Double
+            #expect((width ?? 0) > 0)
             host.annotationEnabled = false; host.updateAnnotations()
             let after = try await host.web.evaluateJavaScript("document.getElementById('content').textContent", in: nil, contentWorld: .defaultClient) as? String
             let hidden = try await host.web.evaluateJavaScript("document.getElementById('myrss-annotation-layer').children.length", in: nil, contentWorld: .defaultClient) as? Int

@@ -4,6 +4,17 @@
 	classes = {};
 	objectVersion = 77;
 	objects = {
+B20000000000000000000001 = {isa = PBXFileSystemSynchronizedRootGroup; path = UITests; sourceTree = "<group>"; };
+B20000000000000000000002 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = MyRSSUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+B20000000000000000000003 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+B20000000000000000000004 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+B20000000000000000000005 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+B20000000000000000000006 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.0; PRODUCT_BUNDLE_IDENTIFIER = app.myrss.uitests; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_VERSION = 6.0; TARGETED_DEVICE_FAMILY = "1,2"; TEST_TARGET_NAME = MyRSS; }; };
+B20000000000000000000007 = {isa = XCBuildConfiguration; name = Release; buildSettings = {GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.0; PRODUCT_BUNDLE_IDENTIFIER = app.myrss.uitests; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_VERSION = 6.0; TARGETED_DEVICE_FAMILY = "1,2"; TEST_TARGET_NAME = MyRSS; }; };
+B20000000000000000000008 = {isa = XCConfigurationList; buildConfigurations = (B20000000000000000000006, B20000000000000000000007); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+B20000000000000000000009 = {isa = PBXContainerItemProxy; containerPortal = A10000000000000000000010; proxyType = 1; remoteGlobalIDString = A1000000000000000000000D; remoteInfo = MyRSS; };
+B2000000000000000000000A = {isa = PBXTargetDependency; target = A1000000000000000000000D; targetProxy = B20000000000000000000009; };
+B2000000000000000000000B = {isa = PBXNativeTarget; buildConfigurationList = B20000000000000000000008; buildPhases = (B20000000000000000000003, B20000000000000000000004, B20000000000000000000005); buildRules = (); dependencies = (B2000000000000000000000A); fileSystemSynchronizedGroups = (B20000000000000000000001); name = MyRSSUITests; productName = MyRSSUITests; productReference = B20000000000000000000002; productType = "com.apple.product-type.bundle.ui-testing"; };
 
 /* Begin PBXBuildFile section */
 		A10000000000000000000001 /* MyRSSKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000021 /* MyRSSKit */; };
@@ -46,6 +57,7 @@
 		A1000000000000000000000A = {
 			isa = PBXGroup;
 			children = (
+                B20000000000000000000001,
 				A10000000000000000000008 /* App */,
 				A1000000000000000000000B /* Configuration */,
 				A10000000000000000000027 /* Resources */,
@@ -133,7 +145,7 @@
 			productRefGroup = A1000000000000000000000C /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (A1000000000000000000000D /* MyRSS */);
+			targets = (A1000000000000000000000D /* MyRSS */, B2000000000000000000000B);
 		};
 /* End PBXProject section */
 
