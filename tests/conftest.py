@@ -21,7 +21,8 @@ os.environ["MYRSS_DATABASE_URL"] = test_url.render_as_string(hide_password=False
 from myrss.api import app  # noqa: E402
 from myrss.auth import digest  # noqa: E402
 from myrss.db import engine  # noqa: E402
-from myrss.models import ApiToken, Base, User  # noqa: E402
+from myrss.models import ApiToken, Article, Base, Feed, Subscription, User, now  # noqa: E402
+from myrss.translation_dom import fingerprint  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -72,6 +73,25 @@ def auth(db):
     db.add(ApiToken(owner_id=user.id, digest=digest("test-token"), name="test", is_admin=True))
     db.commit()
     return {"Authorization": "Bearer test-token"}
+
+
+@pytest.fixture
+def translated_article(db, auth):
+    """An owned, visible article with a completed translation and AI summary."""
+    owner = db.query(User).filter_by(name="test").one()
+    feed = Feed(feed_url="https://example.com/feed")
+    db.add(feed)
+    db.flush()
+    article = Article(feed_id=feed.id, dedupe_key="one", title="标题", summary="摘要",
+                      content_html="<p>Original</p>", content_html_zh="<p>中文正文</p>",
+                      ai_summary_html="<p>中文总结。</p>",
+                      translation={"fingerprint": fingerprint("<p>Original</p>"),
+                                   "status": "done", "lang": "zh-CN"})
+    db.add(article)
+    db.add(Subscription(owner_id=owner.id, feed_id=feed.id, display_title="feed",
+                        next_refresh_at=now()))
+    db.commit()
+    return article
 
 
 @pytest.fixture(autouse=True)

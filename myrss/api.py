@@ -122,10 +122,6 @@ from myrss.images import router as image_router  # noqa: E402
 
 app.include_router(image_router)
 
-from myrss.annotations import router as annotation_router  # noqa: E402
-
-app.include_router(annotation_router)
-
 from myrss.chat import router as chat_router  # noqa: E402
 
 app.include_router(chat_router)

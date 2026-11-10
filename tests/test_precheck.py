@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 
 import pytest
-from test_browser_worker import browser_sub
+from test_browser_worker import browser_sub, offline_browser_dns  # noqa: F401
 from test_collection import refresh
 
 from myrss.models import Feed, FeedTask

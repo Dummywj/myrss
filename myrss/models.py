@@ -273,6 +273,12 @@ class TranslationBudget(Base):
 
 
 class Annotation(Base):
+    """Archival metadata only: retain existing rows and Alembic schema parity.
+
+    The annotation feature has been removed; no live API uses this mapping.
+    Keep its table and migration history so feature removal never drops user data.
+    """
+
     __tablename__ = "annotations"
     __table_args__ = (
         Index("annotations_owner_created", "owner_id", "created_at"),

@@ -13,8 +13,8 @@ from myrss.models import ApiToken, Article, Feed, FeedTask, User, now
 from myrss.worker import claim_task, execute_task, summarize
 
 
-def rss(count=3, text="Body"):
-    stamp = format_datetime(datetime.now(UTC) + timedelta(seconds=1))
+def rss(count=3, text="Body", published_at=None):
+    stamp = format_datetime(published_at or datetime.now(UTC) + timedelta(seconds=1))
     items = "".join(
         f'<item><pubDate>{stamp}</pubDate><guid>{i}</guid><title>Article {i}</title><link>https://example.com/{i}</link><description><![CDATA[<p>{text}</p><script>alert(1)</script><a href="javascript:alert(1)">bad</a>]]></description></item>'
         for i in range(count)
@@ -138,11 +138,13 @@ def test_recovery_fences_stale_result(client, auth, db):
 
 def test_pagination_and_ownership(client, auth, db):
     subscribe(client, auth)
-    execute_task(claim_task(), lambda *args: result())
+    # Refreshing the fixture must not move existing articles across the cursor's date.
+    published_at = now() + timedelta(seconds=1)
+    execute_task(claim_task(), lambda *args: result(rss(published_at=published_at)))
     first = client.get("/api/v1/articles?limit=2", headers=auth).json()
     # A later insert must not enter the existing pagination window.
     task_job = refresh(client, auth)
-    execute_task(claim_task(), lambda *args: result(rss(4)))
+    execute_task(claim_task(), lambda *args: result(rss(4, published_at=published_at)))
     second = client.get(
         "/api/v1/articles", headers=auth, params={"limit": 2, "cursor": first["next_cursor"]}
     ).json()

@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
-from myrss.annotations import chinese_text, text_content
+from myrss.article_text import chinese_text, text_content
 from myrss.articles import visible_article
 from myrss.auth import DB, Owner
 from myrss.config import settings
