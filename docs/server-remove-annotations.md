@@ -10,6 +10,42 @@ historical migration are retained unchanged apart from the explanatory model doc
 There is no new migration, table drop, data cleanup, credential change or authentication
 change. Alembic must continue to report no new upgrade operations.
 
+## Validation and existing test isolation fixes
+
+- Annotation/chat/foundation regression: **10 passed**. Removed paths return 404, an existing
+  synthetic archival row remains unchanged, no annotation paths/models appear in OpenAPI,
+  and chat still receives Chinese body/summary plus original text.
+- The contract diff removes exactly three paths and five exclusively used schemas; no other
+  OpenAPI content changes. Archival ORM structure is identical after ignoring its docstring;
+  migration and Apple files are unchanged.
+- First full suite: **596 passed, 3 failed**, 147.37 seconds. The failures are existing fixture
+  isolation defects, reproduced against pristine `origin/main` `3528556` archived at
+  `/tmp/myrss-annotation-baseline-v_kxg3b9`, using the same dedicated `myrss_test` database.
+- Baseline reproduction command, with the dedicated test URL privately selected in-process:
+  `.venv/bin/pytest -q --tb=short tests/test_collection.py::test_pagination_and_ownership
+  tests/test_precheck.py::test_skip_completes_without_browser
+  tests/test_precheck.py::test_defer_releases_lease` (use the feature checkout's absolute pytest
+  executable when running from the pristine archive). Result: **1 passed, 2 failed**;
+  both precheck cases reached host DNS and raised `blocked_address` during fixture setup.
+- The baseline pagination case also fails deterministically with
+  `-p pagination_boundary_plugin tests/test_collection.py::test_pagination_and_ownership`.
+  That temporary plugin replaces only `test_collection.datetime.now` with wall time plus
+  two additional seconds on each call. The fixture's refreshed publication dates then
+  advance beyond its existing cursor, producing the original line-149 assertion failure
+  (zero remaining articles). No production clock, SSRF guard or network code is changed.
+- A separate test-only follow-up commit imports the existing offline DNS fixture into
+  precheck tests and supplies a stable publication timestamp across pagination refreshes.
+  All original assertions remain. Targeted collection/precheck/chat/foundation result:
+  **28 passed**, 3.46 seconds.
+- Final full `.venv/bin/pytest -q`: **599 passed**, 147.59 seconds; one existing
+  Starlette/TestClient deprecation warning. The follow-up fixture fixes are separate from
+  feature-removal commit `0ebb031`.
+- Ruff and `git diff --check` pass. Alembic check, after asserting the configured DB is
+  `myrss_test`, reports **No new upgrade operations detected**.
+- Tests mock providers and browser activity; no live model generation or deployed runtime
+  annotation/chat acceptance is claimed. Public authenticated Mac verification and deployment
+  remain with the coordinator after exact `main` SHA review.
+
 ## Read-only production baseline
 
 Observed on 2026-11-10; recheck immediately before deployment:
