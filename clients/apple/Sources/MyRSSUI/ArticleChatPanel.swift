@@ -1,11 +1,17 @@
 import MyRSSKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 struct ArticleChatPanel: View {
     @State var model: ArticleChatModel
     let close: () -> Void
     @State private var operation: Task<Void, Never>?
     @State private var confirmsClear = false
+    #if os(macOS)
+    @State private var draftEditorAnchor = NSView()
+    #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -96,8 +102,16 @@ struct ArticleChatPanel: View {
                 TextField("输入关于本文的问题", text: $model.draft, axis: .vertical)
                     .lineLimit(2...6).textFieldStyle(.roundedBorder)
                     #if os(macOS)
+                    .background(DraftEditorAnchor(view: draftEditorAnchor)
+                        .frame(width: 0, height: 0).accessibilityHidden(true))
                     .onKeyPress(.return, phases: .down) { press in
-                        if press.modifiers.contains(.shift) { return .ignored }
+                        if press.modifiers.contains(.shift) {
+                            // A vertical TextField still commits on Shift+Return by default.
+                            // Use its own window's field editor so insertion preserves the caret/selection.
+                            guard let editor = draftEditorAnchor.window?.firstResponder as? NSTextView else { return .ignored }
+                            editor.insertNewlineIgnoringFieldEditor(nil)
+                            return .handled
+                        }
                         if model.canSend { run { await model.send(reduceMotion: reduceMotion) } }
                         return .handled
                     }
@@ -133,3 +147,12 @@ struct ArticleChatPanel: View {
         model.cancel()
     }
 }
+
+#if os(macOS)
+/// Finds the field editor's owning window without replacing the SwiftUI TextField or its delegate.
+private struct DraftEditorAnchor: NSViewRepresentable {
+    let view: NSView
+    func makeNSView(context: Context) -> NSView { view }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+#endif

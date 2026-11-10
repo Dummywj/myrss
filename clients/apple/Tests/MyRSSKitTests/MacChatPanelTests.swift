@@ -13,144 +13,141 @@ import Testing
 @MainActor
 struct MacChatPanelTests {
     @Test func readerLayoutToolbarToggleAndRealCloseButton() async throws {
-        let host = try await MacChatHost.make()
-        defer { host.close() }
-        #expect(host.field == nil)
-        let closedReader = try #require(host.scrollFrames.first)
-        #expect(abs(closedReader.width - 1100) < 1)
-        try host.capture("01-closed")
+        try await withMacChatHost { host in
+            #expect(host.field == nil)
+            let closedReader = try #require(host.scrollFrames.first)
+            #expect(abs(closedReader.width - 1100) < 1)
+            try host.capture("01-closed")
 
-        try await host.toggleChat()
-        let frames = host.scrollFrames.sorted { $0.minX < $1.minX }
-        #expect(frames.count == 2)
-        let reader = try #require(frames.first)
-        let panel = try #require(frames.last)
-        #expect(abs(panel.width - 360) < 1)
-        #expect(reader.width > 700)
-        #expect(abs(reader.maxX + 1 - panel.minX) < 1)
-        #expect(abs(panel.maxX - 1100) < 1)
-        #expect(host.hasText("第一篇正文，读者与对话同时存在。"))
-        #expect(host.hasText("第一篇旧对话"))
-        print("MAC_CHAT layout reader=\(reader) panel=\(panel)")
-        try host.capture("02-side-panel-360")
+            try await host.toggleChat()
+            let frames = host.scrollFrames.sorted { $0.minX < $1.minX }
+            #expect(frames.count == 2)
+            let reader = try #require(frames.first)
+            let panel = try #require(frames.last)
+            #expect(abs(panel.width - 360) < 1)
+            #expect(reader.width > 700)
+            #expect(abs(reader.maxX + 1 - panel.minX) < 1)
+            #expect(abs(panel.maxX - 1100) < 1)
+            #expect(host.hasText("第一篇正文，读者与对话同时存在。"))
+            #expect(host.hasText("第一篇旧对话"))
+            print("MAC_CHAT layout reader=\(reader) panel=\(panel)")
+            try host.capture("02-side-panel-360")
 
-        try await host.toggleChat()
-        #expect(host.field == nil)
-        #expect(host.scrollFrames.count == 1)
-        #expect(abs(host.scrollFrames[0].width - 1100) < 1)
-        try host.capture("03-toolbar-closed")
-        try await host.toggleChat()
-        try host.pressButton("关闭对话") // The existing SwiftUI close button, never a substitute.
-        try await host.wait("real close button removes panel") { host.field == nil }
-        #expect(host.scrollFrames.count == 1)
-        try host.capture("04-real-close-button")
+            try await host.toggleChat()
+            #expect(host.field == nil)
+            #expect(host.scrollFrames.count == 1)
+            #expect(abs(host.scrollFrames[0].width - 1100) < 1)
+            try host.capture("03-toolbar-closed")
+            try await host.toggleChat()
+            try host.pressButton("关闭对话") // The existing SwiftUI close button, never a substitute.
+            try await host.wait("real close button removes panel") { host.field == nil }
+            #expect(host.scrollFrames.count == 1)
+            try host.capture("04-real-close-button")
+        }
     }
 
     @Test func returnSendsThinkingAndProgressiveAnswer() async throws {
-        let host = try await MacChatHost.make()
-        defer { host.close() }
-        try await host.toggleChat()
-        let question = "用三句话概括本文的主要发现。"
-        try await host.type(question)
-        #expect(try host.buttonEnabled("发送"))
-        try host.key("\r", code: 36)
-        try await host.wait("Return clears draft and shows pending question") {
-            host.field?.stringValue == "" && host.hasText("思考中…") && host.hasText(question)
+        try await withMacChatHost { host in
+            try await host.toggleChat()
+            let question = "用三句话概括本文的主要发现。"
+            try await host.type(question)
+            #expect(try host.buttonEnabled("发送"))
+            try host.key("\r", code: 36)
+            try await host.wait("Return clears draft and shows pending question") {
+                host.field?.stringValue == "" && host.hasText("思考中…") && host.hasText(question)
+            }
+            #expect(await host.backend.questions == [MacChatBackend.Question(article: "mac-a", text: question)])
+            try host.capture("05-return-thinking")
+            await host.backend.releaseAnswers()
+            try await host.wait("answer starts revealing") {
+                let answer = host.answer
+                return answer != nil && !answer!.isEmpty && answer!.count < MacChatBackend.answer.count
+            }
+            let first = try #require(host.answer)
+            #expect(!host.hasText("思考中…"))
+            #expect(host.hasText(question))
+            try host.capture("06-answer-revealing")
+            try await host.wait("visible answer grows") { (host.answer?.count ?? 0) > first.count + 15 }
+            let next = try #require(host.answer)
+            #expect(next.hasPrefix(first))
+            #expect(next.count < MacChatBackend.answer.count)
+            try host.capture("07-answer-more")
+            try await host.wait("reveal completes", seconds: 6) { host.answer == MacChatBackend.answer }
+            #expect(host.field?.stringValue == "")
+            #expect(await host.backend.questions.count == 1)
+            try host.capture("08-answer-complete")
+            print("MAC_CHAT reveal initial=\(first.count) next=\(next.count) complete=\(host.answer?.count ?? 0)")
         }
-        #expect(await host.backend.questions == [MacChatBackend.Question(article: "mac-a", text: question)])
-        try host.capture("05-return-thinking")
-        await host.backend.releaseAnswers()
-        try await host.wait("answer starts revealing") {
-            let answer = host.answer
-            return answer != nil && !answer!.isEmpty && answer!.count < MacChatBackend.answer.count
-        }
-        let first = try #require(host.answer)
-        #expect(!host.hasText("思考中…"))
-        #expect(host.hasText(question))
-        try host.capture("06-answer-revealing")
-        try await host.wait("visible answer grows") { (host.answer?.count ?? 0) > first.count + 15 }
-        let next = try #require(host.answer)
-        #expect(next.hasPrefix(first))
-        #expect(next.count < MacChatBackend.answer.count)
-        try host.capture("07-answer-more")
-        try await host.wait("reveal completes", seconds: 6) { host.answer == MacChatBackend.answer }
-        #expect(host.field?.stringValue == "")
-        #expect(await host.backend.questions.count == 1)
-        try host.capture("08-answer-complete")
-        print("MAC_CHAT reveal initial=\(first.count) next=\(next.count) complete=\(host.answer?.count ?? 0)")
     }
 
-    @Test func shiftReturnDoesNotSendAndNativeEditingPreservesCursor() async throws {
-        let host = try await MacChatHost.make()
-        defer { host.close() }
-        try await host.toggleChat()
-        #expect(try !host.buttonEnabled("发送"))
-        try host.focusDraft()
-        try host.key("\r", code: 36)
-        try await host.pump()
-        #expect(host.field?.stringValue == "")
-        #expect(await host.backend.questions.isEmpty)
+    @Test func shiftReturnInsertsAtCursorWithoutSending() async throws {
+        try await withMacChatHost { host in
+            try await host.toggleChat()
+            #expect(try !host.buttonEnabled("发送"))
+            try host.focusDraft()
+            try host.key("\r", code: 36)
+            try await host.pump()
+            #expect(host.field?.stringValue == "")
+            #expect(await host.backend.questions.isEmpty)
 
-        try await host.type("abcd")
-        let editor = try #require(host.field?.currentEditor() as? NSTextView)
-        editor.setSelectedRange(NSRange(location: 2, length: 0))
-        try host.key("\r", code: 36, modifiers: .shift)
-        try await host.pump()
-        #expect(await host.backend.questions.isEmpty)
-        #expect(!host.hasText("思考中…"))
-        try host.capture("09a-shift-return-routing-gap")
-        // The key's no-send branch is exercised above. In a never-key window AppKit
-        // selects the field instead of interpreting the ignored key as a newline.
-        // Exercise the native field editor command as the closest check; this does
-        // NOT claim that Shift+Return -> newline event routing passed offscreen.
-        print("MAC_CHAT GAP Shift+Return native result=\(editor.string.debugDescription) selection=\(editor.selectedRange()); checking insertNewlineIgnoringFieldEditor separately")
-        editor.setSelectedRange(NSRange(location: 2, length: 0))
-        editor.insertNewlineIgnoringFieldEditor(nil)
-        try await host.wait("native editor inserts newline at the caret") { host.field?.stringValue == "ab\ncd" }
-        #expect(editor.selectedRange() == NSRange(location: 3, length: 0))
-        #expect(await host.backend.questions.isEmpty)
-        try host.capture("09-shift-return-cursor")
+            try await host.type("abcd")
+            let editor = try #require(host.field?.currentEditor() as? NSTextView)
+            editor.setSelectedRange(NSRange(location: 2, length: 0))
+            try host.key("\r", code: 36, modifiers: .shift)
+            try await host.wait("Shift+Return inserts newline at the caret") { host.field?.stringValue == "ab\ncd" }
+            #expect(editor.selectedRange() == NSRange(location: 3, length: 0))
+            #expect(await host.backend.questions.isEmpty)
+            #expect(!host.hasText("思考中…"))
+            try host.capture("09-shift-return-cursor")
 
-        try host.focusDraft()
-        host.field?.currentEditor()?.selectAll(nil)
-        try host.key(String(repeating: "字", count: 2001), code: 0)
-        try await host.wait("2001 characters reach the real binding") { host.field?.stringValue.count == 2001 }
-        #expect(try !host.buttonEnabled("发送"))
-        try host.key("\r", code: 36)
-        try host.pressButton("发送") // A disabled real control must not bypass validation either.
-        try await host.pump()
-        #expect(host.field?.stringValue.count == 2001)
-        #expect(await host.backend.questions.isEmpty)
-        #expect(!host.hasText("思考中…"))
-        try host.capture("10-too-long-cannot-send")
+            editor.setSelectedRange(NSRange(location: 1, length: 3))
+            try host.key("\r", code: 36, modifiers: .shift)
+            try await host.wait("Shift+Return replaces the selection with a newline") { host.field?.stringValue == "a\nd" }
+            #expect(editor.selectedRange() == NSRange(location: 2, length: 0))
+            #expect(await host.backend.questions.isEmpty)
+            try host.capture("09b-shift-return-selection")
+
+            try host.focusDraft()
+            host.field?.currentEditor()?.selectAll(nil)
+            try host.key(String(repeating: "字", count: 2001), code: 0)
+            try await host.wait("2001 characters reach the real binding") { host.field?.stringValue.count == 2001 }
+            #expect(try !host.buttonEnabled("发送"))
+            try host.key("\r", code: 36)
+            try host.pressButton("发送") // A disabled real control must not bypass validation either.
+            try await host.pump()
+            #expect(host.field?.stringValue.count == 2001)
+            #expect(await host.backend.questions.isEmpty)
+            #expect(!host.hasText("思考中…"))
+            try host.capture("10-too-long-cannot-send")
+        }
     }
 
     @Test func switchingArticleLoadsItsConversationAndDropsDraft() async throws {
-        let host = try await MacChatHost.make()
-        defer { host.close() }
-        try await host.toggleChat()
-        #expect(host.hasText("第一篇旧对话"))
-        try await host.type("不应带到另一篇的草稿")
-        // Same route identity boundary as MainView's ArticleReaderView(...).id(articleSelection).
-        // Only navigation input changes; no chat model or state is accessed by the test.
-        host.route.article = "mac-b"
-        try await host.wait("second reader replaces first") { host.hasText("第二篇正文，拥有独立的对话。") }
-        #expect(host.field == nil)
-        try await host.toggleChat()
-        #expect(host.field?.stringValue == "")
-        #expect(host.hasText("第二篇专属对话"))
-        #expect(!host.hasText("第一篇旧对话"))
-        #expect(!host.hasText("不应带到另一篇的草稿"))
-        #expect(await host.backend.historyReads.contains("mac-b"))
-        try host.capture("11-second-article-conversation")
-        host.route.article = "mac-a"
-        try await host.wait("first reader returns") { host.hasText("第一篇正文，读者与对话同时存在。") }
-        try await host.toggleChat()
-        #expect(host.field?.stringValue == "")
-        #expect(host.hasText("第一篇旧对话"))
-        #expect(!host.hasText("第二篇专属对话"))
-        #expect(await host.backend.questions.isEmpty)
-        try host.capture("12-first-article-restored")
+        try await withMacChatHost { host in
+            try await host.toggleChat()
+            #expect(host.hasText("第一篇旧对话"))
+            try await host.type("不应带到另一篇的草稿")
+            // Same route identity boundary as MainView's ArticleReaderView(...).id(articleSelection).
+            // Only navigation input changes; no chat model or state is accessed by the test.
+            host.route.article = "mac-b"
+            try await host.wait("second reader replaces first") { host.hasText("第二篇正文，拥有独立的对话。") }
+            #expect(host.field == nil)
+            try await host.toggleChat()
+            #expect(host.field?.stringValue == "")
+            #expect(host.hasText("第二篇专属对话"))
+            #expect(!host.hasText("第一篇旧对话"))
+            #expect(!host.hasText("不应带到另一篇的草稿"))
+            #expect(await host.backend.historyReads.contains("mac-b"))
+            try host.capture("11-second-article-conversation")
+            host.route.article = "mac-a"
+            try await host.wait("first reader returns") { host.hasText("第一篇正文，读者与对话同时存在。") }
+            try await host.toggleChat()
+            #expect(host.field?.stringValue == "")
+            #expect(host.hasText("第一篇旧对话"))
+            #expect(!host.hasText("第二篇专属对话"))
+            #expect(await host.backend.questions.isEmpty)
+            try host.capture("12-first-article-restored")
+        }
     }
 }
 
@@ -250,15 +247,22 @@ private actor MacChatBackend {
     static func make() async throws -> MacChatHost {
         _ = ReaderWebHost.isolatedForTests()
         let host = try MacChatHost()
-        try await host.wait("reader loads") { host.hasText("第一篇正文，读者与对话同时存在。") }
-        #expect(!host.window.isVisible && !host.window.isKeyWindow && !host.window.isMainWindow)
-        return host
+        do {
+            try await host.wait("reader loads") { host.hasText("第一篇正文，读者与对话同时存在。") }
+            #expect(!host.window.isVisible && !host.window.isKeyWindow && !host.window.isMainWindow)
+            return host
+        } catch {
+            await host.close()
+            throw error
+        }
     }
-    func close() {
+    func close() async {
         window.contentViewController = nil
         window.close()
-        // Release a suspended stub even when an assertion/mutation aborts a test.
-        Task { await backend.releaseAnswers() }
+        // Complete teardown while the caller still owns SharedHostGate: the real
+        // reader's onDisappear flushes ReaderWebHost.shared even for a text-only article.
+        await backend.releaseAnswers()
+        try? await pump()
         fixture.close()
     }
 
@@ -348,6 +352,23 @@ private actor MacChatBackend {
             "\(ax($0, "accessibilityRole") ?? "") \(ax($0, "accessibilityIdentifier") ?? "") \(ax($0, "accessibilityLabel") ?? "") \(ax($0, "accessibilityValue") ?? "") \(ax($0, "accessibilityFrame") ?? "")"
         }.joined(separator: "\n")
         try tree.write(to: output.appendingPathComponent("\(name).ax.txt"), atomically: true, encoding: .utf8)
+    }
+}
+
+/// ArticleReaderView also touches ReaderWebHost.shared in onDisappear. Its store
+/// isolation and complete teardown must therefore coordinate with the existing reader suites.
+@MainActor private func withMacChatHost(_ body: (MacChatHost) async throws -> Void) async throws {
+    try await withSharedHost {
+        let shared = ReaderWebHost.shared
+        let previousPositions = shared.positions
+        defer { shared.positions = previousPositions }
+        let host = try await MacChatHost.make()
+        do { try await body(host) }
+        catch {
+            await host.close()
+            throw error
+        }
+        await host.close()
     }
 }
 
