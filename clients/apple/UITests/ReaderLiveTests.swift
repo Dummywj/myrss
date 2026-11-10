@@ -93,58 +93,6 @@ final class ReaderLiveTests: XCTestCase {
         try shot("07-image-closed")
     }
 
-    @MainActor func testAnnotations() throws {
-        let app = try openReader()
-        let web = app.webViews.firstMatch
-        let body = web.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Stargate Abilene")).firstMatch
-        XCTAssertTrue(body.exists, web.debugDescription)
-        body.doubleTap()
-        if !app.buttons["高亮"].waitForExistence(timeout: 3) { body.press(forDuration: 1.2) }
-        try shot("08-selection-attempt")
-        XCTAssertTrue(app.buttons["高亮"].waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.buttons["高亮"].isHittable)
-        let date = app.staticTexts["2026年11月8日 03:01"]
-        XCTAssertLessThan(app.buttons["高亮"].frame.maxY, date.frame.minY)
-        try shot("08-text-selected")
-        app.buttons["高亮"].tap()
-        let mark = web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "标注：")).firstMatch
-        XCTAssertTrue(mark.waitForExistence(timeout: 10))
-        XCTAssertTrue(mark.isHittable)
-        try shot("08b-after-highlight")
-        // Edit the saved highlight through the annotation panel.
-        app.buttons["注释"].firstMatch.tap()
-        XCTAssertTrue(app.cells.firstMatch.waitForExistence(timeout: 10))
-        app.cells.firstMatch.press(forDuration: 1.2)
-        app.buttons["编辑注释"].tap()
-        let editor = app.textViews["注释内容"]
-        XCTAssertTrue(editor.waitForExistence(timeout: 10))
-        editor.tap(); editor.typeText("Headless UI verification — remove after test")
-        app.buttons["保存"].tap()
-        XCTAssertTrue(app.staticTexts["Headless UI verification — remove after test"].waitForExistence(timeout: 10))
-        try shot("09-annotation-panel")
-        app.buttons["完成"].tap()
-        web.swipeDown(velocity: .fast)
-        app.buttons["查看原文"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["查看译文"].firstMatch.waitForExistence(timeout: 10))
-        let original = web.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Stargate")).firstMatch
-        original.press(forDuration: 1.2)
-        XCTAssertFalse(app.buttons["高亮"].exists)
-        XCTAssertFalse(mark.exists)
-        try shot("10-original-marks-hidden")
-        app.buttons["查看译文"].firstMatch.tap()
-        XCTAssertTrue(body.waitForExistence(timeout: 10))
-        XCTAssertTrue(mark.waitForExistence(timeout: 10))
-        XCTAssertTrue(mark.isHittable)
-        try shot("11-translation-marks-restored")
-        app.buttons["注释"].firstMatch.tap()
-        app.cells.firstMatch.press(forDuration: 1.2)
-        app.buttons["编辑注释"].tap()
-        XCTAssertTrue(app.buttons["删除注释"].waitForExistence(timeout: 10))
-        app.buttons["删除注释"].tap()
-        XCTAssertTrue(app.staticTexts["暂无注释"].waitForExistence(timeout: 10))
-        try shot("11b-test-annotation-deleted")
-    }
-
     @MainActor func testChat() throws {
         let app = try openReader()
         app.buttons["问 AI"].tap()

@@ -195,7 +195,6 @@ private actor MacChatBackend {
             historyReads.append(id)
             return try response(["messages": [message("history-\(id)", role: "user", text: id == "mac-a" ? "第一篇旧对话" : "第二篇专属对话")]])
         }
-        if path == "/api/v1/annotations" { return json(200, #"{"items":[],"next_cursor":null}"#) }
         if path == "/api/v1/articles/\(id)" {
             var detail = try JSONSerialization.jsonObject(with: Data(articleDetailJSON(id: id).utf8)) as! [String: Any]
             detail["title"] = id == "mac-a" ? "第一篇测试文章" : "第二篇测试文章"

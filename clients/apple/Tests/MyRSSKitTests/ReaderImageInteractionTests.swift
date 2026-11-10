@@ -1,0 +1,99 @@
+#if os(macOS)
+import AppKit
+import WebKit
+import Testing
+@testable import MyRSSKit
+@testable import MyRSSUI
+
+@Suite("Reader image and text interactions", .serialized)
+@MainActor
+struct ReaderImageInteractionTests {
+    @Test func linkedImageOpensOnceAfterBodySwapAndTemplateReload() async throws {
+        try await withSharedHost {
+            let host = ReaderWebHost.isolatedForTests()
+            let png = ImageSchemeRegressionTests.png()
+            let fixture = HTTPFixture { _ in
+                (200, ["Content-Type": "image/png"], png)
+            }
+            defer { fixture.close() }
+            host.client = fixture.client
+            var sources: [String] = []
+            var links: [URL] = []
+            host.onImage = { sources.append($0) }
+            host.open = { links.append($0) }
+            defer { host.onImage = { _ in }; host.open = { _ in }; host.client = nil }
+            let window = mount(host)
+            defer { host.web.removeFromSuperview(); _ = window }
+
+            // The first two bodies reuse a document; the third reloads its color template.
+            for (index, dark) in [false, false, true].enumerated() {
+                let marker = "image-body-\(index)"
+                host.apply(.init(id: marker,
+                    html: "<p>\(marker)</p><a href=\"https://example.com/article\"><img src=\"/api/v1/images/\(index).png\"></a>",
+                    baseURL: nil, fontSize: 17, dark: dark), paneWidth: 700)
+                try await wait { (try? await evaluate(host, "document.body.textContent.includes('\(marker)') && window.myrssImageClickInstalled === true")) as? Bool == true }
+                let cancelled = try await evaluate(host, "!document.querySelector('#content img').dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true}))") as? Bool
+                #expect(cancelled == true)
+                try await wait { sources.count == index + 1 }
+                let source = try #require(sources.last)
+                let components = try #require(URLComponents(string: source))
+                #expect(components.scheme == "myrss-image")
+                let proxied = try #require(components.queryItems?.first(where: { $0.name == "url" })?.value)
+                #expect(ImageVariants.original(proxied) == "/api/v1/images/\(index).png")
+                #expect(links.isEmpty, "A linked image opens the viewer instead of its enclosing link")
+            }
+            #expect(sources.count == 3, "Repeated installation must not duplicate click callbacks")
+        }
+    }
+
+    @Test func summaryTextRemainsSelectableAndOrdinaryLinksOpenInBrowser() async throws {
+        try await withSharedHost {
+            let host = ReaderWebHost.isolatedForTests()
+            var links: [URL] = []
+            var images: [String] = []
+            host.open = { links.append($0) }
+            host.onImage = { images.append($0) }
+            defer { host.onImage = { _ in }; host.open = { _ in } }
+            let window = mount(host)
+            defer { host.web.removeFromSuperview(); _ = window }
+            host.apply(.init(id: "text-interactions", html: "<p>中文正文😀</p><section><h2>Haiku 总结</h2><p>总结内容</p></section><a href=\"https://example.com/source\">来源链接</a>",
+                             baseURL: nil, fontSize: 17, dark: false), paneWidth: 700)
+            try await wait { (try? await evaluate(host, "window.myrssImageClickInstalled === true")) as? Bool == true }
+            let selected = try await evaluate(host, """
+                const text = document.querySelector('#content p');
+                const range = document.createRange(); range.selectNodeContents(text);
+                const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
+                selection.toString();
+                """) as? String
+            #expect(selected == "中文正文😀")
+            #expect(try await evaluate(host, "getComputedStyle(document.querySelector('#content p')).webkitUserSelect") as? String != "none")
+            #expect(try await evaluate(host, "document.querySelector('#content h2').textContent") as? String == "Haiku 总结")
+            _ = try await evaluate(host, "document.querySelector('#content a').click(); true")
+            try await wait { !links.isEmpty }
+            #expect(links.map(\.absoluteString) == ["https://example.com/source"])
+            #expect(images.isEmpty)
+            #expect(try await evaluate(host, "document.querySelector('#content h2').textContent") as? String == "Haiku 总结")
+        }
+    }
+
+    private func mount(_ host: ReaderWebHost) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 900, height: 700),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        host.web.frame = window.contentView!.bounds
+        window.contentView!.addSubview(host.web)
+        return window
+    }
+
+    private func evaluate(_ host: ReaderWebHost, _ script: String) async throws -> Any? {
+        try await host.web.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
+    }
+
+    private func wait(_ condition: () async throws -> Bool) async throws {
+        for _ in 0..<100 {
+            if try await condition() { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        Issue.record("Reader interaction did not settle within 10 seconds")
+    }
+}
+#endif
