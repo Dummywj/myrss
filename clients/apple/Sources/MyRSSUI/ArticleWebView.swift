@@ -13,10 +13,7 @@ struct ArticleWebView<Header: View>: View {
     let baseURL: URL?
     /// Reports the content offset (0 at the top) and the largest in-bounds offset, when known.
     var onScroll: (Double, Double?) -> Void = { _, _ in }
-    var annotations: [Annotation] = []
-    var annotationEnabled = false
-    var targetAnnotation: Annotation?
-    var onInteraction: ([String: Any]) -> Void = { _ in }
+    var onImage: (String) -> Void = { _ in }
     @ViewBuilder let header: (ReaderLayout) -> Header
     @Environment(ConnectionModel.self) private var connection
     @Environment(\.colorScheme) private var colorScheme
@@ -31,7 +28,7 @@ struct ArticleWebView<Header: View>: View {
                 HTMLWebView(host: host,
                             content: ReaderWebContent(id: id, html: html, lead: lead, embed: embed, baseURL: baseURL,
                                                       fontSize: fontSize, dark: colorScheme == .dark),
-                            annotations: annotations, annotationEnabled: annotationEnabled, targetAnnotation: targetAnnotation, onInteraction: onInteraction, paneWidth: layout.width, client: connection.client, open: { openURL($0) }, onScroll: onScroll)
+                            onImage: onImage, paneWidth: layout.width, client: connection.client, open: { openURL($0) }, onScroll: onScroll)
                     .frame(width: viewport.size.width, height: viewport.size.height)
                     .accessibilityLabel("文章正文")
                 HeaderOverlay(scroll: host.scroll, host: host) { header(layout) }
@@ -63,10 +60,7 @@ private struct HeaderOverlay<Content: View>: View {
 private struct HTMLWebView {
     let host: ReaderWebHost
     let content: ReaderWebContent
-    let annotations: [Annotation]
-    let annotationEnabled: Bool
-    let targetAnnotation: Annotation?
-    let onInteraction: ([String: Any]) -> Void
+    let onImage: (String) -> Void
     let paneWidth: Double
     let client: APIClient?
     let open: (URL) -> Void
@@ -76,15 +70,8 @@ private struct HTMLWebView {
         host.client = client
         host.open = open
         host.onScroll = onScroll
-        host.onInteraction = onInteraction
-        host.annotations = annotations
-        host.annotationEnabled = annotationEnabled
-        if let targetAnnotation, host.lastAnnotationJumpID != targetAnnotation.id {
-            host.lastAnnotationJumpID = targetAnnotation.id
-            host.pendingAnnotationJump = targetAnnotation.anchor
-        }
+        host.onImage = onImage
         host.apply(content, paneWidth: paneWidth)
-        host.updateAnnotations()
     }
 }
 
