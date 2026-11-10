@@ -48,7 +48,9 @@ struct ColumnWidthsTests {
         window.isReleasedWhenClosed = false   // ARC owns it; the default would release it a second time on close()
         window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
         window.contentView = hosting
-        window.orderFront(nil)
+        // Layout the hidden window without interrupting the user’s desktop.
+        window.displayIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
         return window
     }
 
