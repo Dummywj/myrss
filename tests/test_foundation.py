@@ -1,6 +1,6 @@
 from sqlalchemy import select
 
-from myrss.models import ApiToken, WorkerHeartbeat, now
+from myrss.models import Annotation, ApiToken, User, WorkerHeartbeat, now
 from myrss.worker import heartbeat
 
 
@@ -47,3 +47,25 @@ def test_committed_openapi_matches_runtime(client):
 
     schema = Path(__file__).resolve().parents[1] / "contracts/http-api.openapi.json"
     assert json.loads(schema.read_text()) == client.get("/openapi.json").json()
+
+
+def test_removed_annotation_api_preserves_archived_data(client, db, auth, translated_article):
+    owner = db.scalar(select(User).where(User.name == "test"))
+    anchor = {"quote": "中文正文", "prefix": "", "suffix": "", "start": 0, "end": 4}
+    archived = Annotation(owner_id=owner.id, article_id=translated_article.id,
+                          style="underline", note="保留笔记", anchor=anchor)
+    db.add(archived)
+    db.commit()
+    for method, path in (
+        ("get", "/api/v1/annotations"),
+        ("post", f"/api/v1/articles/{translated_article.id}/annotations"),
+        ("patch", f"/api/v1/annotations/{archived.id}"),
+        ("delete", f"/api/v1/annotations/{archived.id}"),
+    ):
+        assert client.request(method, path, headers=auth, json={}).status_code == 404
+    db.refresh(archived)
+    assert archived.note == "保留笔记"
+    assert archived.anchor == anchor
+    spec = client.get("/openapi.json").json()
+    assert not any("annotation" in path.lower() for path in spec["paths"])
+    assert not any("annotation" in name.lower() for name in spec["components"]["schemas"])

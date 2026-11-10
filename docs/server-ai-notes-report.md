@@ -1,5 +1,9 @@
 # Server AI notes implementation evidence
 
+Historical implementation report: the annotation feature described below has since been
+removed from the server API and OpenAPI contract. Existing annotation rows and the original
+migration chain remain as archival data; article summaries and chat remain supported.
+
 Branch: `feat/server-ai-notes`, based on `origin/main` at `2704d7140c6f8910177ca1b1505f4d8100ab8897`.
 No production checkout, container, data, or configuration was changed.
 
