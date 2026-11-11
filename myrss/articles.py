@@ -39,7 +39,11 @@ def article_query(owner, *, subscription_id=None, group_ids=None):
             or_(
                 Subscription.feed_id == Article.feed_id,
                 Subscription.feed_id.in_(
-                    select(ArticleFeed.feed_id).where(ArticleFeed.article_id == Article.id)
+                    # Must correlate to the outer article; otherwise this adds
+                    # its own articles table and every subscription matches.
+                    select(ArticleFeed.feed_id)
+                    .where(ArticleFeed.article_id == Article.id)
+                    .correlate(Article)
                 ),
             ),
         )

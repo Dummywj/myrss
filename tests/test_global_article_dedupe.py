@@ -99,6 +99,31 @@ def test_article_list_filters_deduplicate_group_bindings(client, auth, db):
         assert len(filtered) == 1 and filtered[0]["id"] == grouped[0]["id"]
 
 
+def test_article_list_filters_exclude_other_groups_and_subscriptions(client, auth, db):
+    subs = []
+    for name in ("alpha", "beta"):
+        group = client.post("/api/v1/groups", headers=auth, json={"name": name}).json()
+        sub = client.post(
+            "/api/v1/subscriptions",
+            headers=auth,
+            json={"feed_url": f"https://example.com/{name}.xml", "group_id": group["id"]},
+        ).json()
+        db.get(Feed, sub["feed_id"]).collect_since = None
+        assert store_entries(db, sub["feed_id"], [entry(f"https://example.com/{name}", name)]) == 1
+        subs.append((group, sub))
+    db.commit()
+
+    def listed(**params):
+        return client.get("/api/v1/articles", headers=auth, params=params).json()["items"]
+
+    everything = listed()
+    assert {item["subscription_id"] for item in everything} == {sub["id"] for _, sub in subs}
+    for group, sub in subs:
+        for items in (listed(group_id=group["id"]), listed(subscription_id=sub["id"])):
+            assert [item["feed_id"] for item in items] == [sub["feed_id"]]
+            assert items[0]["subscription_id"] == sub["id"]
+
+
 def test_dedupe_merges_state_images_and_feed_bindings(db, client, auth):
     first = subscribe(client, auth)
     second = subscribe(client, auth, url="https://example.com/second.xml")
