@@ -1,11 +1,11 @@
 """Explicit administrator backfill; never invoked by API reads or startup."""
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from myrss.db import engine
 from myrss.fulltext import extractor, summary_candidate, summary_candidate_filter
-from myrss.models import Article
+from myrss.models import Article, ArticleFeed
 
 
 def backfill(*, feed_id=None, limit=100):
@@ -16,7 +16,12 @@ def backfill(*, feed_id=None, limit=100):
             .order_by(Article.first_seen_at, Article.id)
         )
         if feed_id:
-            query = query.where(Article.feed_id == feed_id)
+            query = query.where(
+                or_(
+                    Article.feed_id == feed_id,
+                    Article.id.in_(select(ArticleFeed.article_id).where(ArticleFeed.feed_id == feed_id)),
+                )
+            )
         ids = []
         for article in db.scalars(query).yield_per(100):
             if summary_candidate(article.__dict__):

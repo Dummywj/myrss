@@ -431,23 +431,31 @@ def collection_watermark(db, feed_id, *, browser=False):
 def store_entries(db, feed_id, entries, *, match_url=False):
     from sqlalchemy import update
 
+    from myrss.article_identity import canonical_url
     from myrss.browser_dates import valid_publication
-    from myrss.models import Article, uid
+    from myrss.models import Article, ArticleFeed, uid
+
+    # Collection workers lock individual feeds; this lock serializes the
+    # cross-feed identity check so two feeds cannot create the same URL at once.
+    db.execute(text("SELECT pg_advisory_xact_lock(726202611)"))
 
     watermark = collection_watermark(db, feed_id, browser=match_url)
     since = db.scalar(select(Feed.collect_since).where(Feed.id == feed_id))
-    from myrss.browser_content import content_identity
+    # URL identity is global.  The association row below keeps an article
+    # visible in every board that observed it while Article.feed_id remains the
+    # legacy primary feed column.
+    known_articles = {
+        canonical_url(a.url): a
+        for a in db.scalars(select(Article).where(Article.url.is_not(None)))
+        if canonical_url(a.url)
+    }
 
-    known_articles = (
-        {
-            content_identity(a.url): a
-            for a in db.scalars(
-                select(Article).where(Article.feed_id == feed_id, Article.url.is_not(None))
-            )
-        }
-        if match_url
-        else {}
-    )
+    def attach(article):
+        db.execute(
+            insert(ArticleFeed).values(id=uid(), article_id=article.id, feed_id=feed_id)
+            .on_conflict_do_nothing(index_elements=["article_id", "feed_id"])
+        )
+
     new_count = 0
     for entry in entries:
         date = entry.get("published_at")
@@ -463,9 +471,21 @@ def store_entries(db, feed_id, entries, *, match_url=False):
                 or not (entry.get("browser_metadata") or {}).get("publication_verified")
             ):
                 raise ValueError("Unverified browser publication date")
-        if match_url and entry["url"]:
-            existing = known_articles.get(content_identity(entry["url"]))
+        if entry.get("url"):
+            existing = known_articles.get(canonical_url(entry["url"]))
             if existing:
+                attach(existing)
+                if not existing.canonical_url:
+                    existing.canonical_url = canonical_url(entry["url"])
+                if not match_url:
+                    # RSS entries may carry a different GUID in another feed;
+                    # merge only safe metadata and never downgrade a full body.
+                    db.execute(
+                        update(Article)
+                        .where(Article.id == existing.id)
+                        .values(**preserve_extracted_body(db, existing.feed_id, entry))
+                    )
+                    continue
                 # Preserve the original GUID identity, article ID and all user state.
                 old_metadata = existing.browser_metadata or {}
                 old_date = existing.published_at
@@ -547,13 +567,18 @@ def store_entries(db, feed_id, entries, *, match_url=False):
             # it is newer than an established boundary; first collection may retain null.
             if watermark and (date is None or date < watermark):
                 continue
-        stmt = insert(Article).values(id=uid(), feed_id=feed_id, **entry)
+        values = {**entry, "canonical_url": canonical_url(entry.get("url"))}
+        stmt = insert(Article).values(id=uid(), feed_id=feed_id, **values)
         inserted = db.scalar(
             stmt.on_conflict_do_nothing(
                 index_elements=["feed_id", "dedupe_key"],
             ).returning(Article.id)
         )
         if inserted:
+            article = db.get(Article, inserted)
+            attach(article)
+            if article and article.canonical_url:
+                known_articles[article.canonical_url] = article
             new_count += 1
         else:
             db.execute(

@@ -17,7 +17,7 @@ from urllib.request import Request, urlopen
 
 from langdetect import DetectorFactory, LangDetectException, detect_langs
 from lxml import html
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session
 
 from myrss.config import settings
@@ -702,7 +702,14 @@ def run_translation(run_id, limit, feed_id=None, key=None):
             with Session(engine()) as db:
                 query = select(Article.id).order_by(Article.first_seen_at.desc(), Article.id)
                 if feed_id:
-                    query = query.where(Article.feed_id == feed_id)
+                    from myrss.models import ArticleFeed
+
+                    query = query.where(
+                        or_(
+                            Article.feed_id == feed_id,
+                            Article.id.in_(select(ArticleFeed.article_id).where(ArticleFeed.feed_id == feed_id)),
+                        )
+                    )
                 identifiers = list(db.scalars(query))
                 db.rollback()
                 for ident in identifiers:

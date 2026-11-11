@@ -1,11 +1,11 @@
 """Bounded metadata repair; explicit IDs, preserved article identities and user states."""
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
 from myrss.agent_contract import Policy
 from myrss.browser_content import article_entries, content_identity
 from myrss.browser_runner import make_task, run_browser
-from myrss.models import Article, Feed, Subscription
+from myrss.models import Article, ArticleFeed, Feed, Subscription
 from myrss.worker import store_entries
 
 
@@ -18,7 +18,18 @@ def backfill_batch(
     if not feed or feed.collection_mode != "browser":
         raise ValueError("Expected browser feed")
     articles = list(
-        db.scalars(select(Article).where(Article.feed_id == feed.id, Article.id.in_(article_ids)))
+        db.scalars(
+            select(Article)
+            .where(
+                Article.id.in_(article_ids),
+                or_(
+                    Article.feed_id == feed.id,
+                    Article.id.in_(
+                        select(ArticleFeed.article_id).where(ArticleFeed.feed_id == feed.id)
+                    ),
+                ),
+            )
+        )
     )
     if len(articles) != len(article_ids) or any(not article.url for article in articles):
         raise ValueError("Every requested ID must belong to the feed and have a URL")

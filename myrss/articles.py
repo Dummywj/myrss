@@ -8,7 +8,7 @@ from sqlalchemy.dialects.postgresql import insert
 from myrss.auth import DB, Owner
 from myrss.display import CONTENT_LABELS
 from myrss.errors import Problem
-from myrss.models import Article, ArticleState, Group, Subscription, now, uid
+from myrss.models import Article, ArticleFeed, ArticleState, Group, Subscription, now, uid
 from myrss.routes import Limit, Write
 from myrss.schemas import ArticleDetail, ArticleOut, Page, StateOut
 from myrss.service import cursor_decode, cursor_encode, lock_owner, owned
@@ -29,20 +29,42 @@ class StatePatch(Write):
         return self
 
 
-def article_query(owner):
+def article_query(owner, *, one_subscription=False):
     # Clients only ever see articles that completed the whole pipeline.
-    return (
+    query = (
         select(Article, ArticleState, Subscription)
         .outerjoin(
             ArticleState,
             and_(ArticleState.article_id == Article.id, ArticleState.owner_id == owner),
         )
+        .outerjoin(ArticleFeed, ArticleFeed.article_id == Article.id)
         .outerjoin(
             Subscription,
-            and_(Subscription.feed_id == Article.feed_id, Subscription.owner_id == owner),
+            and_(
+                Subscription.owner_id == owner,
+                Subscription.feed_id == func.coalesce(ArticleFeed.feed_id, Article.feed_id),
+            ),
         )
         .where(Article.stage == "published")
     )
+    if one_subscription:
+        chosen = (
+            select(func.min(Subscription.id))
+            .select_from(Subscription)
+            .where(
+                Subscription.owner_id == owner,
+                or_(
+                    Subscription.feed_id == Article.feed_id,
+                    Subscription.feed_id.in_(
+                        select(ArticleFeed.feed_id).where(ArticleFeed.article_id == Article.id)
+                    ),
+                ),
+            )
+            .correlate(Article)
+            .scalar_subquery()
+        )
+        query = query.where(or_(Subscription.id == chosen, Subscription.id.is_(None)))
+    return query
 
 
 def list_summary(article):
@@ -128,7 +150,7 @@ def articles(
 ):
     if subscription_id and group_id:
         raise Problem(422, "conflicting_filters", "订阅与分组筛选不能同时使用")
-    stmt = article_query(owner)
+    stmt = article_query(owner, one_subscription=not subscription_id and not group_id)
     if is_starred is True:
         stmt = stmt.where(ArticleState.is_starred.is_(True))
     else:

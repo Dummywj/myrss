@@ -197,6 +197,9 @@ class Article(Base):
     )
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     feed_id: Mapped[str] = mapped_column(ForeignKey("feeds.id"), index=True)
+    # The first feed that observed the article is retained for backwards
+    # compatibility.  ArticleFeed contains the complete set of feeds.
+    canonical_url: Mapped[str | None] = mapped_column(Text, index=True)
     dedupe_key: Mapped[str] = mapped_column(String(64))
     title: Mapped[str] = mapped_column(Text)
     url: Mapped[str | None] = mapped_column(Text)
@@ -226,6 +229,18 @@ class Article(Base):
     first_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stage_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     published_to_clients_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ArticleFeed(Base):
+    """Associates one globally deduplicated article with every observing feed."""
+
+    __tablename__ = "article_feeds"
+    __table_args__ = (UniqueConstraint("article_id", "feed_id"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    article_id: Mapped[str] = mapped_column(
+        ForeignKey("articles.id", ondelete="CASCADE"), index=True
+    )
+    feed_id: Mapped[str] = mapped_column(ForeignKey("feeds.id", ondelete="CASCADE"), index=True)
 
 
 class ArticleImage(Base):

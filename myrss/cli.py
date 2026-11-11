@@ -1,6 +1,8 @@
 import argparse
+import json
 import logging
 import secrets
+from datetime import datetime
 
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -82,6 +84,18 @@ def main():
     commands.add_parser("browser-worker", help="Opt-in host worker using Codex gpt-6.1-sol and existing Chrome")
     commands.add_parser("status")
     commands.add_parser("cleanup")
+    dedupe = commands.add_parser("article-dedupe", help="Admin: preview or merge global URL duplicates")
+    dedupe.add_argument("--apply", action="store_true", help="Commit the merge; preview is the default")
+    dedupe.add_argument("--limit", type=int, default=0)
+    article_import = commands.add_parser(
+        "article-import", help="Admin: idempotently add one reviewed article to a subscription"
+    )
+    article_import.add_argument("--subscription-id", required=True)
+    article_import.add_argument("--url", required=True)
+    article_import.add_argument("--title", required=True)
+    article_import.add_argument("--body-file", required=True)
+    article_import.add_argument("--summary", default="")
+    article_import.add_argument("--published-at")
     commands.add_parser("pipeline-report", help="Admin: article counts by group and stage")
     commands.add_parser("pipeline-run", help="Admin: advance every due article, then exit")
     fulltext = commands.add_parser("fulltext-backfill", help="Explicitly extract existing summary-only articles")
@@ -114,6 +128,31 @@ def main():
     ai_summary.add_argument("--article", action="append", required=True)
     ai_summary.add_argument("--force", action="store_true")
     args = parser.parse_args()
+    if args.command == "article-dedupe":
+        from myrss.article_dedupe import dedupe
+
+        if args.limit < 0:
+            parser.error("--limit must be nonnegative")
+        print(json.dumps(dedupe(dry_run=not args.apply, limit=args.limit), ensure_ascii=False))
+        return
+    if args.command == "article-import":
+        from myrss.article_dedupe import add_article
+
+        try:
+            published_at = datetime.fromisoformat(args.published_at) if args.published_at else None
+            with open(args.body_file, encoding="utf-8") as body:
+                result = add_article(
+                    subscription_id=args.subscription_id,
+                    url=args.url,
+                    title=args.title,
+                    body_html=body.read(),
+                    summary=args.summary,
+                    published_at=published_at,
+                )
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=False))
+        return
     if args.command == "ai-summary":
         import json
 
