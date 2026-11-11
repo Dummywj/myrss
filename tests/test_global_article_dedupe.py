@@ -46,6 +46,39 @@ def test_same_url_across_feeds_is_one_article_and_visible_once(client, auth, db)
     assert len(listed["items"]) == 1
 
 
+def test_article_list_filters_deduplicate_group_bindings(client, auth, db):
+    group = client.post("/api/v1/groups", headers=auth, json={"name": "Shared"}).json()
+    first = client.post(
+        "/api/v1/subscriptions",
+        headers=auth,
+        json={"feed_url": "https://example.com/group-one.xml", "group_id": group["id"]},
+    ).json()
+    second = client.post(
+        "/api/v1/subscriptions",
+        headers=auth,
+        json={"feed_url": "https://example.com/group-two.xml", "group_id": group["id"]},
+    ).json()
+    for feed_id in (first["feed_id"], second["feed_id"]):
+        db.get(Feed, feed_id).collect_since = None
+    url = "https://example.com/shared-story"
+    assert store_entries(db, first["feed_id"], [entry(url)]) == 1
+    assert store_entries(db, second["feed_id"], [entry(url, key="second-guid")]) == 0
+    db.commit()
+
+    grouped = client.get(
+        "/api/v1/articles", headers=auth, params={"group_id": group["id"]}
+    ).json()["items"]
+    assert len(grouped) == 1
+    assert grouped[0]["subscription_id"] in {first["id"], second["id"]}
+    for subscription in (first, second):
+        filtered = client.get(
+            "/api/v1/articles",
+            headers=auth,
+            params={"subscription_id": subscription["id"]},
+        ).json()["items"]
+        assert len(filtered) == 1 and filtered[0]["id"] == grouped[0]["id"]
+
+
 def test_dedupe_merges_state_images_and_feed_bindings(db, client, auth):
     first = subscribe(client, auth)
     second = subscribe(client, auth, url="https://example.com/second.xml")

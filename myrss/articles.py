@@ -29,41 +29,41 @@ class StatePatch(Write):
         return self
 
 
-def article_query(owner, *, one_subscription=False):
+def article_query(owner, *, subscription_id=None, group_ids=None):
     # Clients only ever see articles that completed the whole pipeline.
+    chosen_subscription = (
+        select(func.min(Subscription.id))
+        .select_from(Subscription)
+        .where(
+            Subscription.owner_id == owner,
+            or_(
+                Subscription.feed_id == Article.feed_id,
+                Subscription.feed_id.in_(
+                    select(ArticleFeed.feed_id).where(ArticleFeed.article_id == Article.id)
+                ),
+            ),
+        )
+        .correlate(Article)
+    )
+    if subscription_id:
+        chosen_subscription = chosen_subscription.where(Subscription.id == subscription_id)
+    if group_ids is not None:
+        chosen_subscription = chosen_subscription.where(Subscription.group_id.in_(group_ids))
+    chosen_subscription = chosen_subscription.scalar_subquery()
     query = (
         select(Article, ArticleState, Subscription)
         .outerjoin(
             ArticleState,
             and_(ArticleState.article_id == Article.id, ArticleState.owner_id == owner),
         )
-        .outerjoin(ArticleFeed, ArticleFeed.article_id == Article.id)
         .outerjoin(
             Subscription,
-            and_(
-                Subscription.owner_id == owner,
-                Subscription.feed_id == func.coalesce(ArticleFeed.feed_id, Article.feed_id),
-            ),
+            Subscription.id == chosen_subscription,
         )
         .where(Article.stage == "published")
     )
-    if one_subscription:
-        chosen = (
-            select(func.min(Subscription.id))
-            .select_from(Subscription)
-            .where(
-                Subscription.owner_id == owner,
-                or_(
-                    Subscription.feed_id == Article.feed_id,
-                    Subscription.feed_id.in_(
-                        select(ArticleFeed.feed_id).where(ArticleFeed.article_id == Article.id)
-                    ),
-                ),
-            )
-            .correlate(Article)
-            .scalar_subquery()
-        )
-        query = query.where(or_(Subscription.id == chosen, Subscription.id.is_(None)))
+    if subscription_id or group_ids is not None:
+        query = query.where(Subscription.id.is_not(None))
     return query
 
 
@@ -150,7 +150,17 @@ def articles(
 ):
     if subscription_id and group_id:
         raise Problem(422, "conflicting_filters", "订阅与分组筛选不能同时使用")
-    stmt = article_query(owner, one_subscription=not subscription_id and not group_id)
+    descendants = None
+    if group_id:
+        owned(db, Group, group_id, owner)
+        groups = list(db.scalars(select(Group).where(Group.owner_id == owner)))
+        descendants = {group_id}
+        while True:
+            expanded = descendants | {g.id for g in groups if g.parent_id in descendants}
+            if expanded == descendants:
+                break
+            descendants = expanded
+    stmt = article_query(owner, subscription_id=subscription_id, group_ids=descendants)
     if is_starred is True:
         stmt = stmt.where(ArticleState.is_starred.is_(True))
     else:
@@ -161,17 +171,6 @@ def articles(
         stmt = stmt.where(func.coalesce(ArticleState.is_read, False) == is_read)
     if subscription_id:
         owned(db, Subscription, subscription_id, owner)
-        stmt = stmt.where(Subscription.id == subscription_id)
-    if group_id:
-        owned(db, Group, group_id, owner)
-        groups = list(db.scalars(select(Group).where(Group.owner_id == owner)))
-        descendants = {group_id}
-        while True:
-            expanded = descendants | {g.id for g in groups if g.parent_id in descendants}
-            if expanded == descendants:
-                break
-            descendants = expanded
-        stmt = stmt.where(Subscription.group_id.in_(descendants))
     binding = [owner, "articles", subscription_id, group_id, is_read, is_starred]
     last = cursor_decode(cursor, binding)
     state_version = db.scalar(
