@@ -1,3 +1,5 @@
+import json
+import sys
 from datetime import timedelta
 
 from sqlalchemy import func, select
@@ -7,6 +9,24 @@ from myrss.article_dedupe import add_article, dedupe
 from myrss.article_identity import canonical_url
 from myrss.models import Article, ArticleFeed, ArticleImage, ArticleState, Feed, Subscription, now
 from myrss.worker import store_entries
+
+
+def test_article_dedupe_cli_outputs_report(monkeypatch, capsys):
+    from myrss import cli
+
+    calls = {}
+
+    def fake_dedupe(*, dry_run, limit):
+        calls.update(dry_run=dry_run, limit=limit)
+        return {"scanned": 2, "merged": 1}
+
+    monkeypatch.setattr("myrss.article_dedupe.dedupe", fake_dedupe)
+    monkeypatch.setattr(sys, "argv", ["myrss", "article-dedupe", "--limit", "7"])
+
+    cli.main()
+
+    assert calls == {"dry_run": True, "limit": 7}
+    assert json.loads(capsys.readouterr().out) == {"scanned": 2, "merged": 1}
 
 
 def entry(url, key="one"):

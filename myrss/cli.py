@@ -154,8 +154,6 @@ def main():
         print(json.dumps(result, ensure_ascii=False))
         return
     if args.command == "ai-summary":
-        import json
-
         from myrss.ai_summary import ensure_ai_summary
 
         results = {ident: ensure_ai_summary(ident, force=args.force) for ident in args.article}
@@ -164,8 +162,6 @@ def main():
             raise SystemExit(1)
         return
     if args.command in {"pipeline-report", "pipeline-run"}:
-        import json
-
         from myrss import pipeline
 
         logging.basicConfig(level=logging.INFO)
@@ -174,8 +170,6 @@ def main():
         print(json.dumps(pipeline.report(), ensure_ascii=False, default=str))
         return
     if args.command == "translation-backfill":
-        import json
-
         from myrss.translation import backfill
 
         if args.limit < 0:
@@ -183,8 +177,6 @@ def main():
         print(json.dumps(backfill(feed_id=args.feed_id, limit=args.limit)))
         return
     if args.command == "title-backfill":
-        import json
-
         from myrss.translation import title_backfill
 
         if args.limit < 0:
@@ -192,8 +184,6 @@ def main():
         print(json.dumps(title_backfill(limit=args.limit)))
         return
     if args.command == "summary-backfill":
-        import json
-
         from myrss.translation import summary_backfill
 
         if args.limit < 0:
@@ -201,22 +191,16 @@ def main():
         print(json.dumps(summary_backfill(limit=args.limit)))
         return
     if args.command == "zh-typography-backfill":
-        import json
-
         from myrss.zh_typography_backfill import backfill
 
         print(json.dumps(backfill(dry_run=args.dry_run)))
         return
     if args.command == "translation-redo":
-        import json
-
         from myrss.translation import redo
 
         print(json.dumps(redo(args.articles, args.backup_dir)))
         return
     if args.command == "fulltext-backfill":
-        import json
-
         from myrss.fulltext_backfill import backfill
 
         if not 1 <= args.limit <= 10000:
@@ -224,8 +208,6 @@ def main():
         print(json.dumps(backfill(feed_id=args.feed_id, limit=args.limit)))
         return
     if args.command == "browser-run":
-        import json
-
         from myrss.browser_runner import make_task, run_browser
         from myrss.browser_security import BrowserExecutionError, NavigationPolicy
         from myrss.config import settings
@@ -249,8 +231,6 @@ def main():
             raise SystemExit(1)
         return
     if args.command in {"status", "cleanup"}:
-        import json
-
         from myrss.maintenance import cleanup, status
 
         if args.command == "cleanup":
