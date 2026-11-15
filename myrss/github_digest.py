@@ -23,6 +23,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from myrss.collector import fetch, parse_feed
+from myrss.config import settings
 from myrss.db import engine
 from myrss.models import (
     Article,
@@ -71,6 +72,11 @@ HTML_TAG_RE = re.compile(r"<[^>]+>")
 SPONSOR_IMAGE_RE = re.compile(r"(?:sponsors?|adverts?|backers|赞助|广告|(?<![a-z])ads?(?![a-z]))", re.I)
 FORBIDDEN_META_RE = re.compile(r"(?:候选(?:项目)?|输入|数据|RSSHub|模型)", re.I)
 PROSE_FIELDS = ("summary", "what_it_is", "why_attention", "audience")
+
+
+def trusted_feed_url() -> str:
+    """Build the digest route on the operator-configured trusted alias host."""
+    return f"https://{settings().trusted_rsshub_alias_host}{RSSHUB_ROUTE}"
 
 
 @dataclass
@@ -318,7 +324,8 @@ def enrich_project(project: TrendingProject) -> TrendingProject:
     return project
 
 
-def fetch_candidates(*, route_url: str = FEED_URL, allow_fallback: bool = False) -> list[TrendingProject]:
+def fetch_candidates(*, route_url: str | None = None, allow_fallback: bool = False) -> list[TrendingProject]:
+    route_url = route_url or trusted_feed_url()
     try:
         response = fetch(route_url)
         return parse_rsshub_trending(response["content"], response.get("url") or route_url)
@@ -490,6 +497,7 @@ def slot_title(slot_at: datetime) -> str:
 
 
 def setup_feed(db: Session, owner_name: str = "owner") -> tuple[Subscription, Group, Feed]:
+    feed_url = trusted_feed_url()
     owner = db.scalar(select(User).where(User.name == owner_name))
     if owner is None:
         owner = User(name=owner_name)
@@ -500,16 +508,16 @@ def setup_feed(db: Session, owner_name: str = "owner") -> tuple[Subscription, Gr
         group = Group(owner_id=owner.id, name=GROUP_NAME)
         db.add(group)
         db.flush()
-    feed = db.scalar(select(Feed).where(Feed.feed_url == FEED_URL))
+    feed = db.scalar(select(Feed).where(Feed.feed_url == feed_url))
     if feed is None:
         feed = db.scalar(select(Feed).where(Feed.feed_url == LEGACY_FEED_URL))
         if feed is not None:
             # Migrate an existing pre-release digest row in place so its articles and
             # subscription keep the same identity when the trusted alias is adopted.
-            feed.feed_url = FEED_URL
+            feed.feed_url = feed_url
         else:
             feed = Feed(
-                feed_url=FEED_URL,
+                feed_url=feed_url,
                 title=FEED_TITLE,
                 collection_mode=DIGEST_COLLECTION_MODE,
                 refresh_status="never_fetched",
