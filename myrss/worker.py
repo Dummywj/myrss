@@ -76,9 +76,6 @@ def schedule():
                     .where(
                         Subscription.owner_id == user.id,
                         Subscription.paused.is_(False),
-                        # GitHub trending is consumed by the digest scheduler as one
-                        # composed article, never as individual RSS entries.
-                        Feed.feed_url != "http://rsshub:1200/github/trending/weekly/any",
                         Feed.collection_mode.in_(["rss", "browser"])
                         if settings().browser_worker_enabled
                         else Feed.collection_mode == "rss",

@@ -82,9 +82,11 @@ class Group(Base):
 class Feed(Base):
     __tablename__ = "feeds"
     __table_args__ = (
-        CheckConstraint("collection_mode IN ('rss', 'browser')", name="feeds_collection_mode_valid"),
         CheckConstraint(
-            "collection_mode = 'rss' OR browser_target_url IS NOT NULL",
+            "collection_mode IN ('rss', 'browser', 'digest')", name="feeds_collection_mode_valid"
+        ),
+        CheckConstraint(
+            "collection_mode != 'browser' OR browser_target_url IS NOT NULL",
             name="feeds_browser_target_required",
         ),
     )
