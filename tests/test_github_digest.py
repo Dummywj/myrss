@@ -174,13 +174,59 @@ def test_digest_slot_counts_each_failed_attempt_once(db, monkeypatch):
         row = db.scalar(select(GithubDigestSlot).where(GithubDigestSlot.slot_at == slot_at))
         assert row.attempts == expected
         assert row.status == "failed_retryable"
+        row.next_attempt_at = now() - timedelta(seconds=1)
+        db.commit()
     for expected in (3, 4):
         with pytest.raises(RuntimeError, match="fixture failure"):
             run_slot(slot_at)
         db.expire_all()
         row = db.scalar(select(GithubDigestSlot).where(GithubDigestSlot.slot_at == slot_at))
         assert row.attempts == expected
+        if expected == 3:
+            row.next_attempt_at = now() - timedelta(seconds=1)
+            db.commit()
     assert row.status == "failed_permanent"
+
+
+def test_failed_permanent_slot_is_terminal_for_schedule(db, monkeypatch):
+    slot_at = latest_github_digest_slot(now())
+    assert slot_at is not None
+    db.add(GithubDigestSlot(slot_at=slot_at, status="failed_permanent", attempts=4))
+    db.commit()
+    calls = []
+
+    def fail_generate(*args, **kwargs):
+        calls.append(1)
+        raise AssertionError("permanent failures must not call Haiku")
+
+    monkeypatch.setattr("myrss.github_digest.generate_copy", fail_generate)
+    assert schedule_due() is None
+    db.expire_all()
+    row = db.scalar(select(GithubDigestSlot).where(GithubDigestSlot.slot_at == slot_at))
+    assert row.status == "failed_permanent"
+    assert calls == []
+
+
+def test_run_slot_respects_retryable_backoff(db, monkeypatch):
+    slot_at = latest_github_digest_slot(now())
+    assert slot_at is not None
+    retry_at = now() + timedelta(hours=1)
+    db.add(GithubDigestSlot(slot_at=slot_at, status="failed_retryable", attempts=1, next_attempt_at=retry_at))
+    db.commit()
+    calls = []
+
+    def fail_generate(*args, **kwargs):
+        calls.append(1)
+        raise AssertionError("backoff must prevent a new Haiku call")
+
+    monkeypatch.setattr("myrss.github_digest.generate_copy", fail_generate)
+    assert run_slot(slot_at) is None
+    db.expire_all()
+    row = db.scalar(select(GithubDigestSlot).where(GithubDigestSlot.slot_at == slot_at))
+    assert row.status == "failed_retryable"
+    assert row.attempts == 1
+    assert row.next_attempt_at == retry_at
+    assert calls == []
 
 
 def test_schedule_due_retries_stale_running_slot(db, monkeypatch):

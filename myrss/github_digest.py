@@ -552,12 +552,16 @@ def run_dry_run(*, output: str | None = None) -> dict:
     return {"slot": slot_at.isoformat(), "repos": shown, "html": rendered}
 
 
-def run_slot(slot_at: datetime) -> str:
+def run_slot(slot_at: datetime) -> str | None:
     """Build one slot and return its article ID; duplicate slots are harmless."""
     with Session(engine()) as db:
         db.execute(text("SELECT pg_advisory_xact_lock(726202615)"))
         slot = db.scalar(select(GithubDigestSlot).where(GithubDigestSlot.slot_at == slot_at).with_for_update())
         if slot and slot.status == "succeeded" and slot.article_id:
+            return slot.article_id
+        if slot and slot.status == "failed_permanent":
+            return slot.article_id
+        if slot and slot.status == "failed_retryable" and slot.next_attempt_at and slot.next_attempt_at > now():
             return slot.article_id
         if slot and slot.status == "running" and slot.updated_at > now() - timedelta(minutes=30):
             return slot.article_id
@@ -606,6 +610,8 @@ def schedule_due() -> str | None:
     with Session(engine()) as db:
         row = db.scalar(select(GithubDigestSlot).where(GithubDigestSlot.slot_at == slot))
         if row and row.status == "succeeded":
+            return row.article_id
+        if row and row.status == "failed_permanent":
             return row.article_id
         if row and row.status == "failed_retryable" and row.next_attempt_at and row.next_attempt_at > now():
             return row.article_id
