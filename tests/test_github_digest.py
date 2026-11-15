@@ -10,6 +10,7 @@ from myrss.github_digest import (
     LEGACY_FEED_URL,
     TrendingProject,
     choose_readme_image,
+    enrich_weekly_gains,
     is_collection_repo,
     parse_github_trending_html,
     parse_rsshub_trending,
@@ -53,7 +54,7 @@ def test_rsshub_real_fixture_parses_structured_facts():
     fixture = Path(__file__).parent / "fixtures/github_digest/rsshub_trending.xml"
     rows = parse_rsshub_trending(fixture.read_bytes())
     assert (rows[0].repo, rows[0].stars, rows[0].stars_gained_week, rows[0].language) == (
-        "vercel-labs/agent-browser", 51337, None, "Rust"
+        "meta/astryx", 28489, None, "TypeScript"
     )
 
 
@@ -145,13 +146,41 @@ def test_thirty_day_dedupe_selection(db):
     assert [p.repo for p in select_candidates(projects, recent)] == ["expired/repo", "new/repo"]
 
 
-def test_selection_ranks_weekly_gain_and_puts_unknown_last():
+def test_selection_preserves_rsshub_order_when_weekly_gain_is_known():
     projects = [
         TrendingProject("old/repo", "repo", "https://github.com/old/repo", stars_gained_week=None),
         TrendingProject("fast/repo", "repo", "https://github.com/fast/repo", stars_gained_week=4600),
         TrendingProject("faster/repo", "repo", "https://github.com/faster/repo", stars_gained_week=6400),
     ]
-    assert [p.repo for p in select_candidates(projects, set())] == ["faster/repo", "fast/repo", "old/repo"]
+    assert [p.repo for p in select_candidates(projects, set())] == ["old/repo", "fast/repo", "faster/repo"]
+
+
+def test_weekly_gain_enrichment_matches_repo_and_preserves_order(monkeypatch):
+    projects = [
+        TrendingProject("first/repo", "repo", "https://github.com/first/repo"),
+        TrendingProject("second/repo", "repo", "https://github.com/second/repo"),
+    ]
+    html = b'''<main>
+      <article><h2><a href="/second/repo">second/repo</a></h2>
+        <p class="color-fg-muted">A project</p><a href="/second/repo/stargazers">Stars</a>
+        <span>+ 42 stars this week</span></article>
+      <article><h2><a href="/first/repo">first/repo</a></h2>
+        <p class="color-fg-muted">A project</p><a href="/first/repo/stargazers">Stars</a>
+        <span>+ 17 stars this week</span></article>
+    </main>'''
+    monkeypatch.setattr("myrss.github_digest.fetch", lambda *args, **kwargs: {"content": html})
+    enriched = enrich_weekly_gains(projects)
+    assert [project.repo for project in enriched] == ["first/repo", "second/repo"]
+    assert [project.stars_gained_week for project in enriched] == [17, 42]
+
+
+def test_weekly_gain_enrichment_failure_keeps_unknown_gains(monkeypatch, caplog):
+    projects = [TrendingProject("first/repo", "repo", "https://github.com/first/repo", stars_gained_week=99)]
+    monkeypatch.setattr("myrss.github_digest.fetch", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("offline")))
+    with caplog.at_level("WARNING", logger="myrss.github_digest"):
+        assert enrich_weekly_gains(projects) == projects
+    assert projects[0].stars_gained_week is None
+    assert "weekly_gain_enrichment_failed" in caplog.text
 
 
 def test_readme_image_skips_badges_and_uses_first_screenshot():
@@ -202,6 +231,30 @@ def test_digest_json_validation_rejects_mismatched_numeric_prose():
     row = {"repo": "a/b", "summary": "一个工具", "what_it_is": "解决问题", "why_attention": "本周新增 11 个星标", "audience": "开发者", "try_steps": ["安装并运行"]}
     with pytest.raises(ValueError, match="fact mismatch"):
         validate_digest_response({"projects": [row]}, [candidate])
+
+
+def test_digest_json_validation_allows_normal_model_data_and_non_star_numbers():
+    candidate = TrendingProject("a/b", "b", "https://github.com/a/b", stars=100, stars_gained_week=10)
+    row = {
+        "repo": "a/b", "summary": "一个工具", "what_it_is": "提供 150 多个无障碍组件",
+        "why_attention": "所用模型可以在本机运行", "audience": "开发者", "try_steps": ["安装并运行"],
+    }
+    assert validate_digest_response({"projects": [row]}, [candidate])[0] == row
+
+
+def test_digest_json_validation_drops_bad_rows_when_three_valid_remain():
+    candidates = [
+        TrendingProject(f"a/{name}", name, f"https://github.com/a/{name}", stars=100 + index)
+        for index, name in enumerate(("one", "two", "three", "four"))
+    ]
+    def row(repo, text="一个工具"):
+        return {
+            "repo": repo, "summary": text, "what_it_is": "解决问题", "why_attention": "本周受到关注",
+            "audience": "开发者", "try_steps": ["安装并运行"],
+        }
+    value = {"projects": [row("a/one"), row("a/two", "候选项目中增长最快"), row("a/three"), row("a/four")]}
+    result = validate_digest_response(value, candidates, minimum_projects=3)
+    assert [item["repo"] for item in result] == ["a/one", "a/three", "a/four"]
 
 
 def test_digest_json_validation_rejects_reader_facing_metadata_terms():
