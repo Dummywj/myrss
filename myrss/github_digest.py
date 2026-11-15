@@ -39,7 +39,9 @@ from myrss.models import (
 from myrss.translation import BudgetExceeded, budgeted_request, request_batch_haiku
 
 RSSHUB_ROUTE = "/github/trending/weekly/any"
-FEED_URL = "http://rsshub:1200" + RSSHUB_ROUTE
+LEGACY_FEED_URL = "http://rsshub:1200" + RSSHUB_ROUTE
+FEED_URL = "https://rsshub.app" + RSSHUB_ROUTE
+DIGEST_COLLECTION_MODE = "digest"
 GROUP_NAME = "GitHub 热门"
 FEED_TITLE = "GitHub 热门"
 MAX_PROJECTS = 5
@@ -500,9 +502,23 @@ def setup_feed(db: Session, owner_name: str = "owner") -> tuple[Subscription, Gr
         db.flush()
     feed = db.scalar(select(Feed).where(Feed.feed_url == FEED_URL))
     if feed is None:
-        feed = Feed(feed_url=FEED_URL, title=FEED_TITLE, collection_mode="rss", refresh_status="never_fetched")
-        db.add(feed)
-        db.flush()
+        feed = db.scalar(select(Feed).where(Feed.feed_url == LEGACY_FEED_URL))
+        if feed is not None:
+            # Migrate an existing pre-release digest row in place so its articles and
+            # subscription keep the same identity when the trusted alias is adopted.
+            feed.feed_url = FEED_URL
+        else:
+            feed = Feed(
+                feed_url=FEED_URL,
+                title=FEED_TITLE,
+                collection_mode=DIGEST_COLLECTION_MODE,
+                refresh_status="never_fetched",
+            )
+            db.add(feed)
+            db.flush()
+    feed.title = FEED_TITLE
+    feed.collection_mode = DIGEST_COLLECTION_MODE
+    feed.browser_target_url = None
     sub = db.scalar(select(Subscription).where(Subscription.owner_id == owner.id, Subscription.feed_id == feed.id))
     if sub is None:
         from myrss.service import next_refresh
