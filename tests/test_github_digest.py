@@ -3,6 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import select
 
 from myrss.github_digest import (
     TrendingProject,
@@ -12,10 +13,12 @@ from myrss.github_digest import (
     parse_rsshub_trending,
     parse_stars_gained,
     render_html,
+    run_slot,
+    schedule_due,
     select_candidates,
     validate_digest_response,
 )
-from myrss.models import GithubDigestRepo, now
+from myrss.models import GithubDigestRepo, GithubDigestSlot, now
 from myrss.pipeline import publish_violations
 from myrss.schedule import latest_github_digest_slot
 
@@ -80,6 +83,22 @@ def test_readme_image_skips_badges_and_uses_first_screenshot():
     assert choose_readme_image(readme, "https://raw.githubusercontent.com/a/b/main/README.md", "social") == "https://raw.githubusercontent.com/a/b/main/docs/screenshot.gif"
 
 
+def test_readme_image_skips_external_sponsor_banners_and_keeps_hero_fixture():
+    stock = (Path(__file__).parent / "fixtures/github_digest/daily_stock_analysis_README.md").read_text()
+    assert choose_readme_image(
+        stock,
+        "https://raw.githubusercontent.com/ZhuLinsen/daily_stock_analysis/main/README.md",
+        "social",
+    ) == "social"
+
+    openmausbot = (Path(__file__).parent / "fixtures/github_digest/OpenMausBot_README.md").read_text()
+    assert choose_readme_image(
+        openmausbot,
+        "https://raw.githubusercontent.com/milind-soni/OpenMausBot/main/README.md",
+        "social",
+    ) == "https://raw.githubusercontent.com/milind-soni/OpenMausBot/main/docs/screenshots/hero.png"
+
+
 def test_render_omits_unknown_facts_and_vague_steps():
     project = TrendingProject("a/b", "b", "https://github.com/a/b", stars=12, readme="安装说明暂缺")
     copy = [{
@@ -106,6 +125,78 @@ def test_digest_json_validation_rejects_mismatched_numeric_prose():
     row = {"repo": "a/b", "summary": "一个工具", "what_it_is": "解决问题", "why_attention": "本周新增 11 个星标", "audience": "开发者", "try_steps": ["安装并运行"]}
     with pytest.raises(ValueError, match="fact mismatch"):
         validate_digest_response({"projects": [row]}, [candidate])
+
+
+def test_digest_json_validation_rejects_reader_facing_metadata_terms():
+    candidate = TrendingProject("a/b", "b", "https://github.com/a/b")
+    row = {
+        "repo": "a/b", "summary": "一个工具", "what_it_is": "解决数据处理问题",
+        "why_attention": "它是候选项目中增长最快的", "audience": "开发者", "try_steps": ["安装并运行"],
+    }
+    with pytest.raises(ValueError, match="forbidden digest metadata"):
+        validate_digest_response({"projects": [row]}, [candidate])
+
+
+def test_digest_copy_retries_after_forbidden_metadata(monkeypatch):
+    candidate = TrendingProject("a/b", "b", "https://github.com/a/b")
+    good = {
+        "projects": [{
+            "repo": "a/b", "summary": "一个工具", "what_it_is": "解决实际问题",
+            "why_attention": "本周受到关注", "audience": "开发者", "try_steps": ["安装并运行"],
+        }]
+    }
+    bad = {"projects": [{**good["projects"][0], "why_attention": "它是候选项目中增长最快的"}]}
+    responses = iter([bad, good])
+    calls = []
+
+    def fake_request(*args, **kwargs):
+        calls.append(1)
+        return next(responses)
+
+    monkeypatch.setattr("myrss.github_digest.request_batch_haiku", fake_request)
+    from myrss.github_digest import generate_copy
+
+    assert generate_copy([candidate], dry_run=True)[0]["repo"] == "a/b"
+    assert len(calls) == 2
+
+
+def test_digest_slot_counts_each_failed_attempt_once(db, monkeypatch):
+    slot_at = datetime(2026, 11, 13, 1, 0, tzinfo=UTC)
+
+    def fail_setup(*args, **kwargs):
+        raise ValueError("fixture failure")
+
+    monkeypatch.setattr("myrss.github_digest.setup_feed", fail_setup)
+    for expected in (1, 2):
+        with pytest.raises(RuntimeError, match="fixture failure"):
+            run_slot(slot_at)
+        db.expire_all()
+        row = db.scalar(select(GithubDigestSlot).where(GithubDigestSlot.slot_at == slot_at))
+        assert row.attempts == expected
+        assert row.status == "failed_retryable"
+    for expected in (3, 4):
+        with pytest.raises(RuntimeError, match="fixture failure"):
+            run_slot(slot_at)
+        db.expire_all()
+        row = db.scalar(select(GithubDigestSlot).where(GithubDigestSlot.slot_at == slot_at))
+        assert row.attempts == expected
+    assert row.status == "failed_permanent"
+
+
+def test_schedule_due_retries_stale_running_slot(db, monkeypatch):
+    slot_at = latest_github_digest_slot(now())
+    assert slot_at is not None
+    db.add(GithubDigestSlot(slot_at=slot_at, status="running", updated_at=now() - timedelta(minutes=31)))
+    db.commit()
+    called = []
+
+    def fake_run(slot):
+        called.append(slot)
+        return "article-id"
+
+    monkeypatch.setattr("myrss.github_digest.run_slot", fake_run)
+    assert schedule_due() == "article-id"
+    assert called == [slot_at]
 
 
 def test_digest_slot_is_mon_wed_fri_nine_beijing():
