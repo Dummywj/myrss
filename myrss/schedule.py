@@ -22,3 +22,31 @@ def latest_slot(at: datetime) -> datetime:
 def next_slot(at: datetime) -> datetime:
     """First slot strictly after the supplied instant."""
     return latest_slot(at) + timedelta(hours=12)
+
+
+def latest_github_digest_slot(at: datetime) -> datetime | None:
+    """Return the latest Mon/Wed/Fri 09:00 Beijing slot at or before ``at``."""
+    if at.tzinfo is None or at.utcoffset() is None:
+        raise ValueError("Schedule timestamps must include a timezone")
+    local = at.astimezone(BEIJING)
+    for days_back in range(8):
+        candidate = local - timedelta(days=days_back)
+        if candidate.weekday() in {0, 2, 4}:
+            slot = candidate.replace(hour=9, minute=0, second=0, microsecond=0)
+            if slot <= local:
+                return slot.astimezone(UTC)
+    return None
+
+
+def next_github_digest_slot(at: datetime) -> datetime:
+    """Return the first GitHub digest slot strictly after ``at``."""
+    if at.tzinfo is None or at.utcoffset() is None:
+        raise ValueError("Schedule timestamps must include a timezone")
+    local = at.astimezone(BEIJING)
+    for days_ahead in range(0, 9):
+        candidate = local + timedelta(days=days_ahead)
+        if candidate.weekday() in {0, 2, 4}:
+            slot = candidate.replace(hour=9, minute=0, second=0, microsecond=0)
+            if slot > local:
+                return slot.astimezone(UTC)
+    raise RuntimeError("Unable to find next GitHub digest slot")

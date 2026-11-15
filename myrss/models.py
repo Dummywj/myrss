@@ -287,6 +287,36 @@ class TranslationBudget(Base):
     reserved_usd: Mapped[float] = mapped_column(default=0.0)
 
 
+class GithubDigestSlot(Base):
+    """One scheduled GitHub digest run; the slot key makes retries idempotent."""
+
+    __tablename__ = "github_digest_slots"
+    __table_args__ = (UniqueConstraint("slot_at"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    slot_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    article_id: Mapped[str | None] = mapped_column(ForeignKey("articles.id"))
+    status: Mapped[str] = mapped_column(String(24), default="queued", index=True)
+    attempts: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class GithubDigestRepo(Base):
+    """Repository history used to avoid featuring the same project for 30 days."""
+
+    __tablename__ = "github_digest_repos"
+    __table_args__ = (
+        Index("ix_github_digest_repos_repo_full_name", "repo_full_name"),
+        Index("ix_github_digest_repos_featured_at", "featured_at"),
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    repo_full_name: Mapped[str] = mapped_column(String(255))
+    featured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    article_id: Mapped[str | None] = mapped_column(ForeignKey("articles.id"))
+
+
 class Annotation(Base):
     """Archival metadata only: retain existing rows and Alembic schema parity.
 

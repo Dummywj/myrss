@@ -61,6 +61,7 @@ services:
     build: .
     environment:
       <<: *environment
+      MYRSS_GITHUB_TOKEN: ${MYRSS_GITHUB_TOKEN:-}
       MYRSS_TRUSTED_RSSHUB_ID: internal-rsshub
       MYRSS_TRUSTED_RSSHUB_URL: http://rsshub:1200
       MYRSS_TRUSTED_RSSHUB_ALIAS_HOST: ${MYRSS_TRUSTED_RSSHUB_ALIAS_HOST:-rsshub.app}
@@ -86,6 +87,7 @@ services:
       CACHE_EXPIRE: "600"
       CACHE_CONTENT_EXPIRE: "3600"
       MEMORY_MAX: "256"
+      GITHUB_ACCESS_TOKEN: ${GITHUB_ACCESS_TOKEN:-}
     mem_limit: 512m
     cpus: 1.0
     pids_limit: 128
