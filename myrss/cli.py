@@ -127,6 +127,11 @@ def main():
     ai_summary = commands.add_parser("ai-summary", help="Generate Haiku summaries for chosen articles")
     ai_summary.add_argument("--article", action="append", required=True)
     ai_summary.add_argument("--force", action="store_true")
+    github_digest_parser = commands.add_parser("github-digest", help="Create the scheduled GitHub trending digest")
+    github_digest_parser.add_argument("--dry-run", action="store_true", help="Fetch and render without database writes")
+    github_digest_parser.add_argument("--output", help="Write rendered HTML to this path")
+    setup = commands.add_parser("github-digest-setup", help="Create the GitHub 热门 feed and group idempotently")
+    setup.add_argument("--user", default="owner")
     args = parser.parse_args()
     if args.command == "article-dedupe":
         from myrss.article_dedupe import dedupe
@@ -160,6 +165,29 @@ def main():
         print(json.dumps(results))
         if any(state != "done" for state in results.values()):
             raise SystemExit(1)
+        return
+    if args.command == "github-digest":
+        from myrss.github_digest import run_dry_run, run_slot
+        from myrss.schedule import latest_github_digest_slot
+
+        if args.dry_run:
+            result = run_dry_run(output=args.output)
+            print(json.dumps({"slot": result["slot"], "repos": result["repos"], "output": args.output}, ensure_ascii=False))
+            if not args.output:
+                print(result["html"])
+            return
+        slot = latest_github_digest_slot(now())
+        if slot is None:
+            parser.error("当前没有可运行的 GitHub 热门时段")
+        print(json.dumps({"slot": slot.isoformat(), "article_id": run_slot(slot)}, ensure_ascii=False))
+        return
+    if args.command == "github-digest-setup":
+        from myrss.github_digest import setup_feed
+
+        with Session(engine()) as db:
+            sub, group, feed = setup_feed(db, args.user)
+            db.commit()
+            print(json.dumps({"subscription_id": sub.id, "group_id": group.id, "feed_id": feed.id}, ensure_ascii=False))
         return
     if args.command in {"pipeline-report", "pipeline-run"}:
         from myrss import pipeline

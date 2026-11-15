@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>GitHub Trending</title>
+  <item>
+    <title>vercel-labs/agent-browser</title>
+    <link>https://github.com/vercel-labs/agent-browser</link>
+    <description><![CDATA[<img src="https://opengraph.githubassets.com/1/vercel-labs/agent-browser" /><br />Browser automation CLI for AI agents<br /><br />Language: Rust<br />Stars: 51,337<br />Forks: 2,100]]></description>
+  </item>
+  <item>
+    <title>acme/old-project</title>
+    <link>https://github.com/acme/old-project</link>
+    <description><![CDATA[<br />Language: Go<br />Stars: 12,345<br />Forks: 321]]></description>
+  </item>
+</channel></rss>

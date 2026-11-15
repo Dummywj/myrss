@@ -347,6 +347,8 @@ def step_assets(ident):
         old_html = article.content_html
         new_html = rewrite_images(old_html, base, mapping)
         article.content_html = new_html
+        if article.content_type == "github-digest":
+            article.content_html_zh = rewrite_images(article.content_html_zh, base, mapping)
         if cover_source:
             article.cover_image_url = mapping.get(cover_source)
         if not article.cover_image_url:
@@ -384,6 +386,14 @@ def step_process(ident):
     with Session(engine()) as db:
         article = db.get(Article, ident)
         _, blocks, _ = prepare(article.content_html)
+        if article.content_type == "github-digest":
+            # The digest is written in Chinese by its Haiku editorial pass.  Keep the
+            # pre-rendered Chinese body through the normal asset/publish gate.
+            article.content_html = normalize_structure(article.content_html)
+            article.content_html_zh = article.content_html
+            db.commit()
+            set_stage(ident, "assets_ready", "processed")
+            return
         needs_translation = bool(blocks) and english(blocks)
         needs_title = english_title(article.title) and not article.title_zh
         translate_summary = needs_summary(article) and not article.summary_zh
