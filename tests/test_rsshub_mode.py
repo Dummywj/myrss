@@ -15,6 +15,7 @@ from myrss.cli import main, set_feed_mode
 from myrss.collector import FetchError, fetch
 from myrss.config import settings
 from myrss.db import engine
+from myrss.github_digest import fetch_candidates
 from myrss.models import Article, ArticleState, Feed, FeedTask, Job, Subscription, now
 from myrss.worker import claim_task, execute_task, schedule, summarize
 
@@ -97,6 +98,15 @@ def test_whitelisted_alias_connects_pinned_private_instance(network, path):
     assert connected == [("172.20.0.5", 1200)]
     assert b"Host: rsshub.app" in requests[0]
     assert sni == []
+
+
+def test_github_digest_candidate_fetch_uses_trusted_alias_origin(network):
+    connected, resolved, requests, responses, _ = network
+    responses.append(ok_response())
+    assert fetch_candidates() == []
+    assert resolved == [("rsshub", 1200)]
+    assert connected == [("172.20.0.5", 1200)]
+    assert b"Host: rsshub.app" in requests[0]
 
 
 @pytest.mark.parametrize(

@@ -6,6 +6,8 @@ import pytest
 from sqlalchemy import select
 
 from myrss.github_digest import (
+    FEED_URL,
+    LEGACY_FEED_URL,
     TrendingProject,
     choose_readme_image,
     is_collection_repo,
@@ -16,11 +18,24 @@ from myrss.github_digest import (
     run_slot,
     schedule_due,
     select_candidates,
+    setup_feed,
     validate_digest_response,
 )
-from myrss.models import GithubDigestRepo, GithubDigestSlot, now
+from myrss.models import (
+    Feed,
+    FeedTask,
+    GithubDigestRepo,
+    GithubDigestSlot,
+    Group,
+    Job,
+    JobItem,
+    Subscription,
+    User,
+    now,
+)
 from myrss.pipeline import publish_violations
 from myrss.schedule import latest_github_digest_slot
+from myrss.worker import schedule, summarize
 
 
 def test_rsshub_trending_parser_and_stars():
@@ -40,6 +55,68 @@ def test_rsshub_real_fixture_parses_structured_facts():
     assert (rows[0].repo, rows[0].stars, rows[0].stars_gained_week, rows[0].language) == (
         "vercel-labs/agent-browser", 51337, None, "Rust"
     )
+
+
+def test_setup_migrates_legacy_feed_in_place(db):
+    owner = User(name="owner")
+    feed = Feed(feed_url=LEGACY_FEED_URL, collection_mode="rss")
+    db.add_all([owner, feed])
+    db.flush()
+    group = Group(owner_id=owner.id, name="旧分组")
+    sub = Subscription(
+        owner_id=owner.id,
+        feed_id=feed.id,
+        group_id=group.id,
+        display_title="旧标题",
+        next_refresh_at=now(),
+    )
+    db.add_all([group, sub])
+    db.commit()
+
+    migrated_sub, migrated_group, migrated_feed = setup_feed(db)
+    db.commit()
+    assert migrated_feed.id == feed.id
+    assert migrated_feed.feed_url == FEED_URL
+    assert migrated_feed.collection_mode == "digest"
+    assert migrated_sub.id == sub.id
+    assert migrated_group.name == "GitHub 热门"
+    assert db.scalar(select(Feed).where(Feed.feed_url == LEGACY_FEED_URL)) is None
+    assert db.scalar(select(Feed).where(Feed.feed_url == FEED_URL)).id == feed.id
+
+
+def test_digest_feed_is_skipped_by_scheduled_and_manual_refresh(client, auth, db):
+    owner = db.scalar(select(User).where(User.name == "test"))
+    group = Group(owner_id=owner.id, name="GitHub 热门")
+    feed = Feed(feed_url=FEED_URL, collection_mode="digest", title="GitHub 热门")
+    db.add_all([group, feed])
+    db.flush()
+    sub = Subscription(
+        owner_id=owner.id,
+        feed_id=feed.id,
+        group_id=group.id,
+        display_title="GitHub 热门",
+        next_refresh_at=now(),
+    )
+    db.add(sub)
+    db.commit()
+
+    schedule()
+    assert db.scalar(select(FeedTask).where(FeedTask.feed_id == feed.id)) is None
+
+    job_ref = client.post(
+        "/api/v1/refresh-jobs", headers=auth, json={"subscription_ids": [sub.id]}
+    )
+    assert job_ref.status_code == 202
+    job_id = job_ref.json()["id"]
+    assert db.scalar(select(FeedTask).where(FeedTask.feed_id == feed.id)) is None
+    summarize()
+    db.expire_all()
+    job = db.get(Job, job_id)
+    item = db.scalar(select(JobItem).where(JobItem.job_id == job_id))
+    assert job.status == "succeeded"
+    assert job.result == {"new_articles": 0}
+    assert item.status == "succeeded" and item.outcome == "unchanged"
+    assert db.scalar(select(FeedTask).where(FeedTask.feed_id == feed.id)) is None
 
 
 def test_github_trending_real_fixture_parses_structured_facts():
