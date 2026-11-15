@@ -242,7 +242,20 @@ def test_digest_json_validation_allows_normal_model_data_and_non_star_numbers():
     assert validate_digest_response({"projects": [row]}, [candidate])[0] == row
 
 
-def test_digest_json_validation_drops_bad_rows_when_three_valid_remain():
+@pytest.mark.parametrize("why_attention", [
+    "发布 3 天就受到关注",
+    "它用 2 个命令就能跑起来，因此受到关注",
+])
+def test_digest_json_validation_allows_numbers_near_attention_word(why_attention):
+    candidate = TrendingProject("a/b", "b", "https://github.com/a/b", stars=100, stars_gained_week=10)
+    row = {
+        "repo": "a/b", "summary": "一个工具", "what_it_is": "解决问题", "why_attention": why_attention,
+        "audience": "开发者", "try_steps": ["安装并运行"],
+    }
+    assert validate_digest_response({"projects": [row]}, [candidate])[0] == row
+
+
+def test_digest_json_validation_drops_bad_rows_when_three_valid_remain(caplog):
     candidates = [
         TrendingProject(f"a/{name}", name, f"https://github.com/a/{name}", stars=100 + index)
         for index, name in enumerate(("one", "two", "three", "four"))
@@ -253,8 +266,11 @@ def test_digest_json_validation_drops_bad_rows_when_three_valid_remain():
             "audience": "开发者", "try_steps": ["安装并运行"],
         }
     value = {"projects": [row("a/one"), row("a/two", "候选项目中增长最快"), row("a/three"), row("a/four")]}
-    result = validate_digest_response(value, candidates, minimum_projects=3)
+    with caplog.at_level("WARNING", logger="myrss.github_digest"):
+        result = validate_digest_response(value, candidates, minimum_projects=3)
     assert [item["repo"] for item in result] == ["a/one", "a/three", "a/four"]
+    assert "github_digest_row_dropped repo=a/two reason=forbidden digest metadata in prose" in caplog.text
+    assert "候选项目中增长最快" not in caplog.text
 
 
 def test_digest_json_validation_rejects_reader_facing_metadata_terms():

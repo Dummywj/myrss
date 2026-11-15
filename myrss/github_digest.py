@@ -77,11 +77,11 @@ FORBIDDEN_META_RE = re.compile(r"(?:候选(?:项目)?|输入数据|提供的数�
 PROSE_FIELDS = ("summary", "what_it_is", "why_attention", "audience")
 STAR_MENTION_RE = re.compile(
     r"(?ix)(?:"
-    r"(?:stars?|星|标星|关注)(?:数量|数|数目|count)?\s*[:：]?\s*(\d[\d,]*)"
-    r"|(\d[\d,]*)\s*(?:个|颗)?\s*(?:stars?|星|标星|关注)"
+    r"(?:stars?|星|标星)(?:数量|数|数目|count)?\s*[:：]?\s*(\d[\d,]*)"
+    r"|(\d[\d,]*)\s*(?:个|颗)?\s*(?:stars?|星|标星)"
     r")"
 )
-STAR_CONTEXT_RE = re.compile(r"(?i)(?:stars?|星|标星|关注)")
+STAR_CONTEXT_RE = re.compile(r"(?i)(?:stars?|星|标星)")
 
 
 def trusted_feed_url() -> str:
@@ -455,11 +455,16 @@ def validate_digest_response(
     candidate_by_repo = {p.repo: p for p in candidates}
     result, seen = [], set()
     errors = []
+    dropped = []
     for index, row in enumerate(value["projects"], 1):
         try:
             validated = _validate_digest_row(row, candidate_by_repo, seen)
         except ValueError as exc:
-            errors.append(f"项目 {index}: {exc}")
+            reason = str(exc)
+            errors.append(f"项目 {index}: {reason}")
+            repo_value = row.get("repo") if isinstance(row, dict) else None
+            repo = repo_value if isinstance(repo_value, str) and repo_value in candidate_by_repo else "<unknown>"
+            dropped.append((repo, reason))
             continue
         result.append(validated)
         seen.add(validated["repo"])
@@ -468,6 +473,8 @@ def validate_digest_response(
     if len(result) < minimum_projects:
         detail = "；".join(errors) or f"有效项目只有 {len(result)} 个"
         raise ValueError(f"digest validation: {detail}")
+    for repo, reason in dropped:
+        log.warning("github_digest_row_dropped repo=%s reason=%s", repo, reason)
     return result
 
 
