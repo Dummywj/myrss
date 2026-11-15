@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -7,8 +8,10 @@ from myrss.github_digest import (
     TrendingProject,
     choose_readme_image,
     is_collection_repo,
+    parse_github_trending_html,
     parse_rsshub_trending,
     parse_stars_gained,
+    render_html,
     select_candidates,
     validate_digest_response,
 )
@@ -26,6 +29,22 @@ def test_rsshub_trending_parser_and_stars():
     assert rows[0].repo == "acme/demo"
     assert rows[0].stars_gained_week == 1234
     assert parse_stars_gained("+ 42 stars") == 42
+
+
+def test_rsshub_real_fixture_parses_structured_facts():
+    fixture = Path(__file__).parent / "fixtures/github_digest/rsshub_trending.xml"
+    rows = parse_rsshub_trending(fixture.read_bytes())
+    assert (rows[0].repo, rows[0].stars, rows[0].stars_gained_week, rows[0].language) == (
+        "vercel-labs/agent-browser", 51337, None, "Rust"
+    )
+
+
+def test_github_trending_real_fixture_parses_structured_facts():
+    fixture = Path(__file__).parent / "fixtures/github_digest/github_trending.html"
+    rows = parse_github_trending_html(fixture.read_bytes())
+    assert (rows[0].repo, rows[0].stars, rows[0].stars_gained_week, rows[0].language) == (
+        "sherlock-project/sherlock", 111981, 12401, "Python"
+    )
 
 
 @pytest.mark.parametrize("repo", ["foo/awesome-list", "foo/interview-questions", "foo/roadmap"])
@@ -46,10 +65,32 @@ def test_thirty_day_dedupe_selection(db):
     assert [p.repo for p in select_candidates(projects, recent)] == ["expired/repo", "new/repo"]
 
 
+def test_selection_ranks_weekly_gain_and_puts_unknown_last():
+    projects = [
+        TrendingProject("old/repo", "repo", "https://github.com/old/repo", stars_gained_week=None),
+        TrendingProject("fast/repo", "repo", "https://github.com/fast/repo", stars_gained_week=4600),
+        TrendingProject("faster/repo", "repo", "https://github.com/faster/repo", stars_gained_week=6400),
+    ]
+    assert [p.repo for p in select_candidates(projects, set())] == ["faster/repo", "fast/repo", "old/repo"]
+
+
 def test_readme_image_skips_badges_and_uses_first_screenshot():
     readme = '''<p><img src="https://img.shields.io/badge/build-passing-green.svg"></p>
     <p><img src="./docs/screenshot.gif" alt="Screenshot"></p>'''
     assert choose_readme_image(readme, "https://raw.githubusercontent.com/a/b/main/README.md", "social") == "https://raw.githubusercontent.com/a/b/main/docs/screenshot.gif"
+
+
+def test_render_omits_unknown_facts_and_vague_steps():
+    project = TrendingProject("a/b", "b", "https://github.com/a/b", stars=12, readme="安装说明暂缺")
+    copy = [{
+        "repo": "a/b", "summary": "一个工具", "what_it_is": "解决问题",
+        "why_attention": "最近受到关注", "audience": "开发者", "try_steps": ["按 README 安装"],
+    }]
+    rendered = render_html([project], copy, datetime.now(UTC))
+    assert "Stars：12" in rendered
+    assert "本周新增" not in rendered
+    assert "主要语言" not in rendered
+    assert "试试看" not in rendered
 
 
 def test_digest_json_validation_rejects_extra_keys_and_accepts_strict_rows():
@@ -58,6 +99,13 @@ def test_digest_json_validation_rejects_extra_keys_and_accepts_strict_rows():
     assert validate_digest_response(good, [candidate])[0]["repo"] == "a/b"
     with pytest.raises(ValueError):
         validate_digest_response({"projects": [{**good["projects"][0], "html": "<p>x</p>"}]}, [candidate])
+
+
+def test_digest_json_validation_rejects_mismatched_numeric_prose():
+    candidate = TrendingProject("a/b", "b", "https://github.com/a/b", stars=100, stars_gained_week=10)
+    row = {"repo": "a/b", "summary": "一个工具", "what_it_is": "解决问题", "why_attention": "本周新增 11 个星标", "audience": "开发者", "try_steps": ["安装并运行"]}
+    with pytest.raises(ValueError, match="fact mismatch"):
+        validate_digest_response({"projects": [row]}, [candidate])
 
 
 def test_digest_slot_is_mon_wed_fri_nine_beijing():
