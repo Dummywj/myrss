@@ -353,7 +353,10 @@ def request_data(batch):
     if batch and batch[0].get("_ai_summary"):
         return {"title": batch[0]["article_title"], "text": batch[0]["source_text"]}
     if batch and batch[0].get("_github_digest"):
-        return {"candidates": json.loads(batch[0]["source_text"])}
+        data = {"candidates": json.loads(batch[0]["source_text"])}
+        if batch[0].get("_github_digest_retry_error"):
+            data["validation_error"] = batch[0]["_github_digest_retry_error"]
+        return data
     if batch and batch[0].get("_summary_batch"):
         return {"summaries": [{"index": b["index"], "summary": b["source_text"]} for b in batch]}
     if batch and batch[0].get("_title_batch"):
@@ -413,11 +416,12 @@ GITHUB_DIGEST_PROMPT = (
     '"why_attention":"为什么本周受到关注","audience":"适合谁","try_steps":["一到两步具体尝试方法"]}]}.'
     "Every field is non-empty Chinese prose, try_steps has one or two strings, and repo must "
     "be one of the supplied candidates. No HTML, Markdown, commentary, or extra keys. In all "
-    "prose fields, never mention 候选、候选项目、输入、数据、RSSHub or 模型; those are internal "
-    "editorial metadata and must not appear in reader-facing text; use ordinary reader-facing "
-    "terms such as 给定、信息 and AI 工具 instead. Do not write star counts, "
-    "weekly growth counts, or language names in prose; those facts are rendered separately. "
-    "Each try_steps item must quote a command or URL that appears in the README."
+    "reader-facing prose must not mention 候选、候选项目、输入数据、提供的数据、根据数据、数据显示 or RSSHub; "
+    "ordinary uses of 数据、输入 and 模型 are allowed. If mentioning stars, quote only the exact integer "
+    "provided in the candidate facts, without rounding or inventing a value. If stars_gained_week is null, "
+    "do not mention weekly gains or imply an invented number. Each try_steps item must quote a command or URL "
+    "that appears in the README. If validation_error is supplied in the user payload, correct that specific "
+    "problem in this response."
 )
 
 
