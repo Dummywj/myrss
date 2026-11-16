@@ -21,7 +21,6 @@ services:
     environment: &environment
       MYRSS_DATABASE_URL: postgresql+psycopg://myrss:${POSTGRES_PASSWORD}@db:5432/myrss
       MYRSS_ALLOWED_ORIGINS: ${MYRSS_ALLOWED_ORIGINS:-[]}
-      MYRSS_BROWSER_WORKER_ENABLED: ${MYRSS_BROWSER_WORKER_ENABLED:-false}
       MYRSS_FETCH_PROXY: ${MYRSS_FETCH_PROXY:-}
       MYRSS_DEEPSEEK_API_KEY: ${MYRSS_DEEPSEEK_API_KEY:-}
       MYRSS_DEEPSEEK_BASE_URL: ${MYRSS_DEEPSEEK_BASE_URL:-https://api.deepseek.com}

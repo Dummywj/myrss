@@ -8,7 +8,7 @@ from lxml import html
 
 from myrss.display import image_url
 
-SHORT_FORM_PLATFORMS = {"uestc", "zhihu", "bilibili"}
+SHORT_FORM_PLATFORMS = {"zhihu", "bilibili"}
 
 
 def teaser(value):

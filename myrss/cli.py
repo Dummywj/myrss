@@ -4,70 +4,12 @@ import logging
 import secrets
 from datetime import datetime
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from myrss.auth import digest
 from myrss.db import engine
-from myrss.models import ApiToken, Feed, FeedTask, User, now
-from myrss.service import normalize_url
-
-
-def set_feed_mode(db, identifier, mode, target_url=None):
-    """Atomically fence in-flight HTTP results before changing a shared feed."""
-    from urllib.parse import urlsplit
-
-    from myrss.collector import FetchError, public_addresses
-    from myrss.errors import Problem
-
-    if mode == "browser":
-        if not target_url:
-            raise ValueError("browser mode requires --target-url")
-        try:
-            target_url = normalize_url(target_url)
-            target = urlsplit(target_url)
-            from myrss.browser_security import BrowserExecutionError, NavigationPolicy
-            from myrss.config import settings
-
-            try:
-                NavigationPolicy(target_url, settings().browser_target_hosts)
-            except BrowserExecutionError:
-                raise ValueError("browser target must be public and inside the administrator host allowlist") from None
-            public_addresses(
-                target.hostname, target.port or (443 if target.scheme == "https" else 80), 10
-            )
-        except (Problem, FetchError) as exc:
-            raise ValueError("target URL must resolve to a public HTTP(S) address") from exc
-    elif target_url is not None:
-        raise ValueError("--target-url is only valid for browser mode")
-    db.execute(text("SELECT pg_advisory_xact_lock(726202611)"))
-    if "://" in identifier:
-        try:
-            identifier = normalize_url(identifier)
-        except Problem as exc:
-            raise ValueError("invalid feed URL") from exc
-        feed = db.scalar(select(Feed).where(Feed.feed_url == identifier).with_for_update())
-    else:
-        feed = db.scalar(select(Feed).where(Feed.id == identifier).with_for_update())
-    if feed is None:
-        raise ValueError("feed not found")
-    if feed.collection_mode == mode and feed.browser_target_url == target_url:
-        return feed, False
-    active = db.scalars(
-        select(FeedTask)
-        .where(FeedTask.feed_id == feed.id, FeedTask.status.in_(["queued", "running"]))
-        .with_for_update()
-    )
-    for task in active:
-        task.status = "failed"
-        task.generation += 1
-        task.lease_until = None
-        task.error = {"code": "mode_changed", "message": "采集模式已由管理员切换"}
-    feed.collection_mode = mode
-    feed.browser_target_url = target_url
-    feed.etag = feed.last_modified = feed.cooldown_until = None
-    feed.refresh_status, feed.last_error = "never_fetched", None
-    return feed, True
+from myrss.models import ApiToken, User, now
 
 
 def main():
@@ -81,7 +23,6 @@ def main():
     revoke = commands.add_parser("token-revoke")
     revoke.add_argument("id")
     commands.add_parser("worker")
-    commands.add_parser("browser-worker", help="Opt-in host worker using Codex gpt-6.1-sol and existing Chrome")
     commands.add_parser("status")
     commands.add_parser("cleanup")
     dedupe = commands.add_parser("article-dedupe", help="Admin: preview or merge global URL duplicates")
@@ -123,15 +64,6 @@ def main():
     retranslate = commands.add_parser("translation-redo", help="Admin: discard and redo translation of given articles")
     retranslate.add_argument("articles", nargs="+")
     retranslate.add_argument("--backup-dir", required=True)
-    mode_command = commands.add_parser("feed-mode")
-    mode_command.add_argument("feed")
-    mode_command.add_argument("--mode", choices=("rss", "browser"), required=True)
-    mode_command.add_argument("--target-url")
-    browser = commands.add_parser("browser-run", help="Local browser prototype; never writes the database")
-    browser.add_argument("--target-url", required=True)
-    execution = browser.add_mutually_exclusive_group()
-    execution.add_argument("--live", action="store_true")
-    execution.add_argument("--dry-run", action="store_true")
     ai_summary = commands.add_parser("ai-summary", help="Generate Haiku summaries for chosen articles")
     ai_summary.add_argument("--article", action="append", required=True)
     ai_summary.add_argument("--force", action="store_true")
@@ -252,29 +184,6 @@ def main():
             parser.error("--limit must be between 1 and 10000")
         print(json.dumps(backfill(feed_id=args.feed_id, limit=args.limit)))
         return
-    if args.command == "browser-run":
-        from myrss.browser_runner import make_task, run_browser
-        from myrss.browser_security import BrowserExecutionError, NavigationPolicy
-        from myrss.config import settings
-
-        try:
-            NavigationPolicy(args.target_url, settings().browser_target_hosts)
-            task = make_task(args.target_url)
-        except (BrowserExecutionError, ValueError):
-            parser.error("browser target must be a permitted public HTTP(S) URL")
-        if not args.live:
-            print(json.dumps({
-                "dry_run": True, "live_required": True,
-                "task": task.model_dump(mode="json"),
-                "network_enforcement": "top_level_pre_post_only",
-                "live_backend": "requires_verified_single_opencli_blank_tab",
-            }, ensure_ascii=False))
-            return
-        report = run_browser(task, hosts=settings().browser_target_hosts)
-        print(json.dumps(report.summary(), ensure_ascii=False))
-        if report.execution_error:
-            raise SystemExit(1)
-        return
     if args.command in {"status", "cleanup"}:
         from myrss.maintenance import cleanup, status
 
@@ -289,26 +198,8 @@ def main():
 
         run()
         return
-    if args.command == "browser-worker":
-        from myrss.browser_worker import run
-        from myrss.config import settings
-
-        if not settings().browser_worker_enabled:
-            parser.error("Set MYRSS_BROWSER_WORKER_ENABLED=true to enable the host browser worker")
-        logging.basicConfig(level=logging.INFO)
-        run()
-        return
     with Session(engine()) as db:
-        if args.command == "feed-mode":
-            try:
-                feed, changed = set_feed_mode(db, args.feed, args.mode, args.target_url)
-            except ValueError as exc:
-                parser.error(str(exc))
-            db.commit()
-            print(
-                f"Feed {feed.id}: {feed.collection_mode} ({'updated' if changed else 'unchanged'})"
-            )
-        elif args.command == "token-create":
+        if args.command == "token-create":
             user = db.scalar(select(User).where(User.name == args.user))
             if not user:
                 user = User(name=args.user)

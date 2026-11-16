@@ -1,5 +1,0 @@
-The HTTP 412 response indicates that the request was rejected due to bilibili security control policy. Since there's no content available and the API returned 412, I need to return a blocked result with status "blocked_captcha" or "failed". Given this is an explicit security rejection, I'll report it as blocked.
-
-```json
-{"schema_version":"1.0","task_id":"eval-67079745-http","status":"failed","reason":"HTTP 412 - Security control policy rejected request from bilibili.com","stop_reason":"limit","pages_visited":1,"items":[]}
-```

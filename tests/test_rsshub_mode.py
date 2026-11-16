@@ -1,23 +1,18 @@
 import io
 import socket
 import ssl
-import sys
-from datetime import timedelta
 
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import inspect, select
+from sqlalchemy import inspect
 from sqlalchemy.orm import Session
-from test_collection import result, subscribe
 
-from myrss.cli import main, set_feed_mode
 from myrss.collector import FetchError, fetch
 from myrss.config import settings
 from myrss.db import engine
 from myrss.github_digest import fetch_candidates
-from myrss.models import Article, ArticleState, Feed, FeedTask, Job, Subscription, now
-from myrss.worker import claim_task, execute_task, schedule, summarize
+from myrss.models import Feed
 
 RSS = b'<rss version="2.0"><channel><title>Test</title></channel></rss>'
 
@@ -261,23 +256,6 @@ def test_custom_alias_and_route_whitelist(network):
         settings().trusted_rsshub_route_prefixes = old_prefixes
 
 
-def test_mixed_refresh_summarizes_browser_failure_and_rss_success(client, auth, db):
-    first = subscribe(client, auth)
-    second = subscribe(client, auth, "https://other.example/feed")
-    feed = db.get(Feed, second["feed_id"])
-    feed.collection_mode = "browser"
-    feed.browser_target_url = "https://other.example/profile"
-    db.commit()
-    job = client.post("/api/v1/refresh-jobs", headers=auth, json={}).json()
-    execute_task(claim_task(), lambda *args: result())
-    assert claim_task() is None
-    summarize()
-    detail = client.get("/api/v1/jobs/" + job["id"], headers=auth).json()
-    assert detail["status"] == "partial_failed"
-    assert detail["progress"] == {"total": 2, "completed": 2, "succeeded": 1, "failed": 1}
-    assert db.get(Feed, first["feed_id"]).collection_mode == "rss"
-
-
 @pytest.mark.parametrize("prefixes", [["/"], ["/rsshub"], ["/rsshub/transform"], ["/zhihu/.."]])
 def test_proxy_or_ambiguous_prefix_config_fails_closed(network, prefixes):
     old = settings().trusted_rsshub_route_prefixes
@@ -288,112 +266,6 @@ def test_proxy_or_ambiguous_prefix_config_fails_closed(network, prefixes):
         assert exc.value.code == "trusted_rsshub_config_error"
     finally:
         settings().trusted_rsshub_route_prefixes = old
-
-
-def test_browser_feed_never_claimed_even_with_queued_task(client, auth, db):
-    sub = subscribe(client, auth)
-    feed = db.get(Feed, sub["feed_id"])
-    feed.collection_mode = "browser"
-    feed.browser_target_url = "https://www.zhihu.com/profile"
-    db.commit()
-    assert claim_task() is None
-
-
-def test_browser_mode_fences_http_and_preserves_article_state(client, auth, db, monkeypatch):
-    sub = subscribe(client, auth)
-    execute_task(claim_task(), lambda *args: result())
-    article = db.scalar(select(Article))
-    user_id = db.scalar(select(Subscription.owner_id).where(Subscription.id == sub["id"]))
-    db.add(ArticleState(owner_id=user_id, article_id=article.id, is_read=True, is_starred=True))
-    db.commit()
-    queued = client.post("/api/v1/refresh-jobs", headers=auth, json={})
-    assert queued.status_code == 202
-    old = claim_task()
-    monkeypatch.setattr(
-        socket,
-        "getaddrinfo",
-        lambda host, port, **kwargs: [
-            (
-                socket.AF_INET,
-                socket.SOCK_STREAM,
-                6,
-                "",
-                ("127.0.0.1" if host == "127.0.0.1" else "93.184.216.34", port),
-            )
-        ],
-    )
-    feed, changed = set_feed_mode(db, sub["feed_id"], "browser", "https://www.zhihu.com/profile")
-    assert changed
-    db.commit()
-    assert feed.etag is None and feed.last_modified is None
-    assert db.get(FeedTask, old[0]).generation > old[1]
-    execute_task(old, lambda *args: result())
-    state = db.scalar(select(ArticleState))
-    assert state.is_read and state.is_starred
-    assert db.get(Article, article.id) is not None
-    assert claim_task() is None
-    manual = client.post("/api/v1/refresh-jobs", headers=auth, json={})
-    assert manual.status_code == 202
-    summarize()
-    detail = client.get("/api/v1/jobs/" + manual.json()["id"], headers=auth).json()
-    items = client.get("/api/v1/jobs/" + manual.json()["id"] + "/items", headers=auth).json()[
-        "items"
-    ]
-    assert detail["status"] == "failed"
-    assert items[0]["error"]["code"] == "browser_worker_unavailable"
-    subscription = db.get(Subscription, sub["id"])
-    subscription.next_refresh_at = now() - timedelta(days=1)
-    db.commit()
-    schedule()
-    assert db.scalar(select(Job).where(Job.trigger == "scheduled")) is None
-    assert db.get(Subscription, sub["id"]).next_refresh_at < now()
-    with pytest.raises(ValueError, match="public"):
-        set_feed_mode(db, sub["feed_id"], "browser", "http://127.0.0.1/private")
-    assert db.get(Feed, sub["feed_id"]).collection_mode == "browser"
-    feed, changed = set_feed_mode(db, sub["feed_id"], "rss")
-    db.commit()
-    assert changed and feed.browser_target_url is None and feed.etag is None
-
-
-def test_cli_feed_mode_and_http_failure_no_fallback(client, auth, db, monkeypatch, capsys):
-    sub = subscribe(client, auth)
-    monkeypatch.setattr(
-        socket,
-        "getaddrinfo",
-        lambda host, port, **kwargs: [
-            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
-        ],
-    )
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "myrss",
-            "feed-mode",
-            sub["feed_id"],
-            "--mode",
-            "browser",
-            "--target-url",
-            "https://www.zhihu.com/page",
-        ],
-    )
-    main()
-    assert "browser" in capsys.readouterr().out
-    db.expire_all()
-    assert db.get(Feed, sub["feed_id"]).collection_mode == "browser"
-    monkeypatch.setattr(sys, "argv", ["myrss", "feed-mode", sub["feed_id"], "--mode", "rss"])
-    main()
-    assert "rss" in capsys.readouterr().out
-    job = client.post("/api/v1/refresh-jobs", headers=auth, json={})
-    assert job.status_code == 202
-    claimed = claim_task()
-
-    def fail(*args):
-        raise FetchError("http_error", "HTTP failure")
-
-    execute_task(claimed, fail)
-    db.expire_all()
-    assert db.get(Feed, sub["feed_id"]).collection_mode == "rss"
 
 
 def test_collection_mode_migration_upgrade_downgrade(database):

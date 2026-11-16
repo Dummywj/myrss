@@ -145,7 +145,7 @@ MIN_BODY_CHARS = 200
 
 def short_form(article):
     """Forum posts, social posts and video descriptions are short by nature."""
-    return (article.media_kind == "video" or article.browser_metadata is not None
+    return (article.media_kind == "video"
             or article.platform in SHORT_FORM_PLATFORMS)
 
 

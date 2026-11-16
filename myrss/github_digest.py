@@ -648,7 +648,6 @@ def setup_feed(db: Session, owner_name: str = "owner") -> tuple[Subscription, Gr
             db.flush()
     feed.title = FEED_TITLE
     feed.collection_mode = DIGEST_COLLECTION_MODE
-    feed.browser_target_url = None
     sub = db.scalar(select(Subscription).where(Subscription.owner_id == owner.id, Subscription.feed_id == feed.id))
     if sub is None:
         from myrss.service import next_refresh

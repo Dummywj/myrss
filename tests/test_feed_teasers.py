@@ -60,7 +60,7 @@ def test_short_form_truncated_posts_remain_full(platform):
     assert pipeline.body_complete(Article(**entry))
 
 
-@pytest.mark.parametrize("platform", ["zhihu", "bilibili", "uestc"])
+@pytest.mark.parametrize("platform", ["zhihu", "bilibili"])
 def test_short_form_platforms_are_exempt_at_the_gate(platform):
     article = Article(**{**collected(QUANTA), "platform": platform, "content_extent": "full"})
     assert pipeline.body_complete(article)

@@ -1,9 +1,0 @@
-```json
-{
-  "status": "ok",
-  "reason": None,
-  "stop_reason": "end_of_list",
-  "pages_visited": 1,
-  "items": []
-}
-```

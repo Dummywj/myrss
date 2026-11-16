@@ -467,7 +467,6 @@ def test_digest_slot_is_mon_wed_fri_nine_beijing():
 def test_publish_gate_rejects_remote_image_until_localized():
     article = SimpleNamespace(
         media_kind=None,
-        browser_metadata=None,
         platform="github",
         content_source="feed",
         content_extent="full",
