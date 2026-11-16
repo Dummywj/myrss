@@ -112,6 +112,14 @@ def main():
         "zh-typography-backfill", help="Admin: normalize existing Chinese typography without model calls"
     )
     typography.add_argument("--dry-run", action="store_true")
+    related = commands.add_parser(
+        "related-links-cleanup", help="Admin: remove standalone related links from explicit articles"
+    )
+    related.add_argument("--article-id", action="append", required=True)
+    related_mode = related.add_mutually_exclusive_group()
+    related_mode.add_argument("--dry-run", action="store_true")
+    related_mode.add_argument("--apply", action="store_true")
+    related.add_argument("--backup-path")
     retranslate = commands.add_parser("translation-redo", help="Admin: discard and redo translation of given articles")
     retranslate.add_argument("articles", nargs="+")
     retranslate.add_argument("--backup-dir", required=True)
@@ -222,6 +230,15 @@ def main():
         from myrss.zh_typography_backfill import backfill
 
         print(json.dumps(backfill(dry_run=args.dry_run)))
+        return
+    if args.command == "related-links-cleanup":
+        from myrss.related_links_backfill import backfill
+
+        try:
+            result = backfill(args.article_id, dry_run=not args.apply, backup_path=args.backup_path)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=False))
         return
     if args.command == "translation-redo":
         from myrss.translation import redo
