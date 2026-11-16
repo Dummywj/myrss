@@ -28,7 +28,7 @@ def test_translation_prompts_share_proper_nouns_rule(name):
     rule = translation.PROPER_NOUNS_PROMPT
     assert getattr(translation, name).endswith("\n\n" + rule)
     assert rule.startswith("Proper nouns: keep the original English form")
-    assert "Keep people's names in their original spelling." in rule
+    assert "Keep people's names in their original spelling, unless the person is widely known in Chinese media by a Chinese name (for example 黄仁勋, 苏姿丰, 张一鸣); then use that Chinese name." in rule
     assert "Keep each name in the same form throughout the article." in rule
 
 

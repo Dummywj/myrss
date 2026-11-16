@@ -2,7 +2,7 @@
 
 Branch: `fix/server-translation-proper-nouns`, from `origin/main` `37db15493bf8ec93934fbe08478d67f2d8814dd6`, independent of Part A.
 
-`PROPER_NOUNS_PROMPT` contains the exact supplied rule, appended to `TITLE_PROMPT`, `SUMMARY_PROMPT`, and `SYSTEM_PROMPT`. Existing JSON contracts, validators and Chinese spacing rules are unchanged. This change does not reject translations based on terminology and does not retranslate existing articles.
+`PROPER_NOUNS_PROMPT` contains the supplied rule with the coordinator-approved Chinese-name exception documented below, appended to `TITLE_PROMPT`, `SUMMARY_PROMPT`, and `SYSTEM_PROMPT`. Existing JSON contracts, validators and Chinese spacing rules are unchanged. This change does not reject translations based on terminology and does not retranslate existing articles.
 
 Validation: full `.venv/bin/pytest -q --tb=short` passed **639 tests** in **119.97s**, using the separate `myrss_proper_nouns_test` database; `.venv/bin/ruff check myrss tests migrations` and `git diff --check` passed. The only pytest warning is the existing Starlette/httpx deprecation.
 
@@ -65,3 +65,18 @@ Before (stored production):
 After (new Haiku output):
 
 随后在 2015 年，苹果推出的一项软件改动，可能比其他任何举措都更能让位置追踪变得司空见惯：这家公司开始在出厂的 iPhone 上预装 Find My Friends，让用户之间可以互相共享位置。顾名思义，这款应用最初并非为家庭设计，但如今它已成为家长追踪孩子行踪的默认选择。（该应用于 2019 年与 Find My iPhone 合并，统一为 Find My。）Life360 成立于 2008 年，其创始人之一目睹了卡特里娜飓风过后一片混乱之中家人们四处寻找彼此的情景，由此萌生了这款应用。近年来，它同样迅速走红。自 2020 年以来，其月活跃用户数已翻了两番，去年营收总额接近五亿美元。这两款是最受欢迎的位置追踪应用，而且使用起来都毫不费力。
+
+## Review: widely established Chinese names
+
+The coordinator supplied this exact replacement for the people-name sentence:
+
+> Keep people's names in their original spelling, unless the person is widely known in Chinese media by a Chinese name (for example 黄仁勋, 苏姿丰, 张一鸣); then use that Chinese name.
+
+Only that sentence and its test changed; the prompt remains shared by titles, summaries and full articles, and the existing contracts and validators remain intact. The three-title/two-paragraph section above records the first prompt version; this review reran only the requested title through real Haiku with a temporary module overlay and a read-only DB session.
+
+- Original: Nvidia and the World Without Jensen
+- Before (stored production): 英伟达与没有黄仁勋的世界
+- Before (first prompt version): 英伟达与没有 Jensen 的世界
+- After (revised prompt, real Haiku): 英伟达与没有黄仁勋的世界
+
+Translation tests: **51 passed** in **3.84s** on `myrss_proper_nouns_test`; Ruff and diff check passed. The full **639-test** run above applies to the base proper-noun change; the sentence-only review reran the affected translation suite. No stored article was changed, and temporary files were removed.
