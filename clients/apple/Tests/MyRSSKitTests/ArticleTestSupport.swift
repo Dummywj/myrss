@@ -136,6 +136,7 @@ actor SharedHostGate {
 
 @MainActor func withSharedHost(_ body: () async throws -> Void) async rethrows {
     await SharedHostGate.shared.acquire()
+    ReaderWebHost.shared.setHeadHeight(0)
     defer { Task { await SharedHostGate.shared.release() } }
     try await body()
 }

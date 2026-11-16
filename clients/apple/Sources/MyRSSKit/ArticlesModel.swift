@@ -98,19 +98,23 @@ public final class ArticlesModel {
     public func refreshIfNeeded() async {
         guard !isLoading else { return }
         if hasLoaded, let cached = filters[filter], now().timeIntervalSince(cached.loadedAt) < cacheLifetime { return }
-        await reload()
+        await reload(invalidateDetails: false)
     }
 
-    public func reload() async {
+    public func reload(invalidateDetails: Bool = true) async {
         guard retryAt.map({ $0 > now() }) != true else { return }
         cancelLoading()
         // The list API has no content revision: full text and translations may finish
         // without changing list fields. Refresh must invalidate every detail and
         // restart the visible reader, including reads already in flight.
-        detailRevision = UUID()
-        details = [:]
-        detailUsage = [:]
-        refreshedDetails = []
+        // Automatic list freshness on foreground must not restart the live reader.
+        // Explicit refresh still invalidates details (including completed translations).
+        if invalidateDetails {
+            detailRevision = UUID()
+            details = [:]
+            detailUsage = [:]
+            refreshedDetails = []
+        }
         nextCursor = nil
         await startPage(cursor: nil)
     }

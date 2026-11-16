@@ -58,11 +58,13 @@ struct RecoveryTests {
         #expect(!fresh.contains { $0.url?.path == "/api/v1/articles" })
         #expect(library.subscriptions.count == 1)
 
+        let readerRevision = articles.detailRevision
         recovery.setActive(false)
         clock.advance(61)
         let beforeForeground = fixture.http.requests.count
         recovery.setActive(true)
         await recovery.waitForRecovery()
+        #expect(articles.detailRevision == readerRevision, "foreground freshness must not restart the reader")
         let restored = Array(fixture.http.requests.dropFirst(beforeForeground))
         #expect(restored.contains { $0.url?.path == "/health/live" })
         #expect(restored.contains { $0.url?.path == "/api/v1/subscriptions" })

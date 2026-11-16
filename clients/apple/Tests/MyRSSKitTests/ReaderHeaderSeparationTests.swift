@@ -38,10 +38,19 @@ struct ReaderHeaderSeparationTests {
         #expect(!script.contains("\u{2028}"))
     }
 
+    @Test func appearanceOnlyChangesPaintProperties() {
+        let script = ArticleHTML.appearanceScript(dark: true)
+        #expect(script.contains("--background"))
+        #expect(script.contains("colorScheme='dark'"))
+        for mutation in ["innerHTML", "scrollTo", "--head", "--fs", "loadHTML"] {
+            #expect(!script.contains(mutation))
+        }
+    }
+
     @Test func headHeightIsClamped() {
-        #expect(ArticleHTML.headHeightScript(-5).contains("'0px'"))
-        #expect(ArticleHTML.headHeightScript(.nan).contains("'0px'"))
-        #expect(ArticleHTML.headHeightScript(99999).contains("'2000px'"))
+        #expect(ArticleHTML.headHeightScript(-5).contains("var head=0.0"))
+        #expect(ArticleHTML.headHeightScript(.nan).contains("var head=0.0"))
+        #expect(ArticleHTML.headHeightScript(99999).contains("var head=2000.0"))
     }
 }
 

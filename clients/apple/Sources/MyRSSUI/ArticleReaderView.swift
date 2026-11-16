@@ -7,6 +7,7 @@ struct ArticleReaderView: View {
     let library: LibraryModel
     @State private var zoomImage: ZoomImage?
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
 
     @ScaledMetric(relativeTo: .title2) private var titleSize = 24.0
@@ -163,6 +164,9 @@ struct ArticleReaderView: View {
         #else
         .sheet(item: $zoomImage) { ImageZoomView(source: $0.source) }
         #endif
+        .onChange(of: scenePhase) { _, phase in
+            ReaderWebHost.shared.sceneChanged(active: phase == .active, background: phase == .background)
+        }
         .onChange(of: model.id) { _, _ in chrome.reset() }
         .task(id: model.articles.detailRevision) {
             model.cancelLoading()
