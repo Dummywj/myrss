@@ -50,8 +50,18 @@ struct ReaderChromeTrackerTests {
         for visible in [true, false] {
             #expect(ReaderHeaderPlacement.offset(reserve: 0, height: 260, visible: visible, pinned: true) == 0)
         }
-        #expect(ReaderHeaderPlacement.offset(reserve: 88, height: 260, visible: false, pinned: false) == -172)
+        #expect(ReaderHeaderPlacement.offset(reserve: 88, height: 260, visible: false, pinned: false) == -260)
         #expect(ReaderHeaderPlacement.offset(reserve: 88, height: 260, visible: true, pinned: false) == 88)
+    }
+
+    @Test func hiddenHeaderClearsEntireViewportIncludingNavigationReserve() {
+        for reserve in [0.0, 88, 106, 120] {
+            for height in [80.0, 122, 260] {
+                let hidden = ReaderHeaderPlacement.offset(reserve: reserve, height: height, visible: false, pinned: false)
+                #expect(hidden + height <= 0)
+                #expect(ReaderHeaderPlacement.offset(reserve: reserve, height: height, visible: true, pinned: false) == reserve)
+            }
+        }
     }
 
     @Test func rubberBandAtTheTopKeepsItVisible() {

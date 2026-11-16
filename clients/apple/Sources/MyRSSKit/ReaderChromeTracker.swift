@@ -92,6 +92,6 @@ public struct DocumentLoadGate: Equatable, Sendable {
 /// Header movement never changes the web viewport or its reserved document space.
 public enum ReaderHeaderPlacement {
     public static func offset(reserve: Double, height: Double, visible: Bool, pinned: Bool) -> Double {
-        reserve - (pinned || visible ? 0 : height)
+        pinned || visible ? reserve : -height
     }
 }

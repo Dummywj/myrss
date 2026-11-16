@@ -65,6 +65,7 @@ private struct HeaderOverlay<Content: View>: View {
 
     var body: some View {
         content()
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { host.scroll.headerFrame = $0 }
             .onGeometryChange(for: Double.self) { $0.size.height } action: {
                 height = $0
                 host.setHeadHeight($0)
@@ -72,8 +73,10 @@ private struct HeaderOverlay<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(hex: ArticleHTML.readerHeaderBackground(dark: colorScheme == .dark)))
             .overlay(alignment: .bottom) { Rectangle().fill(Theme.readerSeparator.opacity(0.5)).frame(height: 0.5) }
+            .clipped()
             .offset(y: ReaderHeaderPlacement.offset(reserve: scroll.reserve, height: height,
                                                    visible: visible, pinned: false))
+            .opacity(visible ? 1 : 0)
             .allowsHitTesting(visible)
             .accessibilityHidden(!visible)
     }
