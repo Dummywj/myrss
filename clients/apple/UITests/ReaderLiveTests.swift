@@ -49,6 +49,53 @@ final class ReaderLiveTests: XCTestCase {
         return app
     }
 
+
+    @MainActor func testBodyVisibleAcrossArticlesAndResume() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["MYRSS_BODY_PROBE"] = "1"
+        app.launchEnvironment["MYRSS_POSITION_TRACE"] = "/tmp/myrss-body-trace.jsonl"
+        app.launch()
+        let metric = app.staticTexts["bodyMetrics"]
+        XCTAssertTrue(metric.waitForExistence(timeout: 20))
+        func values() -> [String: Double] {
+            Dictionary(uniqueKeysWithValues: metric.label.split(separator: ",").compactMap {
+                let pair = $0.split(separator: "=")
+                guard pair.count == 2, let value = Double(pair[1]) else { return nil }
+                return (String(pair[0]), value)
+            })
+        }
+        func assertVisible(_ index: Int) {
+            let ready = NSPredicate { _, _ in
+                let v = values()
+                return v["index"] == Double(index) && v["hidden"] == 0 && (v["length"] ?? 0) > 100
+                    && (v["header"] ?? 0) > 50
+            }
+            expectation(for: ready, evaluatedWith: nil)
+            waitForExpectations(timeout: 15)
+            let v = values()
+            print("BODY_VISIBILITY \(metric.label)")
+            XCTAssertGreaterThan(v["alpha"] ?? 0, 0)
+            XCTAssertGreaterThan(v["width"] ?? 0, 0)
+            XCTAssertGreaterThan(v["height"] ?? 0, 0)
+            XCTAssertGreaterThanOrEqual(v["nativeTop"] ?? -1, (v["header"] ?? 0) + (v["inset"] ?? 0) - 1)
+            XCTAssertLessThan(v["nativeTop"] ?? 9999, v["height"] ?? 0)
+            XCTAssertGreaterThan(v["bottom"] ?? 0, v["top"] ?? 0)
+            XCTAssertTrue(app.webViews.firstMatch.staticTexts.firstMatch.isHittable)
+        }
+        for index in 0..<5 {
+            assertVisible(index)
+            let before = values()
+            XCUIDevice.shared.press(.home)
+            app.activate()
+            assertVisible(index)
+            let after = values()
+            XCTAssertEqual(before["mutations"], after["mutations"])
+            XCTAssertEqual(before["restores"], after["restores"])
+            if index < 4 { app.buttons["nextFixture"].tap() }
+        }
+    }
+
     @MainActor func testResumeKeepsLiveDocumentAndFullHeader() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
