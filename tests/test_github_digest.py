@@ -11,6 +11,7 @@ from myrss.github_digest import (
     TrendingProject,
     choose_readme_image,
     enrich_weekly_gains,
+    generate_copy,
     is_collection_repo,
     parse_github_trending_html,
     parse_rsshub_trending,
@@ -206,7 +207,13 @@ def test_readme_image_skips_external_sponsor_banners_and_keeps_hero_fixture():
 
 
 def _digest_row(repo="a/b", **overrides):
-    row = {"repo": repo, "headline": "小而能打", "blurb": "一个工具，细节很实用。", "audience": "开发者", "try_steps": []}
+    row = {
+        "repo": repo,
+        "headline": "小而能打",
+        "blurb": "这是一个面向日常工作的实用工具。它把复杂步骤拆成清晰的操作，用户可以按项目说明快速跑起来。对需要稳定效率的开发者很有帮助，遇到重复任务时尤其省心。它适合拿来处理琐碎工作，也方便团队一起维护和改进。",
+        "audience": "开发者",
+        "try_steps": [],
+    }
     row.update(overrides)
     return row
 
@@ -221,22 +228,76 @@ def test_digest_json_validation_contract_and_extra_keys():
         validate_digest_response({**good, "extra": 1}, [candidate])
 
 
-@pytest.mark.parametrize("text", ["一周涨了一万二", "1.2 万星"])
+@pytest.mark.parametrize("text", ["一周涨了一万二", "1.2 万星", "一万二颗星", "涨了 1.2 万", "上万星", "新增 5000", "十颗星", "近万星", "数万星", "几万星", "上千星"])
 def test_digest_json_validation_rejects_star_numbers(text):
     candidate = TrendingProject("a/b", "b", "https://github.com/a/b")
+    text = text + "，" + "这段介绍补充具体用法和适用人群，方便读者理解项目。" * 4
     with pytest.raises(ValueError, match="star or gain numbers"):
         validate_digest_response({"hook": "榜单播报", "projects": [_digest_row(blurb=text)]}, [candidate])
 
 
 def test_digest_json_validation_allows_non_star_numbers():
     candidate = TrendingProject("a/b", "b", "https://github.com/a/b")
-    row = _digest_row(blurb="150+ 组件，做了八年还在更新")
+    row = _digest_row(blurb="150+ 组件，做了八年还在更新。这个工具把常见流程整理成容易理解的步骤，开发者可以直接按说明使用，也能快速找到适合自己的场景。遇到重复任务时，它能让团队少走弯路并保持稳定产出。")
     assert validate_digest_response({"hook": "榜单播报", "projects": [row]}, [candidate])["projects"] == [row]
+
+
+@pytest.mark.parametrize("text", ["一周涨得猛", "一个插件"])
+def test_digest_json_validation_allows_lone_chinese_numeral(text):
+    candidate = TrendingProject("a/b", "b", "https://github.com/a/b")
+    row = _digest_row(blurb=text + "。" + "这个工具把常见流程整理成容易理解的步骤，开发者可以直接按说明使用，也能快速找到适合自己的场景。遇到重复任务时，它能让团队少走弯路并保持稳定产出。需要协作时也容易交接。")
+    assert validate_digest_response({"hook": "榜单播报", "projects": [row]}, [candidate])["projects"] == [row]
+
+
+@pytest.mark.parametrize("prefix", ["本期看点：", "本期看点:"])
+def test_digest_json_validation_strips_hook_prefix(prefix):
+    candidate = TrendingProject("a/b", "b", "https://github.com/a/b")
+    value = validate_digest_response({"hook": prefix + "榜单播报", "projects": [_digest_row()]}, [candidate])
+    assert value["hook"] == "榜单播报"
+    rendered = render_html([candidate], {"hook": prefix + "榜单播报", "projects": [_digest_row()]}, datetime.now(UTC))
+    assert rendered.count("本期看点") == 1
+
+
+def test_digest_json_validation_blurb_and_audience_limits():
+    candidate = TrendingProject("a/b", "b", "https://github.com/a/b")
+    with pytest.raises(ValueError, match="blurb length"):
+        validate_digest_response({"hook": "榜单播报", "projects": [_digest_row(blurb="短" * 79)]}, [candidate])
+    with pytest.raises(ValueError, match="blurb length"):
+        validate_digest_response({"hook": "榜单播报", "projects": [_digest_row(blurb="长" * 321)]}, [candidate])
+    row = _digest_row(audience="人" * 20)
+    assert validate_digest_response({"hook": "榜单播报", "projects": [row]}, [candidate])["projects"] == [row]
+    with pytest.raises(ValueError, match="audience too long"):
+        validate_digest_response({"hook": "榜单播报", "projects": [_digest_row(audience="开发者和产品工程团队以及管理者与项目负责人")]}, [candidate])
+
+
+@pytest.mark.parametrize("length", [80, 320])
+def test_digest_json_validation_accepts_blurb_boundary(length):
+    candidate = TrendingProject("a/b", "b", "https://github.com/a/b")
+    row = _digest_row(blurb="文" * length)
+    assert validate_digest_response({"hook": "榜单播报", "projects": [row]}, [candidate])["projects"] == [row]
+
+
+def test_generate_copy_retries_three_times_with_validation_feedback(monkeypatch):
+    candidates = [TrendingProject(f"a/{name}", name, f"https://github.com/a/{name}") for name in ("one", "two", "three")]
+    batches = []
+
+    def sender(batch, key):
+        batches.append(batch)
+        return {"hook": "榜单播报", "projects": [_digest_row("a/one"), _digest_row("a/two")]}
+
+    monkeypatch.setattr("myrss.github_digest.request_batch_haiku", sender)
+    with pytest.raises(ValueError, match="有效项目只有 2 个"):
+        generate_copy(candidates, dry_run=True)
+    assert len(batches) == 3
+    assert batches[0][0]["_github_digest_retry_error"] == ""
+    assert all("有效项目只有 2 个" in batch[0]["_github_digest_retry_error"] for batch in batches[1:])
 
 
 def test_digest_json_validation_drops_banned_row_when_three_valid_remain(caplog):
     candidates = [TrendingProject(f"a/{name}", name, f"https://github.com/a/{name}") for name in ("one", "two", "three", "four")]
-    value = {"hook": "四个项目轮番上榜", "projects": [_digest_row(f"a/{name}", blurb=("不仅快还稳" if name == "two" else "一个实用工具")) for name in ("one", "two", "three", "four")]}
+    rows = [_digest_row(f"a/{name}") for name in ("one", "two", "three", "four")]
+    rows[1]["blurb"] = "不仅快还稳。" + rows[1]["blurb"]
+    value = {"hook": "四个项目轮番上榜", "projects": rows}
     with caplog.at_level("WARNING", logger="myrss.github_digest"):
         result = validate_digest_response(value, candidates, minimum_projects=3)
     assert [item["repo"] for item in result["projects"]] == ["a/one", "a/three", "a/four"]
