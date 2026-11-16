@@ -4,7 +4,7 @@ import WebKit
 
 /// The article body in the shared web view, with a native header laid over the top of the document.
 /// The web view renders only the body; the header is SwiftUI, never reloaded when the body arrives, and
-/// slides with scroll direction on both platforms, with hover reveal on macOS.
+/// follows the document's scroll offset so it moves as if it were part of the page.
 struct ArticleWebView<Header: View>: View {
     let id: String
     let html: String
@@ -14,8 +14,6 @@ struct ArticleWebView<Header: View>: View {
     /// Reports the content offset (0 at the top) and the largest in-bounds offset, when known.
     var onScroll: (Double, Double?) -> Void = { _, _ in }
     var onImage: (String) -> Void = { _ in }
-    var headerVisible = true
-    var onHeaderHover: (Bool) -> Void = { _ in }
     @ViewBuilder let header: (ReaderLayout) -> Header
     @Environment(ConnectionModel.self) private var connection
     @Environment(\.colorScheme) private var colorScheme
@@ -33,20 +31,11 @@ struct ArticleWebView<Header: View>: View {
                             onImage: onImage, paneWidth: layout.width, client: connection.client, open: { openURL($0) }, onScroll: onScroll)
                     .frame(width: viewport.size.width, height: viewport.size.height)
                     .accessibilityLabel("文章正文")
-                HeaderOverlay(scroll: host.scroll, host: host, visible: headerVisible) { header(layout) }
+                HeaderOverlay(scroll: host.scroll, host: host) { header(layout) }
                     .frame(width: viewport.size.width, alignment: .topLeading)
             }
             .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
             .clipped()
-            #if os(macOS)
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let location):
-                    onHeaderHover(location.y <= (headerVisible ? max(24, host.headHeight) : 24))
-                case .ended: onHeaderHover(false)
-                }
-            }
-            #endif
         }
         #if os(iOS)
         .ignoresSafeArea(.container, edges: .top)
@@ -58,27 +47,12 @@ struct ArticleWebView<Header: View>: View {
 private struct HeaderOverlay<Content: View>: View {
     let scroll: ReaderScrollState
     let host: ReaderWebHost
-    let visible: Bool
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var height = 0.0
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         content()
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { host.scroll.headerFrame = $0 }
-            .onGeometryChange(for: Double.self) { $0.size.height } action: {
-                height = $0
-                host.setHeadHeight($0)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(hex: ArticleHTML.readerHeaderBackground(dark: colorScheme == .dark)))
-            .overlay(alignment: .bottom) { Rectangle().fill(Theme.readerSeparator.opacity(0.5)).frame(height: 0.5) }
-            .clipped()
-            .offset(y: ReaderHeaderPlacement.offset(reserve: scroll.reserve, height: height,
-                                                   visible: visible, pinned: false))
-            .opacity(visible ? 1 : 0)
-            .allowsHitTesting(visible)
-            .accessibilityHidden(!visible)
+            .onGeometryChange(for: Double.self) { $0.size.height } action: { host.setHeadHeight($0) }
+            .offset(y: scroll.reserve - scroll.offset)
     }
 }
 

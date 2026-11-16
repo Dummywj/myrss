@@ -10,8 +10,6 @@ final class ReaderScrollState {
     var offset = 0.0
     /// Space the web view reserves above the document (status bar and navigation bar on iPhone).
     var reserve = 0.0
-    /// Native overlay bounds in window coordinates, for opt-in reader diagnostics.
-    var headerFrame = CGRect.zero
 }
 
 struct ReaderWebContent: Equatable {

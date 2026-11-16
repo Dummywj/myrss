@@ -38,13 +38,13 @@ struct ReadingPositionRestoreTests {
         }
     }
 
-    @Test func headerReserveStaysStableWithoutChromeVisibilityChanges() async throws {
+    @Test func fullHeaderFrameFollowsDocumentScrolling() async throws {
         try await withSharedHost {
             let host = ReaderWebHost.isolatedForTests()
-            let content = Self.content("header-reserve")
+            let content = Self.content("scrolling")
             var headerFrame = CGRect.zero
             let view = ArticleWebView(id: content.id, html: content.html, baseURL: nil) { layout in
-                ReaderHeaderView(model: .init(title: "Full header reserve", meta: "Author · Source", isRead: false,
+                ReaderHeaderView(model: .init(title: "Scrolling full title", meta: "Author · Source", isRead: false,
                                               isStarred: false, canOpen: true), layout: layout, titleSize: 24)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { headerFrame = $0 }
             }.environment(ConnectionModel()).frame(width: 1000, height: 700)
@@ -54,7 +54,7 @@ struct ReadingPositionRestoreTests {
             window.contentView = hosting
             window.displayIfNeeded()
             defer { window.contentView = nil; host.web.removeFromSuperview() }
-            try await Self.waitFor(host, "header-reserve 第120段")
+            try await Self.waitFor(host, "scrolling 第120段")
             try await Task.sleep(for: .milliseconds(500))
             let initial = headerFrame
             #expect(initial.height > 80)
@@ -62,7 +62,8 @@ struct ReadingPositionRestoreTests {
                 _ = try await host.web.evaluateJavaScript("window.scrollTo(0,\(y));true")
                 try await Task.sleep(for: .milliseconds(250))
                 hosting.layoutSubtreeIfNeeded()
-                #expect(headerFrame == initial)
+                #expect(abs(abs(headerFrame.minY - initial.minY) - Double(y)) < 1)
+                #expect(headerFrame.height == initial.height)
             }
         }
     }

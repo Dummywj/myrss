@@ -1,6 +1,6 @@
 import Foundation
 
-/// Decides when the reader's full header hides or reveals from the article's scroll offsets.
+/// Decides when the reader's compact top bar hides or reveals from the article's scroll offsets.
 ///
 /// Scrolling down by more than `threshold` hides the bar, scrolling up by more than `threshold`
 /// reveals it at once, and the first `revealZone` points of the article always show it. Overscroll
@@ -8,51 +8,40 @@ import Foundation
 public struct ReaderChromeTracker: Equatable, Sendable {
     public static let threshold = 8.0
     public static let revealZone = 24.0
+    /// Fallback offset past which the in-article header has scrolled away, used until the header is measured.
+    public static let titleOffset = 72.0
 
     public private(set) var isVisible = true
+    public private(set) var showsTitle = false
     private var lastOffset = 0.0
     /// Signed distance travelled since the scroll direction last changed.
     private var travel = 0.0
-    private var pointerInsideHeader = false
-    private var hoverRevealed = false
 
     public init() {}
 
     /// Feed the content offset (0 at the top of the article). `maxOffset` is the largest in-bounds offset.
-    public mutating func update(offset: Double, maxOffset: Double? = nil) {
+    /// `headerHeight` is the measured height of the full header: the compact bar takes over only once the
+    /// full header has scrolled completely out of view, so the two are never visible together.
+    public mutating func update(offset: Double, maxOffset: Double? = nil, headerHeight: Double? = nil) {
         guard offset.isFinite else { return }
-        let offset = min(max(0, offset), maxOffset.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? .greatestFiniteMagnitude)
+        let handover = headerHeight.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? Self.titleOffset
+        showsTitle = offset > handover
         if offset <= Self.revealZone {
             isVisible = true
-            hoverRevealed = false
             travel = 0
             lastOffset = offset
             return
         }
+        var offset = offset
+        if let maxOffset, maxOffset >= 0, offset > maxOffset { offset = maxOffset }
         let delta = offset - lastOffset
         lastOffset = offset
         guard delta != 0 else { return }
         travel = (delta > 0) == (travel > 0) && travel != 0 ? travel + delta : delta
-        if travel <= -Self.threshold {
-            isVisible = true
-            hoverRevealed = false
-        } else if travel >= Self.threshold, !pointerInsideHeader {
+        if travel >= Self.threshold {
             isVisible = false
-            hoverRevealed = false
-        }
-    }
-
-    /// Exit hides only a reveal initiated by hovering an otherwise hidden header.
-    public mutating func hover(inside: Bool) {
-        guard inside != pointerInsideHeader else { return }
-        pointerInsideHeader = inside
-        travel = 0
-        if inside {
-            hoverRevealed = !isVisible
+        } else if travel <= -Self.threshold {
             isVisible = true
-        } else if hoverRevealed {
-            hoverRevealed = false
-            isVisible = false
         }
     }
 
@@ -86,12 +75,5 @@ public struct DocumentLoadGate: Equatable, Sendable {
         guard current != document else { return false }
         current = document
         return true
-    }
-}
-
-/// Header movement never changes the web viewport or its reserved document space.
-public enum ReaderHeaderPlacement {
-    public static func offset(reserve: Double, height: Double, visible: Bool, pinned: Bool) -> Double {
-        pinned || visible ? reserve : -height
     }
 }
