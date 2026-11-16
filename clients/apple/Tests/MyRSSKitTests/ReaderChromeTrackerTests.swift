@@ -11,7 +11,7 @@ struct ReaderChromeTrackerTests {
 
     @Test func startsExpandedAtTheTop() {
         let tracker = ReaderChromeTracker()
-        #expect(tracker.isVisible && !tracker.showsTitle)
+        #expect(tracker.isVisible)
     }
 
     @Test func staysVisibleInsideTheRevealZone() {
@@ -43,22 +43,15 @@ struct ReaderChromeTrackerTests {
 
     @Test func returningToTheTopRevealsAndHidesTheTitle() {
         let tracker = tracker([30, 200, 400, 10])
-        #expect(tracker.isVisible && !tracker.showsTitle)
+        #expect(tracker.isVisible)
     }
 
-    @Test func titleAppearsOnlyAfterTheArticleTitleScrollsAway() {
-        #expect(!tracker([40, 70]).showsTitle)
-        #expect(tracker([40, 90]).showsTitle)
-    }
-
-    @Test func compactBarTakesOverOnlyAfterTheMeasuredHeaderIsGone() {
-        var tracker = ReaderChromeTracker()
-        for offset in [0.0, 100, 200, 260] { tracker.update(offset: offset, headerHeight: 260) }
-        #expect(!tracker.showsTitle, "header still touches the viewport")
-        tracker.update(offset: 270, headerHeight: 260)
-        #expect(tracker.showsTitle)
-        tracker.update(offset: 200, headerHeight: 260)
-        #expect(!tracker.showsTitle, "scrolling back up into the header drops the compact bar")
+    @Test func pinnedHeaderNeverMovesWithVisibility() {
+        for visible in [true, false] {
+            #expect(ReaderHeaderPlacement.offset(reserve: 0, height: 260, visible: visible, pinned: true) == 0)
+        }
+        #expect(ReaderHeaderPlacement.offset(reserve: 88, height: 260, visible: false, pinned: false) == -172)
+        #expect(ReaderHeaderPlacement.offset(reserve: 88, height: 260, visible: true, pinned: false) == 88)
     }
 
     @Test func rubberBandAtTheTopKeepsItVisible() {
@@ -82,6 +75,6 @@ struct ReaderChromeTrackerTests {
     @Test func resetExpands() {
         var tracker = tracker([30, 200, 300])
         tracker.reset()
-        #expect(tracker.isVisible && !tracker.showsTitle)
+        #expect(tracker.isVisible)
     }
 }

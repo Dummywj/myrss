@@ -15,10 +15,6 @@ struct ArticleReaderView: View {
     @State private var chrome = ReaderChromeTracker()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    #if os(macOS)
-    private static let barHeight = 40.0
-    #endif
-
     private var showingTranslation: Bool {
         guard model.detail?.availableChineseHTML != nil else { return false }
         if let translationOverride, translationOverride.id == model.id { return translationOverride.show }
@@ -77,7 +73,7 @@ struct ArticleReaderView: View {
         VStack(spacing: 0) {
             if let detail = model.detail, let html = webHTML(detail, embed: embed) {
                 // WebKit owns the HTML scroll area, preserving feed links, lists, tables and images.
-                // The title block is native and follows the document's scroll offset; the compact bar hides while reading down.
+                // The full native header stays independent of the document scroll area.
                 if model.message != nil || model.stateMessage != nil {
                     errors
                         .frame(maxWidth: Theme.readerWidth, alignment: .leading)
@@ -90,12 +86,9 @@ struct ArticleReaderView: View {
                     summary: ArticlePresentation.displaySummary(for: detail.article, showTranslation: showingTranslatedTitle)), embed: embed,
                                baseURL: ArticleHTML.browserURL(model.article?.url),
                                onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) },
-                               onImage: openImage) { layout in
+                               onImage: openImage, headerVisible: chrome.isVisible) { layout in
                     if let article = model.article { nativeHeader(article, layout: layout) }
                 }
-                #if os(macOS)
-                .overlay(alignment: .top) { compactBar }
-                #endif
                 .frame(minHeight: 0)
             } else if let introduction = ArticleContent.introduction(for: model.article?.url),
                model.article.map(ArticlePresentation.isVideo) == true,
@@ -166,9 +159,6 @@ struct ArticleReaderView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         #if os(iOS)
-        .toolbar { if webMode { readerToolbar } }
-        #endif
-        #if os(iOS)
         .fullScreenCover(item: $zoomImage) { ImageZoomView(source: $0.source) }
         #else
         .sheet(item: $zoomImage) { ImageZoomView(source: $0.source) }
@@ -194,10 +184,10 @@ struct ArticleReaderView: View {
 
     private func updateChrome(offset: Double, maxOffset: Double?) {
         var next = chrome
-        next.update(offset: offset, maxOffset: maxOffset, headerHeight: ReaderWebHost.shared.headHeight)
+        next.update(offset: offset, maxOffset: maxOffset)
         guard next != chrome else { return }
-        // Only the two flags are observable; skip redundant re-renders of the reader on every scroll tick.
-        let flagsChanged = next.isVisible != chrome.isVisible || next.showsTitle != chrome.showsTitle
+        // Animate visibility changes; direction accumulation itself has no visual transition.
+        let flagsChanged = next.isVisible != chrome.isVisible
         if flagsChanged, !reduceMotion {
             withAnimation(.easeInOut(duration: 0.2)) { chrome = next }
         } else {
@@ -222,49 +212,6 @@ struct ArticleReaderView: View {
         Button(showingTranslation ? "查看原文" : "查看译文") { translationOverride = (model.id, !showingTranslation) }
             .accessibilityHint("切换当前文章的正文语言")
     }
-
-    #if os(macOS)
-    private var compactBar: some View {
-        let shown = chrome.isVisible && chrome.showsTitle
-        return HStack(spacing: 14) {
-            Text(model.article.map(title) ?? "")
-                .font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.tail)
-                .opacity(chrome.showsTitle ? 1 : 0)
-            Spacer(minLength: 8)
-            // The full row lives under the meta line; the bar repeats it icon-only once that has scrolled away.
-            if let article = model.article, chrome.showsTitle {
-                actions(article).labelStyle(.iconOnly)
-                if model.detail?.availableChineseHTML != nil { translationButton().font(.caption) }
-            }
-        }
-        .buttonStyle(.borderless).controlSize(.small)
-        .padding(.horizontal, Theme.readerInset)
-        .frame(height: Self.barHeight)
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider().opacity(chrome.showsTitle ? 0.6 : 0) }
-        .offset(y: shown ? 0 : -Self.barHeight)
-        .opacity(shown ? 1 : 0)
-        .allowsHitTesting(shown)
-    }
-    #else
-    @ToolbarContentBuilder private var readerToolbar: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
-            Text(model.article.map(title) ?? "")
-                .font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.tail)
-                .opacity(chrome.showsTitle ? 1 : 0)
-        }
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            if let article = model.article, chrome.showsTitle {
-                actions(article).labelStyle(.iconOnly)
-                if model.detail?.availableChineseHTML != nil {
-                    Button { translationOverride = (model.id, !showingTranslation) } label: {
-                        Label(showingTranslation ? "查看原文" : "查看译文", systemImage: "translate")
-                    }
-                }
-            }
-        }
-    }
-    #endif
 
     private func webHTML(_ detail: ArticleDetail, embed: VideoEmbed?) -> String? {
         if let html = ArticlePresentation.readerHTML(detail: detail, showTranslation: showingTranslation) { return html }
