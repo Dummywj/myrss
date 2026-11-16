@@ -70,6 +70,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     var onImage: (String) -> Void = { _ in }
     var positions: ReadingPositionStore? = ReadingPositionStore.standard()
 
+    private(set) var documentMutationCount = 0
+    private(set) var restoreApplyCount = 0
     private var initialDocument = true
     private var embedding = false
     private var templateReady = false
@@ -81,10 +83,13 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var canSave = false
     private var saveTask: Task<Void, Never>?
     private var restoreGeneration = 0
-    private var lastProgrammaticOffset: Double?
     private var readerOwnsPosition = false
     private var interactionGeneration = 0
     private var activeNavigation: WKNavigation?
+    private var sceneActive = true
+    private var appearanceDark: Bool?
+    private var lastContent: ReaderWebContent?
+    private var lastPaneWidth = 0.0
     #if os(iOS)
     private var offsetObservation: NSKeyValueObservation?
     #endif
@@ -115,6 +120,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     /// Start the web content process and load the stylesheet before the first article is opened.
     func warmUp(dark: Bool, fontSize: Double = 17) {
         guard loadedTemplate == nil else { return }
+        appearanceDark = dark
         load(template: template(fontSize: fontSize, dark: dark, embed: nil),
              document: ArticleHTML.document(body: "", fontSize: fontSize, dark: dark, topInset: headHeight))
     }
@@ -142,10 +148,17 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     }
 
     func apply(_ content: ReaderWebContent, paneWidth: Double) {
+        if lastContent?.dark != content.dark { trace("appearance-request-\(content.dark ? "dark" : "light")") }
+        lastContent = content
+        lastPaneWidth = paneWidth
         embedding = content.embed != nil
         let key = [content.id, String(content.html.count), String(content.html.hashValue),
                    content.lead ?? "", content.embed?.url.absoluteString ?? "", content.baseURL?.absoluteString ?? "",
-                   String(content.fontSize), String(content.dark)].joined(separator: "|")
+                   String(content.fontSize)].joined(separator: "|")
+        if sceneActive, templateReady, appearanceDark != content.dark {
+            run(ArticleHTML.appearanceScript(dark: content.dark))
+            appearanceDark = content.dark
+        }
         guard key != documentKey else { return }
         trace("apply-before")
         flushPosition()
@@ -154,12 +167,12 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         // reader's own and overwrite the saved position, so that case is a fresh open that restores again.
         let refresh = articleID == content.id && templateReady && (canSave || readerOwnsPosition)
         readerOwnsPosition = false
+        if !refresh { web.isHidden = true }
         documentKey = key
         articleID = content.id
         canSave = false
         restoreGeneration += 1
         documentOwner = UUID().uuidString
-        lastProgrammaticOffset = nil
         let final = ImageVariants.finalWidth(paneWidth: paneWidth)
         let body = ArticleHTML.proxyImages(in: ArticleHTML.readerBody(html: content.html), baseURL: content.baseURL,
                                            placeholderWidth: ImageVariants.placeholderWidth, finalWidth: final)
@@ -167,6 +180,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         let id = content.id
         let saved = Task { await positions?.position(for: id) }
         if templateReady, loadedTemplate == wanted, content.embed == nil {
+            documentMutationCount += 1
+            trace("swap-document")
             let script = "document.documentElement.setAttribute('data-reader-owner','\(documentOwner)');" + ArticleHTML.swapScript(bodyHTML: body, lead: content.lead, headHeight: headHeight, keepScroll: refresh)
             let generation = restoreGeneration
             web.evaluateJavaScript(script, in: nil, in: .defaultClient) { [weak self] _ in
@@ -174,6 +189,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             }
         } else {
             pendingSaved = saved
+            appearanceDark = content.dark
             load(template: wanted, document: ArticleHTML.document(body: body, fontSize: content.fontSize, dark: content.dark,
                                                                     lead: content.lead, embed: content.embed, topInset: headHeight))
         }
@@ -182,10 +198,12 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var pendingSaved: Task<ReadingPosition?, Never>?
 
     private func template(fontSize: Double, dark: Bool, embed: VideoEmbed?) -> String {
-        "\(fontSize)|\(dark)|\(embed?.url.absoluteString ?? "")"
+        "\(fontSize)|\(embed?.url.absoluteString ?? "")"
     }
 
     private func load(template: String, document: String) {
+        documentMutationCount += 1
+        trace("load-document")
         loadedTemplate = template
         templateReady = false
         initialDocument = true
@@ -205,7 +223,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         onScroll(0, nil)
         Task { [weak self] in
             let position = await saved?.value
-            self?.restore(position, generation: generation, attempt: 0)
+            self?.restore(position, generation: generation)
         }
     }
 
@@ -304,31 +322,26 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         }
     }
 
-    private func restore(_ saved: ReadingPosition?, generation: Int, attempt: Int) {
+    private func restore(_ saved: ReadingPosition?, generation: Int) {
         guard generation == restoreGeneration, !readerOwnsPosition else { return }
-        guard let saved, saved.isWorthRestoring else { canSave = true; return }
+        guard let saved, saved.isWorthRestoring else { canSave = true; web.isHidden = false; return }
         let interaction = interactionGeneration
         Task { [weak self] in
             guard let self, let s = await self.snapshot(), generation == self.restoreGeneration, interaction == self.interactionGeneration, !self.readerOwnsPosition else { return }
             // A summary, pending translation, or empty cache body is not evidence that the
             // saved full-article position is invalid. Leave ownership disabled until a later
             // apply supplies a scrollable document; never erase durable state on a timer.
-            guard s.length > 0, s.viewport > 0, s.width > 0, s.owner == self.documentOwner, s.height > s.viewport else { return }
-            if attempt > 0, let last = self.lastProgrammaticOffset, abs(s.y - last) > 4 {
-                return
-            }
+            guard s.length > 0, s.viewport > 0, s.width > 0, s.owner == self.documentOwner, s.height > s.viewport else { self.web.isHidden = false; return }
             // Different language/revised body: block indices no longer identify the same text.
             let target = saved.isStale(forContentLength: s.length)
                 ? saved.fraction * max(0, s.height - s.viewport)
                 : saved.restoreOffset(blockTops: s.tops, contentHeight: s.height, viewportHeight: s.viewport)
-            self.trace("restore-apply-\(attempt)", snapshot: s)
-            self.lastProgrammaticOffset = target
-            self.run("window.scrollTo(0,\(Int(target)));true")
+            self.restoreApplyCount += 1
+            self.trace("restore-apply-0", snapshot: s)
+            _ = try? await self.web.evaluateJavaScript("window.scrollTo(0,\(target + self.headHeight));true", in: nil, contentWorld: .defaultClient)
+            guard generation == self.restoreGeneration else { return }
+            self.web.isHidden = false
             self.canSave = true
-            guard attempt < 2 else { return }
-            try? await Task.sleep(for: .milliseconds(attempt == 0 ? 350 : 700))
-            guard generation == self.restoreGeneration, interaction == self.interactionGeneration, !self.readerOwnsPosition else { return }
-            self.restore(saved, generation: generation, attempt: attempt + 1)
         }
     }
 
@@ -340,6 +353,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     func readerBeganScrolling() {
         interactionGeneration += 1
         readerOwnsPosition = true
+        web.isHidden = false
         canSave = true
         trace("reader-owns-position")
     }
@@ -379,6 +393,28 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         }
         guard let values = message.body as? [Double], values.count == 2 else { return }
         scrolled(values[0], values[1])
+    }
+
+    /// Scene activation is deliberately observational: the live document already owns its position.
+    func sceneChanged(active: Bool, background: Bool = false) {
+        sceneActive = active
+        trace(active ? "scene-active" : background ? "scene-background" : "scene-inactive")
+        if background { flushPosition() }
+        if active, let content = lastContent, templateReady, appearanceDark != content.dark {
+            run(ArticleHTML.appearanceScript(dark: content.dark))
+            appearanceDark = content.dark
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        trace("process-terminated")
+        guard let content = lastContent else { return }
+        web.isHidden = true
+        canSave = false
+        readerOwnsPosition = false
+        documentKey = nil
+        templateReady = false
+        apply(content, paneWidth: lastPaneWidth)
     }
 
     // MARK: Navigation and images

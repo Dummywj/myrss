@@ -134,6 +134,8 @@ public struct ReaderRestoreProbe: UIViewRepresentable {
 #if DEBUG && os(iOS)
 /// Real reader/model/representable under a SwiftUI list navigation lifecycle.
 public struct ReaderNavigationProbe: View {
+    @Environment(\.scenePhase) private var phase
+    @State private var metrics = "waiting"
     @State private var path: [String] = []
     @State private var articles: ArticlesModel?
     @State private var library: LibraryModel?
@@ -153,6 +155,16 @@ public struct ReaderNavigationProbe: View {
             }
         }
         .environment(connection)
+        .onChange(of: phase) { _, phase in
+            if phase == .active, ProcessInfo.processInfo.environment["MYRSS_RESUME_PROBE"] == "1" {
+                Task { await articles?.refreshIfNeeded() }
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if ProcessInfo.processInfo.environment["MYRSS_RESUME_PROBE"] == "1" {
+                Text(metrics).font(.system(size: 8)).accessibilityIdentifier("resumeMetrics")
+            }
+        }
         .task {
             do {
                 let host = ReaderWebHost.shared
@@ -160,7 +172,17 @@ public struct ReaderNavigationProbe: View {
                 let store = ReadingPositionStore(fileURL: dir.appendingPathComponent("positions.json"))
                 host.positions = store
                 let cache = ArticleDiskCache(directory: dir.appendingPathComponent("cache"))
-                let raw = try Data(contentsOf: FileManager.default.temporaryDirectory.appendingPathComponent("switch-detail.json"))
+                let raw: Data
+                if ProcessInfo.processInfo.environment["MYRSS_RESUME_PROBE"] == "1" {
+                    let body = (0..<180).map { "<p>Paragraph \($0) " + String(repeating: "Reading text with stable blocks. ", count: 8) + "</p>" }.joined()
+                    let object: [String: Any] = ["id": "resume", "feed_id": "feed-1", "subscription_id": NSNull(),
+                        "title": "Reader lifecycle fixture", "url": "https://example.test/article", "author": "Fixture",
+                        "published_at": NSNull(), "first_seen_at": "2026-11-02T08:00:00Z", "summary": "",
+                        "is_read": false, "is_starred": false, "content_html": body, "content_source": "feed"]
+                    raw = try JSONSerialization.data(withJSONObject: object)
+                } else {
+                    raw = try Data(contentsOf: FileManager.default.temporaryDirectory.appendingPathComponent("switch-detail.json"))
+                }
                 let detail = try JSONCoding.decoder().decode(ArticleDetail.self, from: raw)
                 await cache.save(raw: raw, detail: detail)
                 let client = APIClient(endpoint: try ServerEndpoint(parsing: "http://127.0.0.1:9"), token: "isolated-probe", maxNetworkRetries: 0, articleCache: cache)
@@ -171,6 +193,20 @@ public struct ReaderNavigationProbe: View {
                 // The reader loads the fixture from its real isolated disk cache.
                 path = [detail.article.id]
                 try await Task.sleep(for: .seconds(2))
+                if ProcessInfo.processInfo.environment["MYRSS_RESUME_PROBE"] == "1" {
+                    for _ in 0..<200 {
+                        if host.web.scrollView.contentSize.height > 20000 { break }
+                        try await Task.sleep(for: .milliseconds(100))
+                    }
+                    host.readerBeganScrolling()
+                    host.web.scrollView.setContentOffset(CGPoint(x: 0, y: 12000), animated: false)
+                    while !Task.isCancelled {
+                        let y = (try await host.web.evaluateJavaScript("window.scrollY") as! NSNumber).doubleValue
+                        metrics = "y=\(y),mutations=\(host.documentMutationCount),restores=\(host.restoreApplyCount)"
+                        try await Task.sleep(for: .milliseconds(150))
+                    }
+                    return
+                }
                 if ProcessInfo.processInfo.environment["MYRSS_NAV_REOPEN"] == "1" {
                     let restored = try await report("cold-reopen", host: host, store: store, id: detail.article.id)
                     print("IOS_NAV cold-pass=\(coldSaved.map { Double($0.blockIndex) == restored[0] && abs($0.blockOffset-restored[1]) < 8 } ?? false)")

@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import SwiftUI
 import WebKit
 import Testing
 @testable import MyRSSKit
@@ -34,6 +35,81 @@ struct ReadingPositionRestoreTests {
             _ = try await host.web.evaluateJavaScript("window.scrollTo(0,\(Int(target) + attempt % 2));true")
             try await Task.sleep(for: .milliseconds(1200))
             if (await store.position(for: id)?.fraction ?? 0) > 0.5 { return }
+        }
+    }
+
+    @Test func fullHeaderFrameStaysPinnedAfterScrolling() async throws {
+        try await withSharedHost {
+            let host = ReaderWebHost.isolatedForTests()
+            let content = Self.content("pinned")
+            var headerFrame = CGRect.zero
+            let view = ArticleWebView(id: content.id, html: content.html, baseURL: nil) { layout in
+                ReaderHeaderView(model: .init(title: "Pinned full title", meta: "Author · Source", isRead: false,
+                                              isStarred: false, canOpen: true), layout: layout, titleSize: 24)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { headerFrame = $0 }
+            }.environment(ConnectionModel()).frame(width: 1000, height: 700)
+            let hosting = NSHostingView(rootView: view)
+            let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1000, height: 700),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = hosting
+            window.displayIfNeeded()
+            defer { window.contentView = nil; host.web.removeFromSuperview() }
+            try await Self.waitFor(host, "pinned 第120段")
+            try await Task.sleep(for: .milliseconds(500))
+            let initial = headerFrame
+            #expect(initial.height > 80)
+            for y in [1600, 1450, 0] {
+                _ = try await host.web.evaluateJavaScript("window.scrollTo(0,\(y));true")
+                try await Task.sleep(for: .milliseconds(250))
+                hosting.layoutSubtreeIfNeeded()
+                #expect(headerFrame == initial)
+            }
+        }
+    }
+
+    @Test func sceneTransitionsPreserveLiveDocumentAndHeaderResizePreservesContent() async throws {
+        try await withSharedHost {
+            let host = ReaderWebHost.isolatedForTests()
+            let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1000, height: 700),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            host.web.frame = window.contentView!.bounds
+            window.contentView!.addSubview(host.web)
+            defer { host.web.removeFromSuperview() }
+            host.setHeadHeight(180)
+            host.apply(Self.content("resume"), paneWidth: 700)
+            try await Self.waitFor(host, "resume 第120段")
+            try await Task.sleep(for: .milliseconds(600))
+            host.readerBeganScrolling()
+            _ = try await host.web.evaluateJavaScript("window.scrollTo(0,2000);true")
+            let mutations = host.documentMutationCount
+            var darkContent = Self.content("resume")
+            darkContent.dark = true
+            host.apply(darkContent, paneWidth: 700)
+            host.apply(Self.content("resume"), paneWidth: 700)
+            let restores = host.restoreApplyCount
+            for background in [false, true] {
+                host.sceneChanged(active: false, background: background)
+                host.sceneChanged(active: true)
+                NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+                try await Task.sleep(for: .milliseconds(400))
+                #expect(abs(await Self.eval(host, "window.scrollY") - 2000) <= 1)
+                #expect(host.documentMutationCount == mutations)
+                #expect(host.restoreApplyCount == restores)
+            }
+            let blockTop = await Self.eval(host, "document.querySelectorAll('p')[20].getBoundingClientRect().top")
+            host.setHeadHeight(260)
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(abs(await Self.eval(host, "document.querySelectorAll('p')[20].getBoundingClientRect().top") - blockTop) <= 1)
+            // A dead content process reloads once, restoring before revealing the document.
+            await ReaderPositionLifecycle.saveBeforeTermination()
+            host.webViewWebContentProcessDidTerminate(host.web)
+            #expect(host.web.isHidden)
+            try await Self.waitFor(host, "resume 第120段")
+            try await Task.sleep(for: .milliseconds(600))
+            #expect(!host.web.isHidden)
+            #expect(host.documentMutationCount == mutations + 1)
+            #expect(host.restoreApplyCount == restores + 1)
+            #expect(abs(await Self.eval(host, "window.scrollY") - 2080) <= 1)
         }
     }
 

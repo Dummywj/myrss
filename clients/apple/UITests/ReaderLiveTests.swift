@@ -49,6 +49,57 @@ final class ReaderLiveTests: XCTestCase {
         return app
     }
 
+    @MainActor func testResumeKeepsLiveDocumentAndFullHeader() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["MYRSS_NAVIGATION_PROBE"] = "1"
+        app.launchEnvironment["MYRSS_RESUME_PROBE"] = "1"
+        app.launchEnvironment["MYRSS_POSITION_TRACE"] = "/tmp/myrss-resume-trace.jsonl"
+        app.launch()
+        let metric = app.staticTexts["resumeMetrics"]
+        XCTAssertTrue(metric.waitForExistence(timeout: 20))
+        func values() -> [Double] {
+            metric.label.split(separator: ",").compactMap { Double($0.split(separator: "=").last ?? "") }
+        }
+        let ready = NSPredicate { _, _ in values().count == 3 && values()[0] > 10000 }
+        expectation(for: ready, evaluatedWith: nil)
+        waitForExpectations(timeout: 20)
+        let before = values()
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(metric.waitForExistence(timeout: 10))
+        // Allow lifecycle callbacks and any delayed restore work to finish.
+        let settled = Date().addingTimeInterval(2)
+        while Date() < settled { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
+        let after = values()
+        XCTAssertEqual(after[0], before[0], accuracy: 1)
+        XCTAssertEqual(after[1], before[1])
+        XCTAssertEqual(after[2], before[2])
+        print("RESUME before=\(before) after=\(after)")
+        // Pull Notification Center over the reader, then dismiss it without leaving the app.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.01))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+            .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)))
+        app.activate()
+        XCTAssertTrue(metric.waitForExistence(timeout: 10))
+        let inactiveSettled = Date().addingTimeInterval(2)
+        while Date() < inactiveSettled { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
+        let resumed = values()
+        print("INACTIVE before=\(after) after=\(resumed)")
+        XCTAssertEqual(resumed[0], after[0], accuracy: 1)
+        XCTAssertEqual(resumed[1], after[1])
+        XCTAssertEqual(resumed[2], after[2])
+        let web = app.webViews.firstMatch
+        web.swipeUp()
+        XCTAssertFalse(app.staticTexts["Reader lifecycle fixture"].isHittable)
+        web.swipeDown()
+        XCTAssertTrue(app.staticTexts["Reader lifecycle fixture"].isHittable)
+        XCTAssertFalse(app.navigationBars.staticTexts["Reader lifecycle fixture"].exists)
+        XCTAssertTrue(app.buttons["问 AI"].exists)
+    }
+
     @MainActor func testSummaryAndImage() throws {
         let app = try openReader()
         let web = app.webViews.firstMatch

@@ -4,7 +4,7 @@ import WebKit
 
 /// The article body in the shared web view, with a native header laid over the top of the document.
 /// The web view renders only the body; the header is SwiftUI, never reloaded when the body arrives, and
-/// follows the document's scroll offset so it moves as if it were part of the page.
+/// stays pinned on macOS and slides with scroll direction on iOS.
 struct ArticleWebView<Header: View>: View {
     let id: String
     let html: String
@@ -14,6 +14,7 @@ struct ArticleWebView<Header: View>: View {
     /// Reports the content offset (0 at the top) and the largest in-bounds offset, when known.
     var onScroll: (Double, Double?) -> Void = { _, _ in }
     var onImage: (String) -> Void = { _ in }
+    var headerVisible = true
     @ViewBuilder let header: (ReaderLayout) -> Header
     @Environment(ConnectionModel.self) private var connection
     @Environment(\.colorScheme) private var colorScheme
@@ -31,7 +32,7 @@ struct ArticleWebView<Header: View>: View {
                             onImage: onImage, paneWidth: layout.width, client: connection.client, open: { openURL($0) }, onScroll: onScroll)
                     .frame(width: viewport.size.width, height: viewport.size.height)
                     .accessibilityLabel("文章正文")
-                HeaderOverlay(scroll: host.scroll, host: host) { header(layout) }
+                HeaderOverlay(scroll: host.scroll, host: host, visible: headerVisible) { header(layout) }
                     .frame(width: viewport.size.width, alignment: .topLeading)
             }
             .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
@@ -47,12 +48,31 @@ struct ArticleWebView<Header: View>: View {
 private struct HeaderOverlay<Content: View>: View {
     let scroll: ReaderScrollState
     let host: ReaderWebHost
+    let visible: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var height = 0.0
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         content()
-            .onGeometryChange(for: Double.self) { $0.size.height } action: { host.setHeadHeight($0) }
-            .offset(y: scroll.reserve - scroll.offset)
+            .onGeometryChange(for: Double.self) { $0.size.height } action: {
+                height = $0
+                host.setHeadHeight($0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.readerBackground(colorScheme))
+            .offset(y: ReaderHeaderPlacement.offset(reserve: scroll.reserve, height: height,
+                                                   visible: visible, pinned: Self.pinned))
+            .allowsHitTesting(Self.pinned || visible)
+            .accessibilityHidden(!Self.pinned && !visible)
+    }
+
+    private static var pinned: Bool {
+        #if os(macOS)
+        true
+        #else
+        false
+        #endif
     }
 }
 

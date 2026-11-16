@@ -1,6 +1,6 @@
 import Foundation
 
-/// Decides when the reader's compact top bar hides or reveals from the article's scroll offsets.
+/// Decides when the reader's full header hides or reveals from the article's scroll offsets.
 ///
 /// Scrolling down by more than `threshold` hides the bar, scrolling up by more than `threshold`
 /// reveals it at once, and the first `revealZone` points of the article always show it. Overscroll
@@ -8,11 +8,8 @@ import Foundation
 public struct ReaderChromeTracker: Equatable, Sendable {
     public static let threshold = 8.0
     public static let revealZone = 24.0
-    /// Fallback offset past which the in-article header has scrolled away, used until the header is measured.
-    public static let titleOffset = 72.0
 
     public private(set) var isVisible = true
-    public private(set) var showsTitle = false
     private var lastOffset = 0.0
     /// Signed distance travelled since the scroll direction last changed.
     private var travel = 0.0
@@ -20,20 +17,15 @@ public struct ReaderChromeTracker: Equatable, Sendable {
     public init() {}
 
     /// Feed the content offset (0 at the top of the article). `maxOffset` is the largest in-bounds offset.
-    /// `headerHeight` is the measured height of the full header: the compact bar takes over only once the
-    /// full header has scrolled completely out of view, so the two are never visible together.
-    public mutating func update(offset: Double, maxOffset: Double? = nil, headerHeight: Double? = nil) {
+    public mutating func update(offset: Double, maxOffset: Double? = nil) {
         guard offset.isFinite else { return }
-        let handover = headerHeight.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? Self.titleOffset
-        showsTitle = offset > handover
+        let offset = min(max(0, offset), maxOffset.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? .greatestFiniteMagnitude)
         if offset <= Self.revealZone {
             isVisible = true
             travel = 0
             lastOffset = offset
             return
         }
-        var offset = offset
-        if let maxOffset, maxOffset >= 0, offset > maxOffset { offset = maxOffset }
         let delta = offset - lastOffset
         lastOffset = offset
         guard delta != 0 else { return }
@@ -75,5 +67,12 @@ public struct DocumentLoadGate: Equatable, Sendable {
         guard current != document else { return false }
         current = document
         return true
+    }
+}
+
+/// Header movement never changes the web viewport or its reserved document space.
+public enum ReaderHeaderPlacement {
+    public static func offset(reserve: Double, height: Double, visible: Bool, pinned: Bool) -> Double {
+        reserve - (pinned || visible ? 0 : height)
     }
 }
