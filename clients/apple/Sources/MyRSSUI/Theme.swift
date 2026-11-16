@@ -13,6 +13,14 @@ enum Theme {
     #endif
     static let coverRadius: CGFloat = 8
 
+    static var readerSeparator: Color {
+        #if os(macOS)
+        Color(nsColor: .separatorColor)
+        #else
+        Color(uiColor: .separator)
+        #endif
+    }
+
     static func readerBackground(_ scheme: ColorScheme) -> Color {
         Color(hex: ArticleHTML.readerBackground(dark: scheme == .dark))
     }

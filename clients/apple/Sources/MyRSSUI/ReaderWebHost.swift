@@ -90,6 +90,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var appearanceDark: Bool?
     private var lastContent: ReaderWebContent?
     private var lastPaneWidth = 0.0
+    private var queuedContent: (ReaderWebContent, Double)?
     #if os(iOS)
     private var offsetObservation: NSKeyValueObservation?
     #endif
@@ -151,6 +152,14 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         if lastContent?.dark != content.dark { trace("appearance-request-\(content.dark ? "dark" : "light")") }
         lastContent = content
         lastPaneWidth = paneWidth
+        // Never overlap native about:blank navigations. A warm-up's delayed policy callback can
+        // otherwise consume the next load's one-shot initialDocument permission and cancel it.
+        // Keep only the latest article/revalidation until the current template has finished.
+        if loadedTemplate != nil, !templateReady {
+            queuedContent = (content, paneWidth)
+            trace("queue-content")
+            return
+        }
         embedding = content.embed != nil
         let key = [content.id, String(content.html.count), String(content.html.hashValue),
                    content.lead ?? "", content.embed?.url.absoluteString ?? "", content.baseURL?.absoluteString ?? "",
@@ -182,7 +191,14 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         if templateReady, loadedTemplate == wanted, content.embed == nil {
             documentMutationCount += 1
             trace("swap-document")
-            let script = "document.documentElement.setAttribute('data-reader-owner','\(documentOwner)');" + ArticleHTML.swapScript(bodyHTML: body, lead: content.lead, headHeight: headHeight, keepScroll: refresh)
+            #if os(iOS)
+            // UIKit owns the inset-aware reset below. A DOM scrollTo queued here can arrive
+            // after that reset and move the first paragraph back underneath the native header.
+            let keepDOMScroll = true
+            #else
+            let keepDOMScroll = refresh
+            #endif
+            let script = "document.documentElement.setAttribute('data-reader-owner','\(documentOwner)');" + ArticleHTML.swapScript(bodyHTML: body, lead: content.lead, headHeight: headHeight, keepScroll: keepDOMScroll)
             let generation = restoreGeneration
             web.evaluateJavaScript(script, in: nil, in: .defaultClient) { [weak self] _ in
                 MainActor.assumeIsolated { self?.contentReady(generation: generation, saved: saved, keepScroll: refresh) }
@@ -250,6 +266,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         row["hostOwner"] = documentOwner
         #if os(iOS)
         row["nativeWidth"] = web.bounds.width; row["nativeHeight"] = web.bounds.height
+        row["hidden"] = web.isHidden; row["alpha"] = web.alpha
         row["mounted"] = web.window != nil; row["nativeY"] = web.scrollView.contentOffset.y
         row["nativeContentHeight"] = web.scrollView.contentSize.height
         row["nativeInsetTop"] = web.scrollView.adjustedContentInset.top
@@ -324,7 +341,24 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     private func restore(_ saved: ReadingPosition?, generation: Int) {
         guard generation == restoreGeneration, !readerOwnsPosition else { return }
-        guard let saved, saved.isWorthRestoring else { canSave = true; web.isHidden = false; return }
+        guard let saved, saved.isWorthRestoring else {
+            #if os(iOS)
+            // DOM scrollTo(0,0) on a body swap leaves UIKit at native offset zero,
+            // underneath the reserved navigation/header overlay. An unread article starts at -inset.
+            web.scrollView.setContentOffset(CGPoint(x: 0, y: -web.scrollView.adjustedContentInset.top), animated: false)
+            // WebKit commits the swapped body's layout after the script completion. Its later
+            // native scroll update can clamp the inset away, so finish the reset after that layout.
+            Task { [weak self] in
+                guard let self else { return }
+                _ = try? await self.web.callAsyncJavaScript("await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); return true", arguments: [:], in: nil, contentWorld: .defaultClient)
+                guard generation == self.restoreGeneration, !self.readerOwnsPosition else { return }
+                self.web.scrollView.setContentOffset(CGPoint(x: 0, y: -self.web.scrollView.adjustedContentInset.top), animated: false)
+            }
+            #endif
+            canSave = true
+            web.isHidden = false
+            return
+        }
         let interaction = interactionGeneration
         Task { [weak self] in
             guard let self, let s = await self.snapshot(), generation == self.restoreGeneration, interaction == self.interactionGeneration, !self.readerOwnsPosition else { return }
@@ -414,6 +448,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         readerOwnsPosition = false
         documentKey = nil
         templateReady = false
+        loadedTemplate = nil
+        queuedContent = nil
         apply(content, paneWidth: lastPaneWidth)
     }
 
@@ -421,7 +457,15 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard navigation === activeNavigation else { return }
+        trace("navigation-finished")
         templateReady = true
+        if let (content, paneWidth) = queuedContent {
+            queuedContent = nil
+            // A superseded apply may already have set this key before its template finished.
+            documentKey = nil
+            apply(content, paneWidth: paneWidth)
+            return
+        }
         // The header may have been measured while the template was still loading.
         run(ArticleHTML.headHeightScript(headHeight))
         guard documentKey != nil else { return }
@@ -439,6 +483,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         let decision = ArticleHTML.navigation(url: action.request.url,
             userActivated: action.navigationType == .linkActivated, initialDocument: initialDocument,
             mainFrame: action.targetFrame?.isMainFrame == true, embedding: embedding)
+        trace("navigation-\(decision)")
         switch decision {
         case .allowInitialDocument:
             initialDocument = false

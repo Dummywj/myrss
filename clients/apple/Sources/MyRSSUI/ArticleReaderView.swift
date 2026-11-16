@@ -87,7 +87,7 @@ struct ArticleReaderView: View {
                     summary: ArticlePresentation.displaySummary(for: detail.article, showTranslation: showingTranslatedTitle)), embed: embed,
                                baseURL: ArticleHTML.browserURL(model.article?.url),
                                onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) },
-                               onImage: openImage, headerVisible: chrome.isVisible) { layout in
+                               onImage: openImage, headerVisible: chrome.isVisible, onHeaderHover: updateHeaderHover) { layout in
                     if let article = model.article { nativeHeader(article, layout: layout) }
                 }
                 .frame(minHeight: 0)
@@ -184,6 +184,14 @@ struct ArticleReaderView: View {
     private var webMode: Bool {
         guard let detail = model.detail else { return false }
         return webHTML(detail, embed: model.article.flatMap { ArticleHTML.videoEmbed(for: $0.url) }) != nil
+    }
+
+    private func updateHeaderHover(_ inside: Bool) {
+        var next = chrome
+        next.hover(inside: inside)
+        guard next != chrome else { return }
+        if !reduceMotion { withAnimation(.easeInOut(duration: 0.2)) { chrome = next } }
+        else { chrome = next }
     }
 
     private func updateChrome(offset: Double, maxOffset: Double?) {
