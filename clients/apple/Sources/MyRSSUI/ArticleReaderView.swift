@@ -14,6 +14,7 @@ struct ArticleReaderView: View {
     @State private var translationOverride: (id: String, show: Bool)?
     @State private var chatPresented = false
     @State private var chrome = ReaderChromeTracker()
+    @State private var headerHover: ReaderHeaderHover
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var showingTranslation: Bool {
@@ -33,7 +34,8 @@ struct ArticleReaderView: View {
         return title.isEmpty ? "无标题" : title
     }
 
-    init(id: String, articles: ArticlesModel, library: LibraryModel) {
+    init(id: String, articles: ArticlesModel, library: LibraryModel, headerHover: ReaderHeaderHover = ReaderHeaderHover()) {
+        _headerHover = State(initialValue: headerHover)
         _model = State(initialValue: ArticleDetailModel(id: id, articles: articles))
         self.library = library
     }
@@ -87,7 +89,7 @@ struct ArticleReaderView: View {
                     summary: ArticlePresentation.displaySummary(for: detail.article, showTranslation: showingTranslatedTitle)), embed: embed,
                                baseURL: ArticleHTML.browserURL(model.article?.url),
                                onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) },
-                               onImage: openImage, headerVisible: chrome.isVisible, onHeaderHover: updateHeaderHover) { layout in
+                               onImage: openImage, headerVisible: chrome.isVisible, onHeaderHover: headerHover.update) { layout in
                     if let article = model.article { nativeHeader(article, layout: layout) }
                 }
                 .frame(minHeight: 0)
@@ -172,7 +174,8 @@ struct ArticleReaderView: View {
             model.cancelLoading()
             await model.load()
         }
-        .onDisappear { model.cancelLoading(); ReaderWebHost.shared.flushPosition() }
+        .onChange(of: headerHover.isInside) { _, inside in updateHeaderHover(inside) }
+        .onDisappear { headerHover.reset(); model.cancelLoading(); ReaderWebHost.shared.flushPosition() }
     }
 
     private func openImage(_ source: String) {

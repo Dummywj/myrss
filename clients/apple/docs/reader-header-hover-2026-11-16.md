@@ -16,3 +16,7 @@ Regression coverage:
 Validation uses the full Swift package suite, macOS Xcode Debug build, and full iOS simulator UI suite. The simulator suite runs two fixture/lifecycle tests and skips two opt-in live tests without credentials. The production-backed summary/image UI test passed separately during blank-body investigation; no physical iPhone was modified.
 
 Final results: 243 Swift tests in 49 suites passed; macOS Debug build passed; iOS simulator suite passed (4 tests, 2 expected live-test skips, 0 failures). The offscreen test confirmed both light and dark top/down/up states. Simulator credentials copied for the earlier live verification were deleted; the user's original credentials were preserved.
+
+## Hover exit refinement
+
+Hover-only reveals now close on pointer exit after a cancellable 150 ms grace, using the same transition and Reduce Motion handling. Headers already visible at the article top or from scrolling up stay visible on exit. Upward scrolling through the threshold while hovering promotes a temporary reveal to scroll-visible; scrolling down while hovering keeps the header visible. Leaving the pane/window uses the same exit path. The offscreen reader test now includes reveal, brief exit/reentry, and final exit/hide in both appearances; tracker tests cover visibility provenance. Full Swift validation passes 245 tests in 49 suites.
