@@ -14,6 +14,7 @@ public struct ReaderChromeTracker: Equatable, Sendable {
     /// Signed distance travelled since the scroll direction last changed.
     private var travel = 0.0
     private var pointerInsideHeader = false
+    private var hoverRevealed = false
 
     public init() {}
 
@@ -23,33 +24,36 @@ public struct ReaderChromeTracker: Equatable, Sendable {
         let offset = min(max(0, offset), maxOffset.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? .greatestFiniteMagnitude)
         if offset <= Self.revealZone {
             isVisible = true
+            hoverRevealed = false
             travel = 0
             lastOffset = offset
-            return
-        }
-        if pointerInsideHeader {
-            lastOffset = offset
-            travel = 0
-            isVisible = true
             return
         }
         let delta = offset - lastOffset
         lastOffset = offset
         guard delta != 0 else { return }
         travel = (delta > 0) == (travel > 0) && travel != 0 ? travel + delta : delta
-        if travel >= Self.threshold {
-            isVisible = false
-        } else if travel <= -Self.threshold {
+        if travel <= -Self.threshold {
             isVisible = true
+            hoverRevealed = false
+        } else if travel >= Self.threshold, !pointerInsideHeader {
+            isVisible = false
+            hoverRevealed = false
         }
     }
 
-    /// Hovering the reveal strip/header holds it open. Leaving starts a fresh scroll threshold.
+    /// Exit hides only a reveal initiated by hovering an otherwise hidden header.
     public mutating func hover(inside: Bool) {
         guard inside != pointerInsideHeader else { return }
         pointerInsideHeader = inside
         travel = 0
-        if inside { isVisible = true }
+        if inside {
+            hoverRevealed = !isVisible
+            isVisible = true
+        } else if hoverRevealed {
+            hoverRevealed = false
+            isVisible = false
+        }
     }
 
     /// A new article or document: expanded at the top.
@@ -88,6 +92,6 @@ public struct DocumentLoadGate: Equatable, Sendable {
 /// Header movement never changes the web viewport or its reserved document space.
 public enum ReaderHeaderPlacement {
     public static func offset(reserve: Double, height: Double, visible: Bool, pinned: Bool) -> Double {
-        reserve - (pinned || visible ? 0 : height)
+        pinned || visible ? reserve : -height
     }
 }

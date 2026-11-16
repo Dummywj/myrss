@@ -4,24 +4,47 @@ import Testing
 
 @Suite("Reader header hover and tint")
 struct ReaderHeaderHoverTests {
-    @Test func hoverHoldsHeaderAndExitRequiresNewDownwardThreshold() {
+    @Test func hoverOnlyRevealHidesOnExitEvenAfterDownwardScroll() {
         var tracker = ReaderChromeTracker()
         tracker.update(offset: 100)
-        #expect(!tracker.isVisible)
         tracker.hover(inside: true)
-        #expect(tracker.isVisible)
         tracker.update(offset: 300)
         #expect(tracker.isVisible)
         tracker.hover(inside: false)
-        #expect(tracker.isVisible)
-        tracker.update(offset: 304)
-        #expect(tracker.isVisible)
-        tracker.update(offset: 309)
         #expect(!tracker.isVisible)
-        tracker.update(offset: 295)
-        #expect(tracker.isVisible)
-        tracker.update(offset: 10000, maxOffset: 300)
+    }
+
+    @Test func exitPreservesTopAndScrollUpReveals() {
+        var tracker = ReaderChromeTracker()
         tracker.hover(inside: true)
+        tracker.hover(inside: false)
+        #expect(tracker.isVisible)
+        tracker.update(offset: 100)
+        tracker.update(offset: 80)
+        tracker.hover(inside: true)
+        tracker.update(offset: 120)
+        tracker.hover(inside: false)
+        #expect(tracker.isVisible)
+        tracker.update(offset: 124)
+        #expect(tracker.isVisible)
+        tracker.update(offset: 129)
+        #expect(!tracker.isVisible)
+    }
+
+    @Test func scrollingUpPromotesHoverRevealToScrollVisible() {
+        var tracker = ReaderChromeTracker()
+        tracker.update(offset: 100)
+        tracker.hover(inside: true)
+        tracker.update(offset: 96)
+        tracker.update(offset: 91)
+        tracker.hover(inside: false)
+        #expect(tracker.isVisible)
+        tracker.update(offset: 100)
+        #expect(!tracker.isVisible)
+        tracker.hover(inside: true)
+        tracker.update(offset: 0)
+        tracker.hover(inside: false)
+        #expect(tracker.isVisible)
         tracker.reset()
         tracker.update(offset: 100)
         #expect(!tracker.isVisible)
