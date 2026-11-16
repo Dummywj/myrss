@@ -31,9 +31,7 @@ def cleanup():
 
 def status():
     with Session(engine()) as db:
-        browser_role = WorkerHeartbeat.id.startswith("browser_", autoescape=True)
-        latest = db.scalar(select(func.max(WorkerHeartbeat.seen_at)).where(~browser_role))
-        browser_latest = db.scalar(select(func.max(WorkerHeartbeat.seen_at)).where(browser_role))
+        latest = db.scalar(select(func.max(WorkerHeartbeat.seen_at)))
         pending = db.scalar(
             select(func.count()).select_from(FeedTask).where(FeedTask.status == "queued")
         )
@@ -44,8 +42,6 @@ def status():
         return {
             "worker_alive": alive,
             "worker_last_seen_at": latest.isoformat() if latest else None,
-            "browser_worker_alive": bool(browser_latest and browser_latest > now() - timedelta(seconds=60)),
-            "browser_worker_last_seen_at": browser_latest.isoformat() if browser_latest else None,
             "queued_feed_tasks": pending,
             "running_feed_tasks": running,
         }

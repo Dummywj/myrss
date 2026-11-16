@@ -76,9 +76,7 @@ def schedule():
                     .where(
                         Subscription.owner_id == user.id,
                         Subscription.paused.is_(False),
-                        Feed.collection_mode.in_(["rss", "browser"])
-                        if settings().browser_worker_enabled
-                        else Feed.collection_mode == "rss",
+                        Feed.collection_mode == "rss",
                     )
                     .order_by(Subscription.feed_id)
                 )
@@ -146,7 +144,7 @@ def run():
     runner.shutdown()
 
 
-def claim_task(mode="rss"):
+def claim_task():
     from datetime import timedelta
     from urllib.parse import urlsplit
 
@@ -154,10 +152,6 @@ def claim_task(mode="rss"):
 
     from myrss.models import FeedTask
 
-    if mode not in {"rss", "browser"}:
-        raise ValueError("Unsupported worker mode")
-    if mode == "browser" and not settings().browser_worker_enabled:
-        return None
     with Session(engine(), expire_on_commit=False) as db:
         # Serialize the brief claim decision across workers, not network operations.
         db.execute(text("SELECT pg_advisory_xact_lock(726202611)"))
@@ -169,12 +163,7 @@ def claim_task(mode="rss"):
             )
         )
         for task in expired:
-            feed = db.get(Feed, task.feed_id)
-            # A crashed browser run cannot restore its in-memory validation budget.
-            # Fail this task; only an explicit new refresh may start another run.
-            task.status = (
-                "failed" if task.attempts >= 3 or feed.collection_mode == "browser" else "queued"
-            )
+            task.status = "failed" if task.attempts >= 3 else "queued"
             task.error = (
                 {"code": "lease_expired", "message": "执行进程中断，租约已过期"}
                 if task.status == "failed"
@@ -192,11 +181,11 @@ def claim_task(mode="rss"):
                 .join(FeedTask)
                 .where(
                     FeedTask.status == "running",
-                    Feed.collection_mode == mode,
+                    Feed.collection_mode == "rss",
                 )
             )
         )
-        if len(active) >= (1 if mode == "browser" else 5):
+        if len(active) >= 5:
             db.commit()
             return None
         hosts = {urlsplit(feed.feed_url).hostname for feed in active}
@@ -206,7 +195,7 @@ def claim_task(mode="rss"):
             .where(
                 FeedTask.status == "queued",
                 FeedTask.available_at <= now(),
-                Feed.collection_mode == mode,
+                Feed.collection_mode == "rss",
             )
             .order_by(FeedTask.available_at)
             .with_for_update(skip_locked=True)
@@ -220,15 +209,13 @@ def claim_task(mode="rss"):
             task.generation += 1
             task.attempts += 1
             task.lease_until = now() + timedelta(
-                seconds=max(660, settings().lease_seconds)
-                if mode == "browser"
-                else settings().lease_seconds,
+                seconds=settings().lease_seconds,
             )
             feed.last_attempt_at = now()
             claimed = (
                 task.id,
                 task.generation,
-                feed.browser_target_url if mode == "browser" else feed.feed_url,
+                feed.feed_url,
                 feed.etag,
                 feed.last_modified,
             )
@@ -329,47 +316,27 @@ def preserve_extracted_body(db, feed_id, entry):
     return entry
 
 
-def complete_task(claimed, error, response, parsed, *, mode="rss"):
+def complete_task(claimed, error, response, parsed):
     from datetime import timedelta
 
-    from sqlalchemy import text, update
+    from sqlalchemy import text
 
     from myrss.models import FeedTask
 
-    task_id, generation, url, _, _ = claimed
+    task_id, generation, _, _, _ = claimed
     with Session(engine()) as db:
         db.execute(text("SELECT pg_advisory_xact_lock(726202611)"))
-        # Use the same feed-then-task lock order as refresh_job and feed-mode.
+        # Use the same feed-then-task lock order as refresh_job.
         feed_id = db.scalar(select(FeedTask.feed_id).where(FeedTask.id == task_id))
         feed = db.scalar(select(Feed).where(Feed.id == feed_id).with_for_update())
         task = db.scalar(select(FeedTask).where(FeedTask.id == task_id).with_for_update())
         if task.generation != generation or task.status != "running":
             return  # A newer lease holder owns the result.
-        if feed.collection_mode != mode:
-            return  # The administrator switched transports while collection was in flight.
-        if mode == "browser" and (
-            feed.browser_target_url != url or not task.lease_until or task.lease_until <= now()
-        ):
+        if feed.collection_mode != "rss":
             return
         if parsed:
-            task.new_articles = store_entries(
-                db, feed.id, parsed["entries"], match_url=mode == "browser"
-            )
-            feed.title = (parsed["title"] or feed.title) if mode == "browser" else parsed["title"]
-            if mode == "browser" and parsed["title"]:
-                # Only the unmistakable URL default is automatic. Legacy five titles use
-                # an explicit reviewed compare-and-set backfill plan.
-                db.execute(
-                    update(Subscription)
-                    .where(
-                        Subscription.feed_id == feed.id,
-                        Subscription.display_title == feed.feed_url,
-                    )
-                    .values(display_title=parsed["title"])
-                    .execution_options(synchronize_session=False)
-                )
-            if mode == "browser" and parsed.get("scan_completed"):
-                promote_browser_watermark(db, feed.id)
+            task.new_articles = store_entries(db, feed.id, parsed["entries"])
+            feed.title = parsed["title"]
         if error:
             task.error = error.json()
             if error.retry_after:
@@ -393,59 +360,34 @@ def complete_task(claimed, error, response, parsed, *, mode="rss"):
     log.info("fetch_finished task_id=%s code=%s", task_id, error.code if error else "ok")
 
 
-def promote_browser_watermark(db, feed_id):
-    from myrss.models import Article
+def collection_watermark(db, feed_id):
+    from datetime import UTC, datetime
 
-    for article in db.scalars(select(Article).where(Article.feed_id == feed_id)):
-        metadata = article.browser_metadata or {}
-        if metadata.get("publication_verified") and not metadata.get("watermark_eligible"):
-            article.browser_metadata = {**metadata, "watermark_eligible": True}
-
-
-def browser_watermark(db, feed_id):
-    return collection_watermark(db, feed_id, browser=True)
-
-
-def collection_watermark(db, feed_id, *, browser=False):
-    from myrss.browser_dates import valid_publication
     from myrss.models import Article
 
     since = db.scalar(select(Feed.collect_since).where(Feed.id == feed_id))
     # Unbounded RSS feeds retain their existing backfill behavior.
-    if not browser and since is None:
+    if since is None:
         return None
-    rows = db.execute(
-        select(Article.published_at, Article.browser_metadata).where(
-            Article.feed_id == feed_id,
-            Article.published_at.is_not(None),
-        )
-    )
-    dates = [
-        date
-        for date, metadata in rows
-        if (not browser or (
-            (metadata or {}).get("publication_verified")
-            and (metadata or {}).get("watermark_eligible", True)
-        ))
-        and valid_publication(date, now())
-    ]
-    if since is not None:
-        dates.append(since)
-    return max(dates, default=None)
+    dates = db.scalars(select(Article.published_at).where(
+        Article.feed_id == feed_id,
+        Article.published_at >= datetime(2000, 1, 1, tzinfo=UTC),
+        Article.published_at <= now(),
+    ))
+    return max([since, *dates])
 
 
-def store_entries(db, feed_id, entries, *, match_url=False):
+def store_entries(db, feed_id, entries):
     from sqlalchemy import update
 
     from myrss.article_identity import canonical_url
-    from myrss.browser_dates import valid_publication
     from myrss.models import Article, ArticleFeed, uid
 
     # Collection workers lock individual feeds; this lock serializes the
     # cross-feed identity check so two feeds cannot create the same URL at once.
     db.execute(text("SELECT pg_advisory_xact_lock(726202611)"))
 
-    watermark = collection_watermark(db, feed_id, browser=match_url)
+    watermark = collection_watermark(db, feed_id)
     since = db.scalar(select(Feed.collect_since).where(Feed.id == feed_id))
     # URL identity is global.  The association row below keeps an article
     # visible in every board that observed it while Article.feed_id remains the
@@ -470,102 +412,19 @@ def store_entries(db, feed_id, entries, *, match_url=False):
             continue
         if entry.get("platform") == "zhihu" and entry.get("content_type") == "upvote":
             continue
-        if match_url:
-            date = entry.get("published_at")
-            if date is not None and (
-                not valid_publication(date, now())
-                or not (entry.get("browser_metadata") or {}).get("publication_verified")
-            ):
-                raise ValueError("Unverified browser publication date")
         if entry.get("url"):
             existing = known_articles.get(canonical_url(entry["url"]))
             if existing:
                 attach(existing)
                 if not existing.canonical_url:
                     existing.canonical_url = canonical_url(entry["url"])
-                if not match_url:
-                    # RSS entries may carry a different GUID in another feed;
-                    # merge only safe metadata and never downgrade a full body.
-                    db.execute(
-                        update(Article)
-                        .where(Article.id == existing.id)
-                        .values(**preserve_extracted_body(db, existing.feed_id, entry))
-                    )
-                    continue
-                # Preserve the original GUID identity, article ID and all user state.
-                old_metadata = existing.browser_metadata or {}
-                old_date = existing.published_at
-                preserve_full_body = existing.stage in LOCKED_STAGES or (
-                    existing.content_extent == "full" and entry.get("content_extent") != "full"
+                # RSS feeds may assign different GUIDs to the same URL.
+                # Merge safe metadata without downgrading an extracted body.
+                db.execute(
+                    update(Article)
+                    .where(Article.id == existing.id)
+                    .values(**preserve_extracted_body(db, existing.feed_id, entry))
                 )
-                for name, value in entry.items():
-                    if preserve_full_body and name in {
-                        "content_html", "content_text", "content_source", "content_extent",
-                        "cover_image_url",
-                    } | (set(CONTENT_FIELDS) if existing.stage in LOCKED_STAGES else set()):
-                        continue
-                    if name in {"dedupe_key", "browser_metadata"}:
-                        continue
-                    metadata = entry.get("browser_metadata") or {}
-                    if (
-                        name == "published_at"
-                        and value is None
-                        and old_metadata.get("publication_verified")
-                    ):
-                        continue
-                    if name == "author" and value is None and old_metadata.get("author_verified"):
-                        continue
-                    if (
-                        name
-                        in {
-                            "summary",
-                            "content_text",
-                            "content_html",
-                            "content_source",
-                        }
-                        and not metadata.get("introduction_verified")
-                        and old_metadata.get("introduction_verified")
-                        and (name == "summary" or entry.get("content_extent") != "full")
-                    ):
-                        continue
-                    setattr(existing, name, value)
-                metadata = entry.get("browser_metadata") or {}
-                if old_metadata.get("author_verified") and entry.get("author") is None:
-                    metadata = {**metadata, "author_verified": True}
-                if (
-                    old_metadata.get("publication_verified")
-                    and old_metadata.get("watermark_eligible", True)
-                    and metadata.get("publication_verified")
-                    and entry.get("published_at") == old_date
-                ):
-                    # Re-reading the same trusted timestamp in a partial repair must
-                    # not lower an already established incremental boundary.
-                    metadata = {**metadata, "watermark_eligible": True}
-                if not metadata.get("publication_verified") and old_metadata.get(
-                    "publication_verified"
-                ):
-                    metadata = {
-                        **metadata,
-                        **{
-                            k: old_metadata.get(k)
-                            for k in (
-                                "publication_verified",
-                                "published_evidence",
-                                "watermark_eligible",
-                            )
-                        },
-                    }
-                if not metadata.get("introduction_verified") and old_metadata.get(
-                    "introduction_verified"
-                ):
-                    metadata = {
-                        **metadata,
-                        **{
-                            k: old_metadata.get(k)
-                            for k in ("introduction_verified", "introduction_kind")
-                        },
-                    }
-                existing.browser_metadata = metadata
                 continue
         if watermark is not None:
             date = entry.get("published_at")

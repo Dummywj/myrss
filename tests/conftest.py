@@ -25,12 +25,6 @@ from myrss.models import ApiToken, Article, Base, Feed, Subscription, User, now 
 from myrss.translation_dom import fingerprint  # noqa: E402
 
 
-@pytest.fixture(autouse=True)
-def isolated_browser_lock(tmp_path, monkeypatch):
-    # Offline fixtures must neither block nor be blocked by a real host browser run.
-    monkeypatch.setattr("myrss.browser_runner.LOCK_DIRECTORY", tmp_path / "browser-lock")
-
-
 @pytest.fixture(scope="session", autouse=True)
 def database():
     admin = create_engine(test_url.set(database="postgres"), isolation_level="AUTOCOMMIT")
@@ -98,12 +92,6 @@ def translated_article(db, auth):
 def offline_translation(monkeypatch):
     # Never spend host provider credentials during database/API tests.
     monkeypatch.setattr("myrss.translation.credentials", lambda: None)
-
-
-@pytest.fixture(autouse=True)
-def offline_precheck(monkeypatch):
-    # Browser protocol tests never use host session cookies or external HTTP.
-    monkeypatch.setattr("myrss.precheck.precheck.check", lambda *args: ("unsupported", 0))
 
 
 @pytest.fixture(autouse=True)

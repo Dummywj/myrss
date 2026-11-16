@@ -1,10 +1,6 @@
-import json
-from pathlib import Path
 
 import pytest
 
-from myrss.agent_contract import BrowserResult, FeedItem
-from myrss.browser_content import article_entries
 from myrss.collector import FetchError, parse_feed
 from myrss.display import image_referer
 from myrss.errors import Problem
@@ -55,45 +51,6 @@ def test_summary_no_image_and_video_thumbnail():
     )
     assert entry["media_kind"] == "video"
     assert entry["cover_image_url"] == "https://i0.hdslb.com/cover.jpg"
-
-
-@pytest.mark.parametrize("access", ["public", "session_required", "signed"])
-def test_browser_original_body_and_public_images(access):
-    value = json.loads(
-        (Path(__file__).parents[1] / "examples/browser-agent-result.json").read_text()
-    )
-    item = value["items"][0]
-    value["assets"] = [
-        {
-            "id": "pic",
-            "kind": "image",
-            "url": "https://pic.example/original.jpg",
-            "mime_type": "image/jpeg",
-            "width": None,
-            "height": None,
-            "access": access,
-            "evidence_ids": item["evidence_ids"],
-        }
-    ]
-    item["blocks"] = [
-        {"type": "text", "text": "第一段"},
-        {"type": "media", "asset_id": "pic", "alt": "图片", "caption": None},
-        {"type": "text", "text": "末段"},
-    ]
-    item["content_extent"] = "full"
-    item["introduction"] = "独立简介"
-    result = article_entries(BrowserResult.model_validate(value))["entries"][0]
-    assert result["summary"] == "独立简介"
-    if access == "public":
-        assert (
-            result["content_html"]
-            == '<p>第一段</p><img src="https://pic.example/original.jpg" alt="图片"><p>末段</p>'
-        )
-        assert result["content_extent"] == "full"
-        assert result["cover_image_url"] == "https://pic.example/original.jpg"
-    else:
-        assert result["content_html"] == "<p>第一段</p><p>末段</p>"
-        assert result["content_extent"] == "summary" and result["cover_image_url"] is None
 
 
 @pytest.mark.parametrize(
@@ -175,7 +132,6 @@ def test_article_optional_metadata_api(client, auth, db):
     assert item["content_extent"] == "full"
     detail = client.get("/api/v1/articles/" + article.id, headers=auth).json()
     assert "<img" in detail["content_html"]
-    assert "cover_image_url" not in FeedItem.model_json_schema()["required"]
 
 
 @pytest.mark.parametrize(
@@ -236,45 +192,6 @@ def test_image_fetch_rechecks_redirect_and_mime(monkeypatch, response, expected)
     assert connected == [("93.184.216.34", 443)]
     assert b"Referer: https://www.zhihu.com/" in sent[0]
     assert b"Authorization:" not in sent[0]
-
-
-@pytest.mark.unlocked
-def test_browser_full_body_replaces_legacy_introduction_and_survives_partial(db):
-    from myrss.worker import store_entries
-
-    feed = Feed(feed_url="https://example.com/feed")
-    db.add(feed)
-    db.flush()
-    article = Article(
-        feed_id=feed.id,
-        dedupe_key="legacy",
-        title="题",
-        summary="已验证简介",
-        url="https://www.zhihu.com/answer/123",
-        content_html="<p>旧简介</p>",
-        content_extent=None,
-        browser_metadata={"introduction_verified": True},
-    )
-    db.add(article)
-    db.flush()
-    entry = {
-        "dedupe_key": "new",
-        "url": article.url,
-        "published_at": None,
-        "content_html": "<p>完整正文</p>",
-        "content_extent": "full",
-        "summary": "",
-        "browser_metadata": {},
-    }
-    store_entries(db, feed.id, [entry], match_url=True)
-    assert article.content_html == "<p>完整正文</p>" and article.summary == "已验证简介"
-    store_entries(
-        db,
-        feed.id,
-        [{**entry, "content_extent": "summary", "content_html": "<p>节选</p>"}],
-        match_url=True,
-    )
-    assert article.content_extent == "full" and article.content_html == "<p>完整正文</p>"
 
 
 def test_srcset_keeps_commas_inside_cdn_urls_and_recovers_wrapped_origin():

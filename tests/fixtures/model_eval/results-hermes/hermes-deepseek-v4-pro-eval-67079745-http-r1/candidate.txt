@@ -1,3 +1,0 @@
-HTTP 412 anti-bot challenge (captcha/security control page), no item data present.
-
-{"schema_version": "1.0", "task_id": "eval-67079745-http", "status": "blocked_captcha", "reason": "Bilibili returned HTTP 412 security-control challenge (哔哩哔哩安全风控策略) on the creator's video page; no article data is accessible, so no items could be extracted.", "stop_reason": "limit", "pages_visited": 1, "items": []}

@@ -8,7 +8,6 @@ from defusedxml.ElementTree import fromstring
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
-from myrss.config import settings
 from myrss.errors import Problem
 from myrss.models import (
     Feed,
@@ -122,7 +121,7 @@ def add_subscription(db, owner, url, title, group_id, *, collect_since=None):
         owner_id=owner,
         feed_id=feed.id,
         group_id=group_id,
-        display_title=title or (feed.title if feed.collection_mode == "browser" else None) or url,
+        display_title=title or url,
         next_refresh_at=next_refresh(config),
     )
     db.add(value)
@@ -146,19 +145,6 @@ def refresh_job(db, owner, subscriptions, trigger="manual"):
                     subscription_id=sub.id,
                     status="succeeded",
                     outcome="unchanged",
-                )
-            )
-            continue
-        if feed.collection_mode == "browser" and not settings().browser_worker_enabled:
-            db.add(
-                JobItem(
-                    job_id=job.id,
-                    subscription_id=sub.id,
-                    status="failed",
-                    error={
-                        "code": "browser_worker_unavailable",
-                        "message": "浏览器采集服务尚未启用",
-                    },
                 )
             )
             continue

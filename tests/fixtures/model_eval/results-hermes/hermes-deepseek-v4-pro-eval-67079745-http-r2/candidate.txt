@@ -1,3 +1,0 @@
-The single page returned HTTP 412 (bilibili security/anti-bot challenge), with no visible items.
-
-{"schema_version": "1.0", "task_id": "eval-67079745-http", "status": "blocked_captcha", "reason": "The creator feed page returned HTTP 412 with a bilibili security-control challenge page (错误号: 412 — '由于触发哔哩哔哩安全风控策略，该次访问请求被拒绝'). No visible items were present in the page content.", "stop_reason": "end_of_list", "pages_visited": 1, "items": []}

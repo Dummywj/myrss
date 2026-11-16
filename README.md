@@ -8,10 +8,9 @@
 - [HTTP API 设计](docs/http-api.md)
 - [运行与验证](docs/running.md)
 - [开发、分支与部署约定](docs/development.md)
-- [浏览器采集 Agent 契约](docs/agent-contract.md)
 - [Apple 客户端任务书](docs/apple-client-task.md)
 - [客户端 HTTP OpenAPI 快照](contracts/http-api.openapi.json)
 
 第一版按个人使用、多端同步设计；保留用户数据边界，暂不提供公开注册。采用 Python + FastAPI + PostgreSQL，API 和采集进程分别运行，共用代码和数据库。
 
-先完成标准订阅更新闭环，再接入 Chrome + OpenCLI 的站点适配与全文提取。具体依赖版本在实现时锁定。
+采集只走两条路：订阅源的 RSS（没有 RSS 的网站用服务器内网自建的 RSSHub 生成），以及 RSS 只给摘要时按链接下载原网页提取全文（遵守 robots 规则、限速，不运行脚本、不登录）；另外每周一、三、五生成一期「GitHub 热门」。

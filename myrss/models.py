@@ -83,17 +83,12 @@ class Feed(Base):
     __tablename__ = "feeds"
     __table_args__ = (
         CheckConstraint(
-            "collection_mode IN ('rss', 'browser', 'digest')", name="feeds_collection_mode_valid"
-        ),
-        CheckConstraint(
-            "collection_mode != 'browser' OR browser_target_url IS NOT NULL",
-            name="feeds_browser_target_required",
+            "collection_mode IN ('rss', 'digest')", name="feeds_collection_mode_valid"
         ),
     )
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     feed_url: Mapped[str] = mapped_column(Text, unique=True)
     collection_mode: Mapped[str] = mapped_column(String(16), default="rss", server_default="rss")
-    browser_target_url: Mapped[str | None] = mapped_column(Text)
     collect_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     title: Mapped[str | None] = mapped_column(Text)
     etag: Mapped[str | None] = mapped_column(Text)
@@ -207,7 +202,6 @@ class Article(Base):
     url: Mapped[str | None] = mapped_column(Text)
     author: Mapped[str | None] = mapped_column(Text)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    browser_metadata: Mapped[dict | None] = mapped_column(JSON)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     summary: Mapped[str] = mapped_column(Text)
     content_html: Mapped[str | None] = mapped_column(Text)

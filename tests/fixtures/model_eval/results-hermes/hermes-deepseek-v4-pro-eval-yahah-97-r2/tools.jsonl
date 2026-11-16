@@ -1,5 +1,0 @@
-{"name": "opencli_navigate", "page": 1, "error": null, "time": 1793866466968}
-{"name": "opencli_read_page", "page": 1, "error": null, "time": 1793866468497}
-{"name": "opencli_next_page", "page": 2, "error": null, "time": 1793866470835}
-{"name": "opencli_read_page", "page": 2, "error": null, "time": 1793866472328}
-{"name": "opencli_next_page", "page": 2, "error": "no next page", "time": 1793866474598}

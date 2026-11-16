@@ -450,7 +450,7 @@ def test_short_feed_body_with_failed_extraction_never_publishes(db, feed, monkey
 
 
 @pytest.mark.parametrize("changes", [
-    {"media_kind": "video"}, {"platform": "uestc"}, {"browser_metadata": {"publication_verified": True}},
+    {"media_kind": "video"},
 ])
 def test_short_form_sources_are_exempt_from_the_minimum_length(db, feed, changes):
     article = short_article(db, feed, **changes)

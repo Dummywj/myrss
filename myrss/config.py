@@ -32,12 +32,6 @@ class Settings(BaseSettings):
     translation_cache_hit_usd_per_million: float = Field(default=0.006, gt=0)
     translation_max_chars: int = Field(default=24000, ge=1000, le=100000)
     allowed_origins: list[str] = []
-    browser_target_hosts: list[str] = [
-        "www.zhihu.com", "zhuanlan.zhihu.com", "zhihu.com", "space.bilibili.com", "www.bilibili.com",
-        "bbs.uestc.edu.cn"
-    ]
-    browser_worker_enabled: bool = False
-    browser_create_blank_group: bool = False
     worker_poll_seconds: float = Field(default=2, ge=0.1, le=60)
     lease_seconds: int = Field(default=120, ge=60)
     request_limit: int = 300

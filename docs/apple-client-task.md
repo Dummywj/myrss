@@ -8,7 +8,7 @@
    用户要求默认 Full Access：新进程的实际运行时必须为 `danger-full-access`、`approval_policy=never`，不能只凭配置文件宣称生效；只读取配置中的权限键，结合家目录独立临时文件写读删除与本机 Orca 连通性验证，禁止输出其他配置或凭据。
 2. 检查 Git 状态和 origin 是否为 Dummywj/myrss。保留已有未提交工作，不 reset、clean、强制切换或覆盖文件。
 3. 使用已有 feat/apple-client 分支；不存在时以最新 origin/main 创建。若主分支存在用户未提交内容，使用 Orca 的独立工作区，不移动用户修改。
-4. 读取 docs/http-api.md、docs/running.md、contracts/http-api.openapi.json 与实际服务端行为。contracts/browser-agent-* 不是客户端 HTTP API。
+4. 读取 docs/http-api.md、docs/running.md、contracts/http-api.openapi.json 与实际服务端行为。
 5. 原生工程放在 clients/apple。首先检查既有工程，延续其结构；没有时创建能由 Xcode 打开和构建的 macOS / iOS 工程，优先共享模型、网络层和 SwiftUI 视图。最低系统版本依据现有 SDK 合理选择并记录。
 
 ## 功能范围
@@ -54,6 +54,6 @@
 - 实际运行 macOS 与 iOS Simulator 的 xcodebuild 构建；无需发布证书，不因没有签名而跳过 Simulator 验证。记录实际 scheme、destination 与命令。
 - 有价值的自动化测试：可空 / 带小数秒时间解码、Problem Details、分页游标与筛选切换、multipart OPML、轮询终止、令牌失效、更新失败状态恢复。测试实际行为，避免仅重复实现。
 - 启动至少一个可用 Simulator 和 macOS App，检查连接界面、订阅列表、文章列表 / 详情、任务进度与错误提示；若设备能力不支持某项，列明无法验证的原因。
-- 当前真实服务只验证现有配置恢复、现有订阅正常刷新、文章读取及读 / 收藏状态往返并恢复原状；不退订、删除、导入、新增订阅或保存调度设置，不改变用户浏览器状态。OPML 等有数据写入的流程使用隔离测试数据，不将其当成真实联调。Pi / Chrome OpenCLI 采集由服务端工作区协同实现，客户端依据真实任务 / HTTP 响应验收，不能假定后端新阶段已部署。
+- 当前真实服务只验证现有配置恢复、现有订阅正常刷新、文章读取及读 / 收藏状态往返并恢复原状；不退订、删除、导入、新增订阅或保存调度设置，不改变用户浏览器状态。OPML 等有数据写入的流程使用隔离测试数据，不将其当成真实联调。客户端依据真实任务 / HTTP 响应验收，不能假定后端新阶段已部署。
 - 提供 docs/apple-client-running.md：打开工程、构建运行、服务地址设置、Mac SSH 隧道示例，以及 iPhone 真机的 localhost 与 Mac 不同、需要可达 HTTPS 服务的说明。
 - 最终报告：提交列表、已实现 / 未实现项、构建与测试结果、截图或运行证据位置、服务端问题、分支推送状态和工作区状态。

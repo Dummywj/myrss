@@ -1,4 +1,3 @@
-import json
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
@@ -6,8 +5,6 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 
-from myrss.agent_contract import BrowserResult
-from myrss.browser_content import article_entries
 from myrss.collector import FetchError, parse_feed
 from myrss.fulltext import ArticleExtractor
 from myrss.models import Article, Feed, Subscription
@@ -151,22 +148,6 @@ def test_rsshub_upvote_overrides_detail_type(title):
     assert value["content_type"] == "upvote" and value["platform"] == "zhihu"
 
 
-def test_browser_activity_label_overrides_answer():
-    value = json.loads(
-        (Path(__file__).parents[1] / "examples/browser-agent-result.json").read_text()
-    )
-    value["target_url"] = "https://www.zhihu.com/people/test/activities"
-    value["items"][0].update(
-        url="https://www.zhihu.com/question/1/answer/2",
-        content_type="answer",
-        activity_label="赞同了回答",
-    )
-    assert (
-        article_entries(BrowserResult.model_validate(value))["entries"][0]["content_type"]
-        == "upvote"
-    )
-
-
 @pytest.mark.parametrize("legacy", [False, True])
 def test_explicit_backfill(db, monkeypatch, legacy):
     from myrss.fulltext_backfill import backfill
@@ -278,24 +259,6 @@ def test_redirect_destination_robots_checked():
     value = worker.enrich(entry())
     assert value["fulltext_error"]["code"] == "robots_denied"
     assert "https://blocked.example/robots.txt" in calls
-
-
-def test_browser_action_label_requires_matching_link_evidence():
-    from myrss.browser_content import audit_content
-
-    value = json.loads(
-        (Path(__file__).parents[1] / "examples/browser-agent-result.json").read_text()
-    )
-    value["items"][0]["activity_label"] = "赞同了回答"
-    result = BrowserResult.model_validate(value)
-    item = result.items[0]
-    observations = {
-        item.evidence_ids[0]: {
-            "links": [{"url": item.url, "text": item.title, "activity": "发布了回答"}]
-        }
-    }
-    audit = audit_content(result, observations)
-    assert any(e["path"].endswith(".activity_label") for e in audit["errors"])
 
 
 def test_scheduled_failure_is_visible_without_failing_feed(client, auth, db, monkeypatch):

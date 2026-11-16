@@ -5,7 +5,7 @@ from test_collection import refresh, subscribe
 from myrss.collector import FetchError
 from myrss.config import settings
 from myrss.maintenance import cleanup, status
-from myrss.models import Feed, FeedTask, Job, Subscription, WorkerHeartbeat, now
+from myrss.models import Feed, FeedTask, Job, Subscription, now
 from myrss.worker import claim_task, execute_task, heartbeat, summarize
 
 
@@ -55,23 +55,6 @@ def test_maintenance_and_status(client, auth, db):
     assert (
         client.get("/api/v1/jobs/" + sub["initial_refresh_job_id"], headers=auth).status_code == 404
     )
-
-
-def test_browser_heartbeat_cannot_mask_missing_or_stale_rss_worker(db, client):
-    heartbeat("browser_test")
-    value = status()
-    assert value["browser_worker_alive"] and not value["worker_alive"]
-    assert value["worker_last_seen_at"] is None
-    heartbeat("rss_test")
-    assert status()["worker_alive"]
-    rss = db.get(WorkerHeartbeat, "rss_test")
-    rss.seen_at = now() - timedelta(minutes=2)
-    db.commit()
-    value = status()
-    assert value["browser_worker_alive"] and not value["worker_alive"]
-    # API readiness has always checked only DB/schema, independently of worker liveness.
-    assert client.get("/health/ready").json() == {"status": "ok"}
-
 
 
 def test_request_size_and_headers(client, auth):

@@ -202,7 +202,7 @@ Authorization: Bearer <token>
 
 文章默认按 `(coalesce(is_read,false) ASC, published_at DESC NULLS LAST, id ASC)` 排序；未知发表时间保留 null，first_seen_at 仅用于游标窗口上界，不代替发表时间。limit 默认 50、最多 200。版本 2 游标绑定用户、全部筛选、初始查询上界、状态版本和排序位置；旧格式/非法游标和状态写后沿用的游标统一返回 400 invalid_cursor。客户端状态写成功后应丢弃分页游标、重新加载首屏。后续新文章不会插入当前窗口，但 metadata 时间回填、退订仍可能改变集合，不承诺完整快照。无更多数据返回 next_cursor=null。
 
-详情接口在列表字段上增加 `content_html`、`content_text`、`content_source`。正文可为 null；`content_source` 为 `feed|web|none`，默认 RSS 路径产生 feed 或 none；可选宿主 Codex 浏览器 Worker 产生 web 简介：知乎从实际正文理解生成文章简介，B站复制真实视频简介；summary 仅简介本身，content_text 可带“文章简介”或“视频简介”开头，无视频简介时 summary/content_text 均为空字符串。content_html 必须经过服务端净化，原文链接供用户跳转；列表不传完整 HTML。退订后的收藏文章 subscription_id 可为 null。
+详情接口在列表字段上增加 `content_html`、`content_text`、`content_source`。正文可为 null；`content_source` 为 `feed|web|none`，默认 RSS 路径产生 feed 或 none；content_html 必须经过服务端净化，原文链接供用户跳转；列表不传完整 HTML。退订后的收藏文章 subscription_id 可为 null。
 
 ```http
 PATCH /api/v1/articles/article_01/state HTTP/1.1
@@ -224,7 +224,7 @@ Content-Type: application/json
 }
 ```
 
-GET/PATCH 保留以上三个兼容字段（仍验证类型、时间和 IANA 时区），但其值不再控制调度。自动采集统一固定为 Asia/Shanghai 每日 03:00、15:00（UTC 前一天 19:00、当天 07:00），与服务器 TZ 和用户设置无关。`next_refresh_at` 为下一全局时段的 UTC 时间，仅用于展示；没有按订阅间隔轮询。暂停订阅不参与定时采集，停用的 browser Worker 对应源继续跳过。新增订阅和 OPML 导入均不触发采集，导入结果 `refresh_job_id` 固定为空。
+GET/PATCH 保留以上三个兼容字段（仍验证类型、时间和 IANA 时区），但其值不再控制调度。自动采集统一固定为 Asia/Shanghai 每日 03:00、15:00（UTC 前一天 19:00、当天 07:00），与服务器 TZ 和用户设置无关。`next_refresh_at` 为下一全局时段的 UTC 时间，仅用于展示；没有按订阅间隔轮询。暂停订阅不参与定时采集。新增订阅和 OPML 导入均不触发采集，导入结果 `refresh_job_id` 固定为空。
 
 调度游标与任务在同一数据库事务提交；重启或多 Worker 不重复创建同一时段的调度。首次启动及停机恢复均只补最近一个时段，遗漏多天不会逐时段回放。已有排队/运行任务继续执行并复用；网络重试和源冷却可能使实际请求晚于时段，Worker 的短轮询仅检查队列/时段，不产生间隔采集。
 

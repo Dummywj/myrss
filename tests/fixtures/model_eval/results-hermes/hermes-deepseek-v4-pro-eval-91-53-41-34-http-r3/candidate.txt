@@ -1,5 +1,0 @@
-The page returned empty data and `has_next` is false, so there are no more pages to visit.
-
-```json
-{"schema_version": "1.0", "task_id": "eval-91-53-41-34-http", "status": "ok", "reason": "The creator's activity feed returned an empty data array ({\"data\": []}) with no next page. Empty API data means no visible items were returned for this creator, not proof the source is empty.", "stop_reason": "end_of_list", "pages_visited": 1, "items": []}
-```
