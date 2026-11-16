@@ -7,6 +7,8 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 import bleach
 
+from myrss.related_links import strip_related_links
+
 CONTENT_LABELS = {
     "activity": "动态",
     "upvote": "赞同",
@@ -109,7 +111,7 @@ def sanitize_html(value, base):
         return None
     parser = HTMLImages(base)
     parser.feed(value)
-    return bleach.clean(
+    cleaned = bleach.clean(
         "".join(parser.parts),
         tags={
             "p",
@@ -152,6 +154,7 @@ def sanitize_html(value, base):
         protocols={"http", "https", "mailto"},
         strip=True,
     )
+    return strip_related_links(cleaned).content_html
 
 
 def first_image(html):
