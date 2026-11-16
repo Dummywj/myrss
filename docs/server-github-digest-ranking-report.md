@@ -6,7 +6,7 @@ The Claude-authored prompt is defined once in `myrss/translation.py` and importe
 
 The host fetch failed on the existing SSRF guard. Live acceptance used temporary branch modules and a one-off script under `/tmp` in the existing worker container, without changing the installed application, restarting services, building images, opening a database session or writing article rows. `generate_copy(..., dry_run=True)` called the configured real Haiku and `render_html` produced the output below. Temporary host/container scripts and module copies were removed after the run; the rendered artifact is `data/github-digest-dryrun.html` (ignored local data).
 
-Valid rows: **4**, in source order. Blurb character lengths: **239, 204, 229, 215**. Dropped: **backnotprop/plannotator — audience too long**. No manual edits were made to model output; the hook still mentions annotation, which belonged to the dropped row, as the existing per-row drop policy does not rewrite the hook.
+Valid rows: **4**, in source order. Blurb character lengths: **239, 204, 229, 215**. Dropped: **backnotprop/plannotator — audience too long**. This live sample was produced before the review fix below. No manual edits were made to model output; its hook still mentions annotation, which belonged to the dropped row. The live run was not repeated after the review fix.
 
 Validation: focused digest suite **44 passed**; final full suite **651 passed in 120.53s**; `.venv/bin/ruff check myrss tests migrations` passed; `.venv/bin/alembic check` after asserting the configured database name ends in `_test` reported **No new upgrade operations detected**. An earlier full run passed 643 tests before the final test additions; a subsequent run using the shared test database encountered a migration/schema failure with cascading setup errors. Final verification uses the isolated `myrss_digest_style_test` database. The only pytest warning in the successful run is the existing Starlette/httpx deprecation. No deployment was performed; production integration and deployment belong to the coordinator.
 
@@ -51,3 +51,11 @@ No.4 sure ｜ 原公司停摆的理财 App，社区接着养
 Maybe Finance 当年花了将近一百万美元做的个人理财应用，后来开源、项目停摆，社区接过来维护了一个分支，叫 Sure。它能自托管，用 Docker 跑起来，浏览器、macOS 桌面端、手机端、API 和 LLM agent 都能接，数据留在自己的机器上。想要一个不把账单交给第三方的记账工具，它就是为此而生。注意：它是 Maybe 的社区分支，不隶属原公司，名字和商标的规则也要看清楚。性能问题有公开面板，欢迎动手优化。
 
 ⭐ 15,870 · 本周 +4,556 · Ruby ｜ 适合：想自托管记账、会折腾 Docker 的人
+
+## Review follow-up
+
+`generate_copy` now treats row drops as a failed attempt while attempts remain, and sends every dropped repo and reason back through `validation_error`. A partial result meeting the minimum is accepted only on attempt three. At that final acceptance, a hook containing a dropped project's repo or name (case-insensitive) is replaced with `No.1 <name>：<headline>` from the first project actually shown in source order, capped at 60 characters; long names are bounded to leave room for the headline. The requested name-match fallback does not detect purely descriptive references that contain neither the dropped repo nor its name.
+
+Production dedupe is applied before candidate selection: `run_slot` calls `select_candidates(candidates, previous_repos(db, slot_at))`; `previous_repos` queries `GithubDigestRepo.featured_at >= slot_at - timedelta(days=30)`. Accordingly, astryx and agent-browser featured on November 13 and sure featured on November 16 are excluded from the next November 18 slot. `run_dry_run` deliberately passes an empty history set to `select_candidates`, so their presence in the live preview does not bypass production dedupe.
+
+Review validation: focused digest suite **50 passed**; final full suite **657 passed in 119.95s** on `myrss_digest_style_test`; Ruff and diff whitespace check passed. No additional live model call, deployment or production DB write was performed for this review.

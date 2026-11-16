@@ -304,6 +304,54 @@ def test_digest_json_validation_drops_banned_row_when_three_valid_remain(caplog)
     assert "banned stock phrase" in caplog.text
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_generate_copy_retries_dropped_rows_with_repo_and_reason(monkeypatch, dry_run):
+    candidates = [TrendingProject(f"a/{name}", name, f"https://github.com/a/{name}") for name in ("one", "two", "three", "four")]
+    calls = []
+
+    def sender(batch, key, **kwargs):
+        calls.append(batch)
+        rows = [_digest_row(p.repo) for p in candidates]
+        if len(calls) == 1:
+            rows[1]["audience"] = "人" * 21
+        return {"hook": "四个项目轮番上榜", "projects": rows}
+
+    monkeypatch.setattr("myrss.github_digest.request_batch_haiku", sender)
+    monkeypatch.setattr("myrss.github_digest.budgeted_request", sender)
+    result = generate_copy(candidates, dry_run=dry_run)
+    assert len(calls) == 2
+    assert "a/two: audience too long" in calls[1][0]["_github_digest_retry_error"]
+    assert len(result["projects"]) == 4
+
+
+@pytest.mark.parametrize("hook", ["TWO 这次抢镜", "A/TWO 这次抢镜", "大家一起抢镜"])
+def test_generate_copy_accepts_partial_only_at_final_attempt_and_repairs_named_hook(monkeypatch, hook):
+    candidates = [TrendingProject(f"a/{name}", name, f"https://github.com/a/{name}") for name in ("one", "two", "three", "four")]
+    calls = []
+
+    def sender(batch, key):
+        calls.append(batch)
+        rows = [_digest_row(p.repo, headline="标题" * 12) for p in reversed(candidates)]
+        next(row for row in rows if row["repo"] == "a/two")["audience"] = "人" * 21
+        return {"hook": hook, "projects": rows}
+
+    monkeypatch.setattr("myrss.github_digest.request_batch_haiku", sender)
+    result = generate_copy(candidates, dry_run=True)
+    assert len(calls) == 3
+    assert len(result["projects"]) == 3
+    expected = "No.1 one：" + "标题" * 12 if "two" in hook.casefold() else hook
+    assert result["hook"] == expected
+    assert len(result["hook"]) <= 60
+
+
+def test_generate_copy_partial_hook_fallback_fits_long_names(monkeypatch):
+    candidates = [TrendingProject(f"a/{name}", name, f"https://github.com/a/{name}") for name in ("long" * 20, "two", "three", "four")]
+    rows = [_digest_row(p.repo, headline="标题" * 12) for p in candidates]
+    rows[1]["audience"] = "人" * 21
+    monkeypatch.setattr("myrss.github_digest.request_batch_haiku", lambda *a: {"hook": "two 抢镜", "projects": rows})
+    assert len(generate_copy(candidates, dry_run=True)["hook"]) == 60
+
+
 def test_render_order_facts_and_verified_try_step():
     first = TrendingProject("a/first", "first", "https://github.com/a/first", stars=12, stars_gained_week=3, language="Python", readme="```\npip install first\n```")
     second = TrendingProject("a/second", "second", "https://github.com/a/second", stars=20, language="Go", readme="安装说明暂缺")

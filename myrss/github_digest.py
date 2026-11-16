@@ -454,6 +454,7 @@ def validate_digest_response(
     candidates: list[TrendingProject],
     *,
     minimum_projects: int = 1,
+    dropped_rows: list[tuple[str, str]] | None = None,
 ) -> dict:
     if not isinstance(value, dict) or set(value) != {"hook", "projects"} or not isinstance(value["projects"], list):
         raise ValueError("invalid digest envelope")
@@ -489,6 +490,8 @@ def validate_digest_response(
             continue
         result.append(validated)
         seen.add(validated["repo"])
+    if dropped_rows is not None:
+        dropped_rows.extend(dropped)
     if len(result) > MAX_PROJECTS:
         raise ValueError(f"digest validation: 项目数量超过 {MAX_PROJECTS}")
     if len(result) < minimum_projects:
@@ -509,16 +512,36 @@ def generate_copy(projects: list[TrendingProject], *, dry_run: bool = False) -> 
             "_github_digest": True,
             "_github_digest_retry_error": last_error,
         }]
+        dropped = []
         try:
             if dry_run:
                 value = request_batch_haiku(batch, "claude-cli")
             else:
                 value = budgeted_request(batch, "claude-cli", sender=request_batch_haiku)
-            return validate_digest_response(value, projects, minimum_projects=minimum_projects)
+            result = validate_digest_response(
+                value, projects, minimum_projects=minimum_projects, dropped_rows=dropped,
+            )
+            if dropped and attempt < 2:
+                raise ValueError("digest rows dropped")
+            if dropped:
+                hook = result["hook"].casefold()
+                dropped_repos = {repo for repo, _ in dropped}
+                if any(
+                    project.repo in dropped_repos
+                    and (project.repo.casefold() in hook or project.name.casefold() in hook)
+                    for project in projects
+                ):
+                    shown = {row["repo"]: row for row in result["projects"]}
+                    first = next(project for project in projects if project.repo in shown)
+                    prefix = f"No.1 {first.name[:53]}："
+                    result["hook"] = prefix + shown[first.repo]["headline"][:60 - len(prefix)]
+            return result
         except BudgetExceeded:
             raise
         except (ValueError, KeyError, TypeError) as exc:
             last_error = str(exc)
+            if dropped:
+                last_error += "; " + "; ".join(f"{repo}: {reason}" for repo, reason in dropped)
             if attempt == 2:
                 raise ValueError(f"digest model response failed validation: {last_error}") from None
     raise ValueError(f"digest model response failed validation: {last_error}")
