@@ -21,6 +21,17 @@ BODY = 'The researchers explain how the new system works and why the results mat
 HTML = f'<h2>Research results</h2><p>{BODY}<a href="/more">Read more</a></p>'
 
 
+@pytest.mark.parametrize("name", ["TITLE_PROMPT", "SUMMARY_PROMPT", "SYSTEM_PROMPT"])
+def test_translation_prompts_share_proper_nouns_rule(name):
+    from myrss import translation
+
+    rule = translation.PROPER_NOUNS_PROMPT
+    assert getattr(translation, name).endswith("\n\n" + rule)
+    assert rule.startswith("Proper nouns: keep the original English form")
+    assert "Keep people's names in their original spelling, unless the person is widely known in Chinese media by a Chinese name (for example 黄仁勋, 苏姿丰, 张一鸣); then use that Chinese name." in rule
+    assert "Keep each name in the same form throughout the article." in rule
+
+
 def make_article(db, body=HTML):
     feed = Feed(feed_url="https://example.com/feed")
     db.add(feed)
