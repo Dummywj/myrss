@@ -4,7 +4,7 @@ import WebKit
 
 /// The article body in the shared web view, with a native header laid over the top of the document.
 /// The web view renders only the body; the header is SwiftUI, never reloaded when the body arrives, and
-/// stays pinned on macOS and slides with scroll direction on iOS.
+/// slides with scroll direction on both platforms, with hover reveal on macOS.
 struct ArticleWebView<Header: View>: View {
     let id: String
     let html: String
@@ -15,6 +15,7 @@ struct ArticleWebView<Header: View>: View {
     var onScroll: (Double, Double?) -> Void = { _, _ in }
     var onImage: (String) -> Void = { _ in }
     var headerVisible = true
+    var onHeaderHover: (Bool) -> Void = { _ in }
     @ViewBuilder let header: (ReaderLayout) -> Header
     @Environment(ConnectionModel.self) private var connection
     @Environment(\.colorScheme) private var colorScheme
@@ -37,6 +38,15 @@ struct ArticleWebView<Header: View>: View {
             }
             .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
             .clipped()
+            #if os(macOS)
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let location):
+                    onHeaderHover(location.y <= (headerVisible ? max(24, host.headHeight) : 24))
+                case .ended: onHeaderHover(false)
+                }
+            }
+            #endif
         }
         #if os(iOS)
         .ignoresSafeArea(.container, edges: .top)
@@ -60,19 +70,12 @@ private struct HeaderOverlay<Content: View>: View {
                 host.setHeadHeight($0)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.readerBackground(colorScheme))
+            .background(Color(hex: ArticleHTML.readerHeaderBackground(dark: colorScheme == .dark)))
+            .overlay(alignment: .bottom) { Rectangle().fill(Theme.readerSeparator.opacity(0.5)).frame(height: 0.5) }
             .offset(y: ReaderHeaderPlacement.offset(reserve: scroll.reserve, height: height,
-                                                   visible: visible, pinned: Self.pinned))
-            .allowsHitTesting(Self.pinned || visible)
-            .accessibilityHidden(!Self.pinned && !visible)
-    }
-
-    private static var pinned: Bool {
-        #if os(macOS)
-        true
-        #else
-        false
-        #endif
+                                                   visible: visible, pinned: false))
+            .allowsHitTesting(visible)
+            .accessibilityHidden(!visible)
     }
 }
 

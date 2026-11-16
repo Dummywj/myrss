@@ -13,6 +13,7 @@ public struct ReaderChromeTracker: Equatable, Sendable {
     private var lastOffset = 0.0
     /// Signed distance travelled since the scroll direction last changed.
     private var travel = 0.0
+    private var pointerInsideHeader = false
 
     public init() {}
 
@@ -26,6 +27,12 @@ public struct ReaderChromeTracker: Equatable, Sendable {
             lastOffset = offset
             return
         }
+        if pointerInsideHeader {
+            lastOffset = offset
+            travel = 0
+            isVisible = true
+            return
+        }
         let delta = offset - lastOffset
         lastOffset = offset
         guard delta != 0 else { return }
@@ -35,6 +42,14 @@ public struct ReaderChromeTracker: Equatable, Sendable {
         } else if travel <= -Self.threshold {
             isVisible = true
         }
+    }
+
+    /// Hovering the reveal strip/header holds it open. Leaving starts a fresh scroll threshold.
+    public mutating func hover(inside: Bool) {
+        guard inside != pointerInsideHeader else { return }
+        pointerInsideHeader = inside
+        travel = 0
+        if inside { isVisible = true }
     }
 
     /// A new article or document: expanded at the top.

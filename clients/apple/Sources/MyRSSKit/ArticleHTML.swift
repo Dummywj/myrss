@@ -265,6 +265,18 @@ public enum ArticleHTML {
         """
     }
 
+    /// Native header tint derived from the exact web body palette.
+    public static func readerHeaderBackground(dark: Bool) -> String {
+        let raw = UInt32(readerBackground(dark: dark).dropFirst(), radix: 16) ?? 0
+        let amount = dark ? 0.06 : 0.04
+        let target = dark ? 255.0 : 0.0
+        let channels = [16, 8, 0].map { shift in
+            let component = Double((raw >> shift) & 255)
+            return Int((component * (1 - amount) + target * amount).rounded())
+        }
+        return String(format: "#%02x%02x%02x", channels[0], channels[1], channels[2])
+    }
+
     /// Paint-only appearance changes, including UIKit's background snapshot traits, never reload the article.
     public static func appearanceScript(dark: Bool) -> String {
         let accent = dark ? "#82b2ff" : "#2563c9"

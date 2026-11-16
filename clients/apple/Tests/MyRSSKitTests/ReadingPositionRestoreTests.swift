@@ -38,13 +38,13 @@ struct ReadingPositionRestoreTests {
         }
     }
 
-    @Test func fullHeaderFrameStaysPinnedAfterScrolling() async throws {
+    @Test func headerReserveStaysStableWithoutChromeVisibilityChanges() async throws {
         try await withSharedHost {
             let host = ReaderWebHost.isolatedForTests()
-            let content = Self.content("pinned")
+            let content = Self.content("header-reserve")
             var headerFrame = CGRect.zero
             let view = ArticleWebView(id: content.id, html: content.html, baseURL: nil) { layout in
-                ReaderHeaderView(model: .init(title: "Pinned full title", meta: "Author · Source", isRead: false,
+                ReaderHeaderView(model: .init(title: "Full header reserve", meta: "Author · Source", isRead: false,
                                               isStarred: false, canOpen: true), layout: layout, titleSize: 24)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { headerFrame = $0 }
             }.environment(ConnectionModel()).frame(width: 1000, height: 700)
@@ -54,7 +54,7 @@ struct ReadingPositionRestoreTests {
             window.contentView = hosting
             window.displayIfNeeded()
             defer { window.contentView = nil; host.web.removeFromSuperview() }
-            try await Self.waitFor(host, "pinned 第120段")
+            try await Self.waitFor(host, "header-reserve 第120段")
             try await Task.sleep(for: .milliseconds(500))
             let initial = headerFrame
             #expect(initial.height > 80)
