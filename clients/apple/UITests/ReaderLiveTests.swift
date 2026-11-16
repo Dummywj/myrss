@@ -96,84 +96,7 @@ final class ReaderLiveTests: XCTestCase {
         }
     }
 
-    @MainActor func testHiddenHeaderClearsStatusAndNavigationPixels() throws {
-        continueAfterFailure = false
-        XCUIDevice.shared.orientation = .portrait
-        let app = XCUIApplication()
-        app.launchEnvironment["MYRSS_BODY_PROBE"] = "1"
-        app.launchEnvironment["MYRSS_HEADER_PIXEL_PROBE"] = "1"
-        app.launch()
-        let metric = app.staticTexts["bodyMetrics"]
-        XCTAssertTrue(metric.waitForExistence(timeout: 20))
-        func values() -> [String: Double] {
-            Dictionary(uniqueKeysWithValues: metric.label.split(separator: ",").compactMap {
-                let pair = $0.split(separator: "=")
-                guard pair.count == 2, let value = Double(pair[1]) else { return nil }
-                return (String(pair[0]), value)
-            })
-        }
-        func waitFor(_ predicate: @escaping ([String: Double]) -> Bool) {
-            expectation(for: NSPredicate { _, _ in predicate(values()) }, evaluatedWith: nil)
-            waitForExpectations(timeout: 15)
-        }
-        func settle() { RunLoop.current.run(until: Date().addingTimeInterval(0.8)) }
-        waitFor { ($0["length"] ?? 0) > 100 && $0["visible"] == 1 }
-        let title = app.staticTexts["Reader visibility fixture"]
-        XCTAssertTrue(title.exists)
-        print("HEADER_SHOWN \(metric.label)")
-        let web = app.webViews.firstMatch
-        web.swipeUp()
-        waitFor { $0["visible"] == 0 }
-        settle()
-        XCTAssertFalse(title.isHittable)
-        XCTAssertLessThanOrEqual(values()["headerBottom"] ?? 999, 0.5)
-        let chromeBottom = app.navigationBars.firstMatch.frame.maxY
-        let hidden = XCUIScreen.main.screenshot()
-        app.buttons["referenceHeader"].tap()
-        waitFor { ($0["header"] ?? -1) < 1 }
-        settle()
-        let reference = XCUIScreen.main.screenshot()
-        func pixels(_ shot: XCUIScreenshot) throws -> [UInt8] {
-            let image = try XCTUnwrap(shot.image.cgImage)
-            let scale = Double(image.width) / app.frame.width
-            let crop = try XCTUnwrap(image.cropping(to: CGRect(x: 0, y: 0, width: image.width,
-                                                              height: Int(chromeBottom * scale))))
-            var bytes = [UInt8](repeating: 0, count: crop.width * crop.height * 4)
-            let context = try XCTUnwrap(CGContext(data: &bytes, width: crop.width, height: crop.height,
-                                                  bitsPerComponent: 8, bytesPerRow: crop.width * 4,
-                                                  space: CGColorSpaceCreateDeviceRGB(),
-                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-            context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
-            return bytes
-        }
-        let a = try pixels(hidden), b = try pixels(reference)
-        XCTAssertEqual(a.count, b.count)
-        var total = 0.0, changed = 0
-        for index in a.indices where index % 4 != 3 {
-            let difference = abs(Int(a[index]) - Int(b[index]))
-            total += Double(difference)
-            if difference > 20 { changed += 1 }
-        }
-        let channels = Double(a.count / 4 * 3)
-        let mean = total / channels, fraction = Double(changed) / channels
-        print("HIDDEN_HEADER_PIXELS mean=\(mean) changedFraction=\(fraction) chromeBottom=\(chromeBottom)")
-        XCTAssertLessThan(mean, 1.2)
-        XCTAssertLessThan(fraction, 0.005)
-        for (name, shot) in [("hidden-header", hidden), ("no-header-reference", reference)] {
-            let attachment = XCTAttachment(screenshot: shot)
-            attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-        }
-        app.buttons["referenceHeader"].tap()
-        waitFor { ($0["header"] ?? 0) > 50 }
-        web.swipeDown()
-        waitFor { $0["visible"] == 1 }
-        settle()
-        XCTAssertTrue(title.exists)
-        let v = values()
-        XCTAssertEqual((v["headerBottom"] ?? 0) - (v["header"] ?? 0), v["inset"] ?? -1, accuracy: 1)
-    }
-
-    @MainActor func testResumeKeepsLiveDocumentAndFullHeader() throws {
+    @MainActor func testResumeKeepsLiveDocumentAndCompactHeader() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["MYRSS_NAVIGATION_PROBE"] = "1"
@@ -217,11 +140,47 @@ final class ReaderLiveTests: XCTestCase {
         XCTAssertEqual(resumed[2], after[2])
         let web = app.webViews.firstMatch
         web.swipeUp()
-        XCTAssertFalse(app.staticTexts["Reader lifecycle fixture"].isHittable)
+        XCTAssertFalse(app.buttons["标记已读"].isHittable)
         web.swipeDown()
-        XCTAssertTrue(app.staticTexts["Reader lifecycle fixture"].isHittable)
-        XCTAssertFalse(app.navigationBars.staticTexts["Reader lifecycle fixture"].exists)
+        // The system may elide the principal title to fit the compact action row on narrow iPhones.
+        XCTAssertTrue(app.navigationBars.buttons["收藏"].isHittable, app.debugDescription)
         XCTAssertTrue(app.buttons["问 AI"].exists)
+    }
+
+    @MainActor func testOriginalHeaderScrollsWithArticle() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["MYRSS_NAVIGATION_PROBE"] = "1"
+        app.launchEnvironment["MYRSS_RESUME_PROBE"] = "1"
+        app.launch()
+        let metric = app.staticTexts["resumeMetrics"]
+        XCTAssertTrue(metric.waitForExistence(timeout: 20))
+        let ready = NSPredicate { _, _ in
+            Double(metric.label.split(separator: ",").first?.split(separator: "=").last ?? "") ?? 0 > 10000
+        }
+        expectation(for: ready, evaluatedWith: nil)
+        waitForExpectations(timeout: 20)
+        let web = app.webViews.firstMatch
+        for _ in 0..<35 {
+            if app.buttons["标记已读"].isHittable { break }
+            web.swipeDown(velocity: .fast)
+        }
+        XCTAssertTrue(app.buttons["标记已读"].isHittable)
+        XCTAssertFalse(app.navigationBars.staticTexts["Reader lifecycle fixture"].isHittable)
+        try shot("header-1-top")
+        web.swipeUp()
+        XCTAssertFalse(app.buttons["标记已读"].isHittable)
+        try shot("header-2-past-header")
+        // The system may elide the principal title to fit the compact action row on narrow iPhones.
+        XCTAssertTrue(app.navigationBars.buttons["收藏"].isHittable, app.debugDescription)
+        web.swipeDown()
+        for _ in 0..<5 {
+            if app.buttons["标记已读"].isHittable { break }
+            web.swipeDown()
+        }
+        XCTAssertTrue(app.buttons["标记已读"].isHittable)
+        XCTAssertFalse(app.navigationBars.staticTexts["Reader lifecycle fixture"].isHittable)
+        try shot("header-3-back-up")
     }
 
     @MainActor func testSummaryAndImage() throws {

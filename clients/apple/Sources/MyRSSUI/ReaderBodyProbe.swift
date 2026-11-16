@@ -9,7 +9,6 @@ public struct ReaderBodyProbe: View {
     @State private var connection = ConnectionModel(tokenStore: InMemoryTokenStore())
     @State private var index = 0
     @State private var ready = false
-    @State private var referenceHeader = false
     @State private var metrics = "waiting"
     @State private var chrome = ReaderChromeTracker()
     public init() {}
@@ -27,26 +26,14 @@ public struct ReaderBodyProbe: View {
             Group {
                 if ready {
                     ArticleWebView(id: "body-probe-\(index <= 1 ? 0 : index)", html: html, baseURL: nil,
-                                   onScroll: { y, max in chrome.update(offset: y, maxOffset: max) },
-                                   headerVisible: chrome.isVisible) { layout in
-                        if !referenceHeader {
-                            ReaderHeaderView(model: .init(title: "Reader visibility fixture", meta: "Fixture", isRead: false,
-                                                         isStarred: false, canOpen: false), layout: layout, titleSize: 24)
-                        } else {
-                            Color.clear.frame(height: 0)
-                        }
+                                   onScroll: { y, max in chrome.update(offset: y, maxOffset: max, headerHeight: ReaderWebHost.shared.headHeight) }) { layout in
+                        ReaderHeaderView(model: .init(title: "Reader visibility fixture", meta: "Fixture", isRead: false,
+                                                     isStarred: false, canOpen: false), layout: layout, titleSize: 24)
                     }
                     .id(index)
                 }
             }
-            .navigationTitle("阅读")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                Button("Next fixture") { index += 1; chrome.reset() }.accessibilityIdentifier("nextFixture")
-                if ProcessInfo.processInfo.environment["MYRSS_HEADER_PIXEL_PROBE"] == "1" {
-                    Button("Reference") { referenceHeader.toggle() }.accessibilityIdentifier("referenceHeader")
-                }
-            }
+            .toolbar { Button("Next fixture") { index += 1; chrome.reset() }.accessibilityIdentifier("nextFixture") }
             .overlay(alignment: .bottom) {
                 Text(metrics).font(.system(size: 6)).accessibilityIdentifier("bodyMetrics").allowsHitTesting(false)
             }
@@ -67,7 +54,7 @@ public struct ReaderBodyProbe: View {
                 do {
                     let values = try await host.web.evaluateJavaScript("(function(){var p=document.querySelector('#content p'),r=p&&p.getBoundingClientRect();return [document.body.innerText.length,r?r.top:-1,r?r.bottom:-1,window.innerHeight];})()", in: nil, contentWorld: .defaultClient) as? [NSNumber] ?? []
                     let s = host.web.scrollView
-                    metrics = "index=\(index),hidden=\(host.web.isHidden ? 1 : 0),alpha=\(host.web.alpha),width=\(host.web.bounds.width),height=\(host.web.bounds.height),length=\(values.first?.doubleValue ?? 0),top=\(values.count > 1 ? values[1].doubleValue : -1),nativeTop=\((values.count > 1 ? values[1].doubleValue : -1) + max(0, -s.contentOffset.y)),bottom=\(values.count > 2 ? values[2].doubleValue : -1),viewport=\(values.last?.doubleValue ?? 0),header=\(host.headHeight),headerBottom=\(host.scroll.headerFrame.maxY),visible=\(chrome.isVisible ? 1 : 0),inset=\(s.adjustedContentInset.top),y=\(s.contentOffset.y),mutations=\(host.documentMutationCount),restores=\(host.restoreApplyCount)"
+                    metrics = "index=\(index),hidden=\(host.web.isHidden ? 1 : 0),alpha=\(host.web.alpha),width=\(host.web.bounds.width),height=\(host.web.bounds.height),length=\(values.first?.doubleValue ?? 0),top=\(values.count > 1 ? values[1].doubleValue : -1),nativeTop=\((values.count > 1 ? values[1].doubleValue : -1) + max(0, -s.contentOffset.y)),bottom=\(values.count > 2 ? values[2].doubleValue : -1),viewport=\(values.last?.doubleValue ?? 0),header=\(host.headHeight),inset=\(s.adjustedContentInset.top),y=\(s.contentOffset.y),mutations=\(host.documentMutationCount),restores=\(host.restoreApplyCount)"
                     try await Task.sleep(for: .milliseconds(200))
                 } catch { metrics = "error"; try? await Task.sleep(for: .milliseconds(200)) }
             }
