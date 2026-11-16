@@ -2,6 +2,8 @@
 
 本仓库的 Mac 客户端和服务器共同维护一个 Git 仓库。`main` 是同步与集成基线；每项功能在独立分支、独立检出中实现，测试后提交并正常推送。生产运行目录只使用经过审查的明确提交。
 
+采集只走两条路：订阅源的 RSS（没有 RSS 的网站用服务器内网自建的 RSSHub 生成），以及 RSS 只给摘要时按链接下载原网页提取全文（遵守 robots 规则、限速，不运行脚本、不登录）；另外每周一、三、五生成一期「GitHub 热门」。
+
 ## 当前工作区
 
 | 用途 | 主机与目录 | 分支或版本 | 使用方式 |
@@ -24,7 +26,7 @@ git rev-parse HEAD
 git status --short --branch
 ```
 
-`feat/apple-client` 与 `feature/server-rsshub-browser-worker` 已于 2026-11-09 合入 `main`（`c365d29`），生产也固定在 `main` 的提交上。新任务不再续用这两个分支：分支统一采用 `feat/<area>-<topic>`、`fix/<area>-<topic>` 或 `docs/<topic>`，从最新 `origin/main` 创建；通过 Orca 管理新 worktree。不要在另一个 Agent 正在使用的检出中切分支。
+分支统一采用 `feat/<area>-<topic>`、`fix/<area>-<topic>` 或 `docs/<topic>`，从最新 `origin/main` 创建；通过 Orca 管理新 worktree。不要在另一个 Agent 正在使用的检出中切分支。
 
 Apple 与服务器分别提交，公共 API 或契约变更先协调双方。提交描述说明具体行为变化；文档、测试和实现保持一致。提交前检查差异与暂存区，只加入本任务文件；避免 `git add .` 把其他 Agent 的未完成工作带入。推送使用普通 fast-forward，不强推共享分支。
 
@@ -56,7 +58,7 @@ xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
 .venv/bin/alembic check
 ```
 
-数据库测试和迁移检查使用专用测试库，不能清空生产库。HTTP API 或 Agent 契约变更同时验证对应快照和调用方。真实浏览器源验收要覆盖页面读取、候选校验和提交、数据库增量入库、刷新任务结果、HTTP 查询及客户端展示；单次浏览器原型成功不能等同完整功能交付。
+数据库测试和迁移检查使用专用测试库，不能清空生产库。HTTP API 或 Agent 契约变更同时验证对应快照和调用方。
 
 ## 中文排版修复
 
@@ -71,9 +73,9 @@ HTML 标签和属性、代码块、URL 保留原样；实体引用和块级标�
 
 部署前完成代码审查、相关检查和具体部署计划，记录目标 SHA、当前生产 SHA、数据库迁移影响、备份位置及回滚命令。协调者根据用户现有授权完成审查和执行，不把例行实施转交用户。
 
-生产命令只在 `myrss-deploy` 执行，保留现有 `myrss` Compose 项目名、配置与持久卷。固定目标 SHA 后再构建/启动，不能在 `main` 目录执行 `docker compose up`，也不能使用 `down -v`。浏览器宿主进程使用文档规定的同一版本和现有登录态，不能让旧、新采集进程并行处理相同队列。
+生产命令只在 `myrss-deploy` 执行，保留现有 `myrss` Compose 项目名、配置与持久卷。固定目标 SHA 后再构建/启动，不能在 `main` 目录执行 `docker compose up`，也不能使用 `down -v`。
 
-发布后验证健康状态、Worker 心跳、普通 RSS、浏览器源刷新、去重及真实客户端读取。需要回滚时恢复记录的旧 SHA 和对应宿主服务；数据库恢复必须遵循已审查的迁移/备份方案，不能盲目覆盖运行库。
+发布后验证健康状态、Worker 心跳、普通 RSS、去重及真实客户端读取。需要回滚时恢复记录的旧 SHA ；数据库恢复必须遵循已审查的迁移/备份方案，不能盲目覆盖运行库。
 
 ## Agent 权限和凭据
 
