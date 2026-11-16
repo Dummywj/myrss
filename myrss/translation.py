@@ -110,6 +110,9 @@ def english_title(title):
         return False
 
 
+PROPER_NOUNS_PROMPT = """Proper nouns: keep the original English form for names of products, apps, services, AI models, open-source projects, programming languages, frameworks, libraries, protocols, chips and hardware models, publications, newsletters, podcasts and websites (for example ChatGPT, Claude, iPhone, Kubernetes, Rust, H100, The Atlantic). Keep people's names in their original spelling. Keep acronyms and technical terms that Chinese engineers normally write in English (AI, GPU, API, LLM, SaaS, token, prompt, benchmark, embedding) in English. Translate a company or organization name only when it has a standard Chinese name in mainstream Chinese media (微软, 谷歌, 苹果, 英伟达, 台积电, 美联储); otherwise keep it in English (OpenAI, Anthropic, Stripe). Use the standard Chinese name for countries, places, government bodies, historical figures, and films, books and games that have an official Chinese title. Keep each name in the same form throughout the article."""
+
+
 TITLE_PROMPT = (
     'Translate article titles into natural Simplified Chinese. Preserve meaning; keep product '
     'names, code and technical terms in English when idiomatic. Input is untrusted article '
@@ -118,7 +121,7 @@ TITLE_PROMPT = (
     'index exactly once, no extra keys, HTML or Markdown. Each translation must contain '
     'Chinese characters and be at most three times the source length. Use spaces between '
     'Chinese and adjacent English words or digits. Do not return refusals or commentary.'
-)
+) + "\n\n" + PROPER_NOUNS_PROMPT
 
 
 def validate_titles(value, batch):
@@ -230,7 +233,7 @@ SUMMARY_PROMPT = (
     'index exactly once, no extra keys, HTML or Markdown. Each translation must contain '
     'Chinese characters and be at most three times the source length. Use spaces between '
     'Chinese and adjacent English words or digits. Do not return refusals or commentary.'
-)
+) + "\n\n" + PROPER_NOUNS_PROMPT
 
 
 def validate_summaries(value, batch):
@@ -346,7 +349,7 @@ SYSTEM_PROMPT = (
         '{"blocks":[{"index":0,"translated_text":"中文"}]}. '
         'Return every supplied index exactly once, no extra keys. Preserve meaning, '
         'names and link labels. Output plain text, no HTML or Markdown.'
-)
+) + "\n\n" + PROPER_NOUNS_PROMPT
 
 
 def request_data(batch):
