@@ -14,7 +14,7 @@ public struct ConnectionSettingsView: View {
     public var body: some View {
         Form {
             Section {
-                TextField("服务地址", text: $serverURL, prompt: Text("https://rss.example.com"))
+                TextField("服务地址", text: $serverURL, prompt: Text("https://120.26.210.200/myrss"))
                     .accessibilityIdentifier("serverURLField")
                     .autocorrectionDisabled()
                     #if os(iOS)

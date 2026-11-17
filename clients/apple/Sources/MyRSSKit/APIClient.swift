@@ -127,7 +127,7 @@ public final class APIClient: Sendable {
         } else { throw APIError.transport("无效图片地址") }
         request.setValue("image/*", forHTTPHeaderField: "Accept")
         try await requests.check(authenticated: authenticated)
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: authenticated ? EndpointRedirectGuard(endpoint: endpoint) : nil)
         guard let http = response as? HTTPURLResponse else { throw APIError.transport("非 HTTP 响应") }
         guard (200..<300).contains(http.statusCode) else {
             let error = Self.error(status: http.statusCode, data: data, response: http)
@@ -141,16 +141,28 @@ public final class APIClient: Sendable {
 
     /// Resolves a server-localized image source against the configured server, or nil for any other source.
     func serverImageURL(_ source: String) -> URL? {
-        let prefix = endpoint.root.path + ArticleHTML.serverImagePrefix
-        if ArticleHTML.isServerImagePath(source) {
-            guard let c = URLComponents(string: source) else { return nil }
-            return endpoint.url(path: c.path, query: c.queryItems ?? [])
+        guard let c = URLComponents(string: source), ServerEndpoint.safePath(c.percentEncodedPath) else { return nil }
+        let base = endpoint.root.path
+        let path: String
+        if c.scheme == nil, c.host == nil {
+            path = c.path
+        } else {
+            // Absolute links are local only on the configured origin. Never trust a path alone.
+            var origin = URLComponents(url: endpoint.root, resolvingAgainstBaseURL: false)!
+            origin.path = ""
+            guard let url = c.url, let originURL = origin.url,
+                  let originEndpoint = try? ServerEndpoint(root: originURL),
+                  originEndpoint.contains(url) else { return nil }
+            path = c.path
         }
-        guard let url = ArticleHTML.browserURL(source), let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let root = URLComponents(url: endpoint.root, resolvingAgainstBaseURL: false),
-              c.scheme?.lowercased() == root.scheme, c.host?.lowercased() == root.host, c.port == root.port,
-              c.path.hasPrefix(prefix), !c.path.contains("/../") else { return nil }
-        return url
+        let relative: String
+        if path.hasPrefix(base + ArticleHTML.serverImagePrefix) {
+            relative = String(path.dropFirst(base.count))
+        } else if path.hasPrefix(ArticleHTML.serverImagePrefix) {
+            relative = path
+        } else { return nil }
+        guard ArticleHTML.isServerImagePath(relative) else { return nil }
+        return endpoint.url(path: relative, query: c.queryItems ?? [])
     }
 
     public static func defaultSession() -> URLSession {
@@ -169,7 +181,7 @@ public final class APIClient: Sendable {
         if let timeout = request.timeoutInterval { r.timeoutInterval = timeout }
         r.httpMethod = request.method.rawValue
         r.setValue("application/json, application/problem+json", forHTTPHeaderField: "Accept")
-        if request.authenticated {
+        if request.authenticated, endpoint.contains(r.url!) {
             r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         if let contentType = request.contentType {
@@ -184,13 +196,14 @@ public final class APIClient: Sendable {
 
     public func send(_ request: APIRequest) async throws -> APIResponse {
         let urlRequest = urlRequest(for: request)
+        guard endpoint.contains(urlRequest.url!) else { throw APIError.transport("Invalid API path") }
         var attempt = 0
         while true {
             if Task.isCancelled { throw APIError.cancelled }
             try await requests.check(authenticated: request.authenticated)
             do {
                 try Task.checkCancellation()
-                let (data, response) = try await session.data(for: urlRequest)
+                let (data, response) = try await session.data(for: urlRequest, delegate: EndpointRedirectGuard(endpoint: endpoint))
                 guard let http = response as? HTTPURLResponse else {
                     throw APIError.transport("非 HTTP 响应")
                 }
@@ -273,4 +286,15 @@ private final class CachedImage {
     let data: Data
     let mime: String
     init(data: Data, mime: String) { self.data = data; self.mime = mime }
+}
+
+/// URLSession may retain Authorization on same-origin redirects outside the configured base path.
+final class EndpointRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+    let endpoint: ServerEndpoint
+    init(endpoint: ServerEndpoint) { self.endpoint = endpoint }
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(request.url.map(endpoint.contains) == true ? request : nil)
+    }
 }

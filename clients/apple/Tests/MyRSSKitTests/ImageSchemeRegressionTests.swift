@@ -17,7 +17,7 @@ struct ImageSchemeRegressionTests {
         return rep.representation(using: .png, properties: [:])!
     }
 
-    @Test func serverImagesLoadThroughTheSharedWebView() async throws {
+    @Test(arguments: ["", "/myrss"]) func serverImagesLoadThroughTheSharedWebView(prefix: String) async throws {
         try await withSharedHost {
             let png = Self.png()
             let fixture = HTTPFixture { request in
@@ -26,9 +26,10 @@ struct ImageSchemeRegressionTests {
             }
             defer { fixture.close() }
             let host = ReaderWebHost.isolatedForTests()
-            host.client = fixture.client
-            let html = #"<p>x</p><img src="/api/v1/images/abc123.png"><img src="/api/v1/images/def456.png">"#
-            host.apply(ReaderWebContent(id: "image-scheme", html: html, lead: nil, embed: nil, baseURL: nil, fontSize: 17, dark: false),
+            host.client = APIClient(endpoint: try ServerEndpoint(parsing: "https://120.26.210.200" + prefix), token: "test-token", session: fixture.session)
+            let first = prefix.isEmpty ? "abc123.png" : "abc-prefix.png"
+            let html = "<p>x</p><img src='/api/v1/images/\(first)'><img src='\(prefix)/api/v1/images/def456.png'>"
+            host.apply(ReaderWebContent(id: "image-scheme", html: html, lead: nil, embed: nil, baseURL: URL(string: "https://article.test/post"), fontSize: 17, dark: false),
                        paneWidth: 700)
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 900), styleMask: [.borderless], backing: .buffered, defer: false)
             window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
@@ -43,7 +44,7 @@ struct ImageSchemeRegressionTests {
                 try await Task.sleep(for: .milliseconds(100))
             }
             #expect(loaded == 2, "images decoded by WebKit")
-            #expect(fixture.requests.contains { $0.url?.path == "/api/v1/images/abc123.png" && $0.url?.query == "w=480" })
+            #expect(fixture.requests.contains { $0.url?.path == prefix + "/api/v1/images/" + first && $0.url?.query == "w=480" })
         }
     }
 }

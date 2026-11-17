@@ -2,6 +2,8 @@
 
 工程：`clients/apple/MyRSS.xcodeproj`，scheme：`MyRSS`。使用完整 Xcode（本次为 27.2），Mac 需 macOS 14+，iPhone 需 iOS 17+。以下命令从仓库根目录运行。
 
+服务地址填写 `https://120.26.210.200/myrss`。旧地址 `https://api.yuweijie101.top` 暂时仍可使用。
+
 ## Mac
 
 已安装版本在 `/Applications/MyRSS.app`，可从 Finder「应用程序」打开或拖入 Dock。首次安装或手动重建时运行：
@@ -56,7 +58,7 @@ clients/apple/scripts/install-ios.sh <iPhone-UDID>
 
 ## 在手机设置服务与令牌
 
-第一次打开显示连接页；已配置时从工具栏「设置 → 连接」进入。服务地址填 `https://api.yuweijie101.top`（不要加 `/api/v1`），将管理员提供的有效 API token 粘贴到「访问令牌」，点「测试连接」，确认「已连接」后点「保存」。回到订阅列表确认分组、订阅和文章可见。
+第一次打开显示连接页；已配置时从工具栏「设置 → 连接」进入。服务地址填 `https://120.26.210.200/myrss`（不要加 `/api/v1`），将管理员提供的有效 API token 粘贴到「访问令牌」，点「测试连接」，确认「已连接」后点「保存」。回到订阅列表确认分组、订阅和文章可见。
 
 手机 token 仅由 App 存入 iOS Keychain（`AfterFirstUnlockThisDeviceOnly`，不同步到 iCloud），服务 URL 存入 App 的 UserDefaults；它不会自动取得 Mac 私有文件内的 token。不要把 token 作为脚本参数、环境变量或 Git 文件传递。已保存 token 时输入框留空表示保持不变；修改 token 后保存即可。
 

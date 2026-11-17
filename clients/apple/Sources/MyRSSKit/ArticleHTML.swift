@@ -18,7 +18,10 @@ public enum ArticleHTML {
 
     /// Server-localized image path, relative to the configured server (never to the article's site).
     public static func isServerImagePath(_ raw: String) -> Bool {
-        raw.hasPrefix(serverImagePrefix) && raw.count > serverImagePrefix.count && !raw.contains("/../")
+        guard let c = URLComponents(string: raw), c.scheme == nil, c.host == nil,
+              c.user == nil, c.password == nil, ServerEndpoint.safePath(c.percentEncodedPath),
+              let range = c.path.range(of: serverImagePrefix), range.upperBound < c.path.endIndex else { return false }
+        return c.path.hasPrefix("/") && !c.path.hasPrefix("//")
     }
 
     public static func firstImageURL(in html: String?) -> String? {

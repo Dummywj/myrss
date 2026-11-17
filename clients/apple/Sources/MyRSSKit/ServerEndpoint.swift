@@ -64,6 +64,24 @@ public struct ServerEndpoint: Sendable, Equatable, Hashable {
 
     public var displayString: String { root.absoluteString }
 
+    /// Credential boundary: exact origin and a complete base-path segment, without traversal.
+    func contains(_ url: URL) -> Bool {
+        guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let base = URLComponents(url: root, resolvingAgainstBaseURL: false),
+              c.scheme?.lowercased() == base.scheme, c.host?.lowercased() == base.host,
+              (c.port ?? (c.scheme == "https" ? 443 : 80)) == (base.port ?? (base.scheme == "https" ? 443 : 80)),
+              c.user == nil, c.password == nil, Self.safePath(c.percentEncodedPath) else { return false }
+        return base.path.isEmpty || c.path == base.path || c.path.hasPrefix(base.path + "/")
+    }
+
+    static func safePath(_ path: String) -> Bool {
+        // Reject encoded separators and repeated decoding as well as literal dot segments.
+        let lower = path.lowercased()
+        guard !lower.contains("%2f"), !lower.contains("%5c"), !lower.contains("%25"),
+              !path.contains("\\"), let decoded = path.removingPercentEncoding else { return false }
+        return !decoded.split(separator: "/").contains { $0 == "." || $0 == ".." }
+    }
+
     /// `path` is relative to the root, e.g. `/api/v1/me` or `/health/live`.
     public func url(path: String, query: [URLQueryItem] = []) -> URL {
         var components = URLComponents(url: root, resolvingAgainstBaseURL: false)!

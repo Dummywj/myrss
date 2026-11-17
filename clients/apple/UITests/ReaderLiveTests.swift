@@ -23,7 +23,7 @@ final class ReaderLiveTests: XCTestCase {
             let token = try XCTUnwrap(ProcessInfo.processInfo.environment["TEST_RUNNER_MYRSS_LIVE_TOKEN"])
             let url = app.textFields["serverURLField"]
             url.tap()
-            url.typeText("https://api.yuweijie101.top")
+            url.typeText("https://120.26.210.200/myrss")
             let field = app.secureTextFields["tokenField"]
             field.tap()
             UIPasteboard.general.string = token
