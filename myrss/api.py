@@ -37,7 +37,7 @@ async def integrity_error(request, exc):
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings().allowed_origins,
-    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
 )
 log = logging.getLogger("myrss.api")
@@ -47,7 +47,7 @@ log = logging.getLogger("myrss.api")
 async def request_context(request: Request, call_next):
     request.state.request_id = uuid.uuid4().hex
     started = time.monotonic()
-    if request.method in {"POST", "PATCH"}:
+    if request.method in {"POST", "PUT", "PATCH"}:
         upload = request.url.path == "/api/v1/imports/opml"
         expected = "multipart/form-data" if upload else "application/json"
         if request.headers.get("content-type", "").split(";")[0].strip().lower() != expected:
