@@ -68,6 +68,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     var open: (URL) -> Void = { _ in }
     var onScroll: (Double, Double?) -> Void = { _, _ in }
     var onImage: (String) -> Void = { _ in }
+    var onPositionSaved: ((String, ReadingPosition) -> Void)?
     var positions: ReadingPositionStore? = ReadingPositionStore.standard()
 
     private(set) var documentMutationCount = 0
@@ -91,6 +92,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var lastContent: ReaderWebContent?
     private var lastPaneWidth = 0.0
     private var queuedContent: (ReaderWebContent, Double)?
+    private var pendingRestore: (position: ReadingPosition, generation: Int, interaction: Int)?
+    private var restoreRetryCount = 0
     #if os(iOS)
     private var offsetObservation: NSKeyValueObservation?
     #endif
@@ -110,6 +113,12 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         super.init()
         view.navigationDelegate = self
         view.allowsBackForwardNavigationGestures = false
+        #if os(macOS)
+        view.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: view, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.viewportDidResize() }
+        }
+        #endif
         observeScrolling()
         configuration.userContentController.add(self, contentWorld: .defaultClient, name: "readerImage")
         #if os(iOS)
@@ -147,6 +156,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         guard height.isFinite, abs(height - headHeight) >= 0.5 else { return }
         headHeight = height
         if templateReady { run(ArticleHTML.headHeightScript(height)) }
+        viewportDidResize()
     }
 
     func apply(_ content: ReaderWebContent, paneWidth: Double) {
@@ -211,8 +221,15 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             #if os(macOS)
             let inlineRestore: Bool
             if case .known(let position?) = saved, position.isWorthRestoring {
-                inlineRestore = true
-                script += ";" + restoreScript(position)
+                let interaction = interactionGeneration
+                if hasUsableNativeViewport {
+                    inlineRestore = true
+                    restoreRetryCount = 0
+                    script += ";" + restoreScript(position)
+                } else {
+                    inlineRestore = false
+                    pendingRestore = (position, generation, interaction)
+                }
             } else {
                 inlineRestore = false
             }
@@ -291,6 +308,34 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         }
     }
 
+    #if os(macOS)
+    var hasUsableNativeViewport: Bool {
+        web.window != nil && web.bounds.width > 0 && web.bounds.height > 0
+    }
+    #else
+    private var hasUsableNativeViewport: Bool {
+        web.window != nil && web.bounds.width > 0 && web.bounds.height > 0
+    }
+    #endif
+
+    func viewportDidResize() {
+        guard hasUsableNativeViewport, let pending = pendingRestore,
+              pending.generation == restoreGeneration, pending.interaction == interactionGeneration else { return }
+        pendingRestore = nil
+        restoreRetryCount = 0
+        restore(pending.position, generation: pending.generation)
+    }
+
+    private func retryRestoreAfterLayout(_ position: ReadingPosition, generation: Int, interaction: Int) {
+        guard restoreRetryCount < 8 else { return }
+        restoreRetryCount += 1
+        pendingRestore = (position, generation, interaction)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self, self.restoreRetryCount > 0, generation == self.restoreGeneration, interaction == self.interactionGeneration else { return }
+            self.viewportDidResize()
+        }
+    }
+
     // MARK: Reading position
 
     private struct Snapshot {
@@ -349,16 +394,6 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
                         blockIndex: s.first, blockOffset: s.offset, blockCount: s.tops.count, contentLength: s.length)
     }
 
-    private var hasUsableNativeViewport: Bool {
-        #if os(iOS)
-        // WebKit can report its previous innerWidth/innerHeight while UIKit has
-        // detached the shared view and relaid the outgoing body at zero width.
-        return web.window != nil && web.bounds.width > 0 && web.bounds.height > 0
-        #else
-        return true
-        #endif
-    }
-
     /// Save where the reader is now. The script is queued before any later body swap, so it sees this article.
     func flushPosition(completion: (@MainActor () -> Void)? = nil) {
         trace("flush-request")
@@ -375,7 +410,13 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
                   case .success(let value) = result, let snapshot = Self.parse(value),
                   snapshot.length > 0, snapshot.height > 0, snapshot.viewport > 0, snapshot.width > 0, snapshot.owner == owner else { MainActor.assumeIsolated { completion?() }; return }
             let position = MainActor.assumeIsolated { self.trace("save", snapshot: snapshot, id: id); return self.position(from: snapshot) }
-            Task { await store.save(position, for: id); await MainActor.run { completion?() } }
+            Task {
+                await store.save(position, for: id)
+                await MainActor.run {
+                    self.onPositionSaved?(id, position)
+                    completion?()
+                }
+            }
         }
     }
 
@@ -410,7 +451,13 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             return
         }
         let interaction = interactionGeneration
+        guard hasUsableNativeViewport else {
+            pendingRestore = (saved, generation, interaction)
+            canSave = false
+            return
+        }
         #if os(macOS)
+        pendingRestore = (saved, generation, interaction)
         web.evaluateJavaScript(restoreScript(saved), in: nil, in: .defaultClient) { [weak self] result in
             MainActor.assumeIsolated { self?.finishRestore(result, generation: generation, interaction: interaction) }
         }
@@ -420,7 +467,16 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             // A summary, pending translation, or empty cache body is not evidence that the
             // saved full-article position is invalid. Leave ownership disabled until a later
             // apply supplies a scrollable document; never erase durable state on a timer.
-            guard s.length > 0, s.viewport > 0, s.width > 0, s.owner == self.documentOwner, s.height > s.viewport else { self.web.isHidden = false; return }
+            guard s.length > 0, s.width > 0, s.owner == self.documentOwner else { return }
+            if s.viewport <= 0 {
+                self.retryRestoreAfterLayout(saved, generation: generation, interaction: interaction)
+                return
+            }
+            if s.height <= s.viewport {
+                self.web.isHidden = false
+                self.canSave = false
+                return
+            }
             // Different language/revised body: block indices no longer identify the same text.
             let target = saved.isStale(forContentLength: s.length)
                 ? saved.fraction * max(0, s.height - s.viewport)
@@ -443,7 +499,9 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         (function () {
           const snapshot = \(ArticleHTML.positionScript);
           const [tops, height, viewport, length, , , , width, owner] = snapshot;
-          if (!length || !viewport || !width || height <= viewport || owner !== '\(documentOwner)') return null;
+          if (owner !== '\(documentOwner)') return null;
+          if (!length || viewport <= 0 || width <= 0) return ["layout"];
+          if (height <= viewport) return ["short", snapshot];
           const limit = height - viewport;
           const oldLength = \(saved.contentLength), index = \(saved.blockIndex);
           const stale = oldLength > 0 && Math.abs(length - oldLength) / oldLength > \(ReadingPosition.maxContentDrift);
@@ -457,12 +515,29 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     private func finishRestore(_ result: Result<Any, any Error>, generation: Int, interaction: Int) {
         guard generation == restoreGeneration, interaction == interactionGeneration, !readerOwnsPosition else { return }
+        guard case .success(let value) = result else {
+            if let pending = pendingRestore {
+                retryRestoreAfterLayout(pending.position, generation: generation, interaction: interaction)
+            }
+            return
+        }
+        if let marker = value as? [Any], marker.first as? String == "short" {
+            web.isHidden = false
+            canSave = false
+            pendingRestore = nil
+            return
+        }
+        guard let snapshot = Self.parse(value) else {
+            if let pending = pendingRestore {
+                retryRestoreAfterLayout(pending.position, generation: generation, interaction: interaction)
+            }
+            return
+        }
         web.isHidden = false
-        // A summary or placeholder must never overwrite the saved full-article position.
-        guard case .success(let value) = result, let snapshot = Self.parse(value) else { return }
         restoreApplyCount += 1
         trace("restore-apply-0", snapshot: snapshot)
         canSave = true
+        pendingRestore = nil
     }
     #endif
 
@@ -635,8 +710,16 @@ final class ReaderWebView: WKWebView {
 /// Await the last durable write while macOS holds normal application termination.
 public enum ReaderPositionLifecycle {
     @MainActor public static func saveBeforeTermination() async {
-        await withCheckedContinuation { continuation in
-            ReaderWebHost.shared.flushPosition { continuation.resume() }
+        let host = ReaderWebHost.shared
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                await withCheckedContinuation { continuation in
+                    Task { @MainActor in host.flushPosition { continuation.resume() } }
+                }
+            }
+            group.addTask { try? await Task.sleep(for: .seconds(1.5)) }
+            await group.next()
+            group.cancelAll()
         }
     }
 }

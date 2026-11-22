@@ -70,11 +70,12 @@ struct MainView: View {
             return connection?.message(for: error) ?? error.localizedDescription
         }
         let offlineStore = client.offlineStore
+        let positions = ReaderWebHost.shared.positions
         let library = LibraryModel(client: client, offlineStore: offlineStore, message: message)
         _library = State(initialValue: library)
         let articles = ArticlesModel(client: client, library: library, connection: connection,
                                       offlineStore: offlineStore, preferences: preferences,
-                                      initialScope: initialScope, message: message)
+                                      initialScope: initialScope, positions: positions, message: message)
         let offlineCache = offlineStore.map { OfflineCacheManager(client: client, offlineStore: $0, articles: articles, library: library) }
         if let offlineCache { connection.registerOfflineCache(offlineCache) }
         let jobs = JobsModel(client: client, library: library, message: message)
@@ -87,6 +88,9 @@ struct MainView: View {
     private func startServices() {
         recovery.start()
         recovery.setActive(scenePhase == .active)
+        ReaderWebHost.shared.onPositionSaved = { [weak articles] id, position in
+            articles?.recordReadingPosition(position, for: id)
+        }
         // Start the web content process and load the reader stylesheet before the first article opens.
         ReaderWebHost.shared.warmUp(dark: colorScheme == .dark)
     }
@@ -151,7 +155,10 @@ struct MainView: View {
                     showImport = false
                 }
             }
-            .onDisappear { recovery.stop() }
+            .onDisappear {
+                recovery.stop()
+                ReaderWebHost.shared.onPositionSaved = nil
+            }
     }
 
     @ViewBuilder private var navigation: some View {

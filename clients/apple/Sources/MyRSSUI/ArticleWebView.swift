@@ -92,7 +92,7 @@ private struct HTMLWebView {
 #if os(macOS)
 extension HTMLWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView { host.web }
-    func updateNSView(_ view: WKWebView, context: Context) { update() }
+    func updateNSView(_ view: WKWebView, context: Context) { update(); host.viewportDidResize() }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: WKWebView, context: Context) -> CGSize? {
         // The document scrolls inside WebKit. Its current native frame must not
         // become a minimum height that pushes the reader header/footer offscreen.
@@ -107,7 +107,7 @@ extension HTMLWebView: UIViewRepresentable {
         host.beginPresentation()
         return host.web
     }
-    func updateUIView(_ view: WKWebView, context: Context) { update() }
+    func updateUIView(_ view: WKWebView, context: Context) { update(); host.viewportDidResize() }
     static func dismantleUIView(_ view: WKWebView, coordinator: ()) {}
 }
 #endif
