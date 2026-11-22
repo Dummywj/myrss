@@ -23,7 +23,10 @@ def article(id, published):
                 content_source='full', content_html=''.join(
                     f'<p>Body paragraph {i} for layout verification.</p>' for i in range(1, 36)))
 
-articles = {a['id']: a for a in [article('undated', None), article('dated', stamp)]}
+plain = article('plain', stamp)
+plain.pop('content_html')
+plain['content_text'] = '\n\n'.join(f'Plain paragraph {i} for layout verification.' for i in range(1, 36))
+articles = {a['id']: a for a in [article('undated', None), article('dated', stamp), plain]}
 
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):

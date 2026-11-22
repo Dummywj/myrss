@@ -12,8 +12,10 @@ final class BottomInsetTests: XCTestCase {
         }
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchEnvironment["MYRSS_READING_POSITIONS_FILE"] = "/tmp/myrss-bottom-inset-fixture-positions.json"
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["MYRSS_READING_POSITIONS_FILE"] = "/tmp/myrss-bottom-inset-fixture-\(UUID()).json"
         app.launch()
+        let fixtureGroup = app.staticTexts["Fixture group"]
         if app.textFields["serverURLField"].waitForExistence(timeout: 5) {
             let url = app.textFields["serverURLField"]
             url.tap()
@@ -22,9 +24,12 @@ final class BottomInsetTests: XCTestCase {
             token.tap()
             token.typeText("simulator-fixture")
             app.buttons["保存"].tap()
+            XCTAssertTrue(fixtureGroup.waitForExistence(timeout: 25), app.debugDescription)
+            // Relaunch after saving the fixture connection to dismiss any system AutoFill prompt.
+            app.terminate()
+            app.launch()
         }
 
-        let fixtureGroup = app.staticTexts["Fixture group"]
         XCTAssertTrue(fixtureGroup.waitForExistence(timeout: 25), app.debugDescription)
         try assertContinuousBottomBackground(in: shot("01-library"), frame: app.frame)
 
@@ -48,8 +53,7 @@ final class BottomInsetTests: XCTestCase {
         undated.tap()
         let web = app.webViews.firstMatch
         XCTAssertTrue(web.staticTexts["Body paragraph 1 for layout verification."].waitForExistence(timeout: 15), app.debugDescription)
-        let undatedBottom = web.frame.maxY
-        XCTAssertEqual(app.frame.maxY - undatedBottom, 34, accuracy: 1)
+        XCTAssertEqual(web.frame.maxY, app.frame.maxY, accuracy: 1)
         try assertContinuousBottomBackground(in: shot("05-reader-undated"), frame: app.frame)
 
         app.navigationBars.buttons.firstMatch.tap()
@@ -57,8 +61,45 @@ final class BottomInsetTests: XCTestCase {
         XCTAssertTrue(dated.waitForExistence(timeout: 10))
         dated.tap()
         XCTAssertTrue(web.staticTexts["Body paragraph 1 for layout verification."].waitForExistence(timeout: 15))
-        XCTAssertGreaterThan(undatedBottom - web.frame.maxY, 20)
-        shot("06-reader-dated")
+        XCTAssertEqual(web.frame.maxY, app.frame.maxY, accuracy: 1)
+        let stamp = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-02T08:00:00Z"))
+        let localizedDate = stamp.formatted(.dateTime.year().month().day().hour().minute().locale(Locale(identifier: "zh_CN")))
+        let dateLabels = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", localizedDate))
+        let meta = dateLabels["example.invalid · \(localizedDate)"]
+        XCTAssertTrue(meta.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(dateLabels.count, 1, "The publication date should appear only in the scrolling header")
+        XCTAssertLessThan(meta.frame.maxY, web.staticTexts["Body paragraph 1 for layout verification."].frame.minY)
+        shot("06-reader-dated-header")
+
+        scrollBodyUp(in: app)
+        let midBody = shot("07-reader-dated-mid-body")
+        XCTAssertLessThanOrEqual(meta.frame.maxY, web.frame.minY)
+        XCTAssertEqual(web.frame.maxY, app.frame.maxY, accuracy: 1)
+        let lastParagraph = web.staticTexts["Body paragraph 35 for layout verification."]
+        XCTAssertGreaterThan(lastParagraph.frame.minY, app.frame.maxY, "The screenshot should show the middle of the article")
+        try assertContinuousBottomBackground(in: midBody, frame: app.frame)
+
+        for _ in 0..<4 { scrollBodyUp(in: app) }
+        XCTAssertTrue(lastParagraph.isHittable)
+        XCTAssertGreaterThanOrEqual(app.frame.maxY - lastParagraph.frame.maxY, 34)
+        shot("08-reader-dated-end")
+
+        app.navigationBars.buttons.firstMatch.tap()
+        let plain = app.staticTexts["Fixture plain"]
+        XCTAssertTrue(plain.waitForExistence(timeout: 10))
+        plain.tap()
+        XCTAssertTrue(meta.waitForExistence(timeout: 10))
+        let plainBody = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Plain paragraph 1")).firstMatch
+        XCTAssertTrue(plainBody.waitForExistence(timeout: 15))
+        XCTAssertFalse(web.exists)
+        scrollBodyUp(in: app)
+        try assertContinuousBottomBackground(in: shot("09-reader-plain-mid-body"), frame: app.frame)
+    }
+
+    @MainActor private func scrollBodyUp(in app: XCUIApplication) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.85))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.27))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
     }
 
     @MainActor @discardableResult

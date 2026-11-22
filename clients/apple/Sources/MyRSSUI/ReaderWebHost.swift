@@ -591,9 +591,10 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 /// Keeps the scroll insets constant while the navigation bar hides and shows. The web view extends under
 /// the bar and reserves a fixed top inset itself, so toggling the bar never changes the safe area,
 /// shifts the content offset, or feeds back into the direction the chrome tracker sees.
+/// A bottom content inset lets the last lines scroll clear of the home indicator.
 final class ReaderWebView: WKWebView {
     private static let navigationBarHeight = 44.0
-    private var appliedInset = 0.0
+    private var appliedTopInset = 0.0
     var onInsetChange: ((Double) -> Void)?
 
     override init(frame: CGRect, configuration: WKWebViewConfiguration) {
@@ -604,15 +605,29 @@ final class ReaderWebView: WKWebView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        updateScrollInsets()
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        updateScrollInsets()
+    }
+
+    private func updateScrollInsets() {
         guard let window else { return }
-        let inset = window.safeAreaInsets.top + Self.navigationBarHeight
-        guard inset != appliedInset else { return }
-        let atStart = scrollView.contentOffset.y <= -appliedInset
-        appliedInset = inset
-        scrollView.contentInset.top = inset
-        scrollView.verticalScrollIndicatorInsets.top = inset
-        if atStart { scrollView.contentOffset.y = -inset }
-        onInsetChange?(inset)
+        let top = window.safeAreaInsets.top + Self.navigationBarHeight
+        let bottom = window.safeAreaInsets.bottom
+        let topChanged = top != appliedTopInset
+        guard topChanged || bottom != scrollView.contentInset.bottom else { return }
+        let atStart = scrollView.contentOffset.y <= -appliedTopInset
+        appliedTopInset = top
+        let insets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+        scrollView.contentInset = insets
+        scrollView.verticalScrollIndicatorInsets = insets
+        if topChanged {
+            if atStart { scrollView.contentOffset.y = -top }
+            onInsetChange?(top)
+        }
     }
 }
 #endif

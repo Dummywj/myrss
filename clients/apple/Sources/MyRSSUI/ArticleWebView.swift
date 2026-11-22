@@ -44,7 +44,7 @@ struct ArticleWebView<Header: View>: View {
             .clipped()
         }
         #if os(iOS)
-        .ignoresSafeArea(.container, edges: .top)
+        .ignoresSafeArea(.container, edges: [.top, .bottom])
         #endif
     }
 }
