@@ -26,6 +26,11 @@ public struct PendingArticleStateMutation: Codable, Sendable, Equatable {
     public init(articleId: String, isRead: Bool? = nil, isStarred: Bool? = nil, updatedAt: Date = Date()) {
         self.articleId = articleId; self.isRead = isRead; self.isStarred = isStarred; self.updatedAt = updatedAt
     }
+
+    func apply(to article: inout Article) {
+        if let isRead { article.isRead = isRead }
+        if let isStarred { article.isStarred = isStarred }
+    }
 }
 
 public actor OfflineStore {
@@ -43,8 +48,14 @@ public actor OfflineStore {
 
     private func url(_ name: String) -> URL { directory.appendingPathComponent(name) }
     private func load<T: Decodable>(_ type: T.Type, _ name: String) -> T? {
-        guard let data = try? Data(contentsOf: url(name)) else { return nil }
-        return try? decoder.decode(type, from: data)
+        let fileURL = url(name)
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        do {
+            return try decoder.decode(type, from: data)
+        } catch {
+            try? manager.removeItem(at: fileURL)
+            return nil
+        }
     }
     private func save<T: Encodable>(_ value: T, _ name: String) {
         do {
@@ -71,7 +82,8 @@ public actor OfflineStore {
         saveArticleIndex(index)
     }
 
-    public func enqueueMutation(articleId: String, patch: ArticleStatePatch, now: Date = Date()) {
+    @discardableResult
+    public func enqueueMutation(articleId: String, patch: ArticleStatePatch, now: Date = Date()) -> [PendingArticleStateMutation] {
         var values = loadOutbox()
         if let i = values.firstIndex(where: { $0.articleId == articleId }) {
             if let isRead = patch.isRead { values[i].isRead = isRead }
@@ -81,8 +93,23 @@ public actor OfflineStore {
             values.append(PendingArticleStateMutation(articleId: articleId, isRead: patch.isRead, isStarred: patch.isStarred, updatedAt: now))
         }
         save(values, "state-outbox.json")
+        return loadOutbox()
     }
-    public func removeMutation(articleId: String) { save(loadOutbox().filter { $0.articleId != articleId }, "state-outbox.json") }
+
+    @discardableResult
+    public func removeMutation(articleId: String, matching sent: PendingArticleStateMutation? = nil) -> [PendingArticleStateMutation] {
+        var values = loadOutbox()
+        let count = values.count
+        values.removeAll { $0.articleId == articleId && (sent == nil || $0 == sent) }
+        guard values.count != count else { return values }
+        save(values, "state-outbox.json")
+        return loadOutbox()
+    }
+    func finishMutation(_ mutation: PendingArticleStateMutation, state: ArticleState) -> [PendingArticleStateMutation] {
+        updateCachedArticleState(id: mutation.articleId, isRead: state.isRead, isStarred: state.isStarred)
+        return removeMutation(articleId: mutation.articleId, matching: mutation)
+    }
+
     public func clearCachedContent() {
         try? manager.removeItem(at: url("library-snapshot.json"))
         try? manager.removeItem(at: url("articles-index.json"))

@@ -14,6 +14,7 @@ public final class OfflineCacheManager {
     @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private var syncTask: Task<Void, Never>?
     @ObservationIgnored private var lastAttemptAt: Date?
+    @ObservationIgnored private var isClearing = false
 
     public var autoPrecacheEnabled: Bool {
         didSet { defaults.set(autoPrecacheEnabled, forKey: "myrss.offline.autoPrecacheEnabled") }
@@ -47,47 +48,126 @@ public final class OfflineCacheManager {
     }
 
     public func scheduleAutoSyncIfNeeded() {
-        guard autoPrecacheEnabled, !isSyncing, client.requests.canRequest,
+        guard autoPrecacheEnabled,
               lastAttemptAt.map({ now().timeIntervalSince($0) < autoSyncCooldown }) != true else { return }
-        syncTask = Task { [weak self] in await self?.syncNow(force: false) }
+        startSync()
     }
 
     public func syncNow(force: Bool = true) async {
-        guard client.requests.canRequest, !isSyncing else { return }
-        lastAttemptAt = now(); isSyncing = true; lastSyncIncomplete = false
+        startSync()
+        guard let task = syncTask else { return }
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    private func startSync() {
+        guard client.requests.canRequest, syncTask == nil, !isClearing else { return }
+        lastAttemptAt = now()
+        isSyncing = true
+        lastSyncIncomplete = false
+        syncCompleted = 0
+        syncTotal = 0
+        syncTask = Task { [weak self] in await self?.runSync() }
+    }
+
+    private func runSync() async {
         defer { isSyncing = false; syncTask = nil }
-        _ = await articles.syncPendingMutations()
-        guard client.requests.canRequest else { lastSyncIncomplete = true; await refreshStats(); return }
-        guard let top = try? await client.latestArticlesChronological(limit: articleLimit) else { lastSyncIncomplete = true; await refreshStats(); return }
-        articles.ingestOfflineIndex(top)
-        await client.articleCache?.prune(keeping: Set(top.map(\.id)))
-        var refs = (await offlineStore.loadArticleIndex())?.imageRefs ?? [:]
-        let topIDs = Set(top.map(\.id)); refs = refs.filter { topIDs.contains($0.key) }
-        syncTotal = top.count; syncCompleted = 0
-        for article in top {
-            guard !Task.isCancelled, client.requests.canRequest else { lastSyncIncomplete = true; break }
-            var detail: ArticleDetail
-            if let cached = await client.articleCache?.load(id: article.id) { detail = cached.detail }
-            else if let loaded = try? await client.articleWithRaw(id: article.id) {
-                detail = loaded.0; await client.articleCache?.save(raw: loaded.1, detail: loaded.0)
-            } else { lastSyncIncomplete = true; break }
-            let sources = ImageVariants.extractImageSources(from: detail, baseURL: ArticleHTML.browserURL(detail.article.url))
-            refs[article.id] = sources
-            for source in sources {
-                guard client.requests.canRequest else { lastSyncIncomplete = true; break }
-                _ = await client.precacheImage(canonical: source)
+        do {
+            _ = await articles.syncPendingMutations()
+            try checkSyncCanContinue()
+            let stateSnapshot = articles.stateRevisions
+            let top = try await client.latestArticlesChronological(limit: articleLimit)
+            try checkSyncCanContinue()
+            syncTotal = top.count
+            var cachedArticles: [Article] = []
+            var refs: [String: [String]] = [:]
+            for article in top {
+                try checkSyncCanContinue()
+                defer { syncCompleted += 1 }
+                let detail: ArticleDetail
+                if let cached = await client.articleCache?.load(id: article.id) {
+                    detail = cached.detail
+                } else {
+                    do {
+                        let (loaded, raw) = try await client.articleWithRaw(id: article.id)
+                        try checkSyncCanContinue()
+                        detail = loaded
+                        await client.articleCache?.save(raw: raw, detail: detail)
+                    } catch {
+                        if Self.interruptsSync(error) { throw error }
+                        // A detail can disappear after the list was fetched.
+                        continue
+                    }
+                }
+                try checkSyncCanContinue()
+                let sources = ImageVariants.extractImageSources(from: detail, baseURL: ArticleHTML.browserURL(detail.article.url))
+                try await precacheImages(sources)
+                refs[article.id] = sources
+                cachedArticles.append(article)
             }
-            syncCompleted += 1
+            let outbox = await offlineStore.loadOutbox()
+            try checkSyncCanContinue()
+            let pending = Dictionary(outbox.map { ($0.articleId, $0) }, uniquingKeysWith: { _, last in last })
+            for index in cachedArticles.indices {
+                articles.preserveStateChanges(in: &cachedArticles[index], since: stateSnapshot)
+                let id = cachedArticles[index].id
+                pending[id]?.apply(to: &cachedArticles[index])
+            }
+            await offlineStore.saveArticleIndex(OfflineArticleIndex(articles: cachedArticles, imageRefs: refs, lastSyncedAt: now()))
+            articles.ingestOfflineIndex(cachedArticles)
+            await client.articleCache?.prune(keeping: Set(cachedArticles.map(\.id)))
+            await client.pruneImages(keeping: Set(refs.values.flatMap { $0 }))
+        } catch {
+            lastSyncIncomplete = true
         }
-        let finished = !lastSyncIncomplete && syncCompleted == top.count
-        await offlineStore.saveArticleIndex(OfflineArticleIndex(articles: top, imageRefs: refs, lastSyncedAt: finished ? now() : (await offlineStore.loadArticleIndex()?.lastSyncedAt)))
-        if finished { await client.pruneImages(keeping: Set(refs.values.flatMap { $0 })) }
         await refreshStats()
     }
 
-    public func cancelSync() { syncTask?.cancel(); syncTask = nil }
+    private func checkSyncCanContinue() throws {
+        try Task.checkCancellation()
+        try client.requests.check(authenticated: true)
+    }
+
+    private nonisolated static func interruptsSync(_ error: Error) -> Bool {
+        guard let api = error as? APIError else { return true }
+        return api == .cancelled || api.isTransient || api.status == 401 || api.status == 429
+    }
+
+    private func precacheImages(_ sources: [String]) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            let client = client
+            var remaining = sources.makeIterator()
+            func submit(_ source: String) {
+                group.addTask {
+                    try Task.checkCancellation()
+                    do { try await client.cacheOfflineImage(canonical: source) }
+                    catch where Self.interruptsSync(error) { throw error }
+                    catch { /* A missing or inaccessible image does not stop the article sync. */ }
+                }
+            }
+            for _ in 0..<3 {
+                guard let source = remaining.next() else { break }
+                submit(source)
+            }
+            while try await group.next() != nil {
+                try checkSyncCanContinue()
+                if let source = remaining.next() { submit(source) }
+            }
+        }
+    }
+
+    public func cancelSync() { syncTask?.cancel() }
+
     public func clearCache() async {
-        cancelSync(); await client.articleCache?.removeAll(); await client.clearImageDiskCache(); await offlineStore.clearCachedContent()
-        lastSyncedAt = nil; lastSyncIncomplete = false; await refreshStats()
+        guard !isClearing else { return }
+        isClearing = true
+        defer { isClearing = false }
+        let task = syncTask
+        task?.cancel()
+        await task?.value
+        await client.articleCache?.removeAll()
+        await client.clearImageDiskCache()
+        await offlineStore.clearCachedContent()
+        lastSyncIncomplete = false
+        await refreshStats()
     }
 }

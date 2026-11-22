@@ -43,10 +43,12 @@ private struct StorageSettingsView: View {
     }
     private var formattedDate: String {
         guard let date = manager?.lastSyncedAt else { return "" }
-        let formatter = RelativeDateTimeFormatter(); formatter.locale = Locale(identifier: "zh_Hans"); formatter.dateTimeStyle = .named
-        let relative = formatter.localizedString(for: date, relativeTo: Date())
-        let time = date.formatted(.dateTime.hour().minute().locale(Locale(identifier: "zh_Hans")))
-        return "\(relative) \(time)"
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_Hans")
+        formatter.dateStyle = .short
+        formatter.timeStyle = .short
+        formatter.doesRelativeDateFormatting = true
+        return formatter.string(from: date)
     }
     var body: some View {
         if let manager {
@@ -58,8 +60,6 @@ private struct StorageSettingsView: View {
                     if manager.lastSyncedAt != nil { Text("上次缓存：\(formattedDate)") }
                     if manager.isSyncing {
                         HStack { ProgressView(); Text("正在缓存… \(manager.syncCompleted) / \(manager.syncTotal)") }
-                    } else if manager.pendingMutationCount > 0 {
-                        Text("待同步：\(manager.pendingMutationCount) 条已读或收藏")
                     } else if manager.lastSyncIncomplete {
                         Text("上次缓存未完成，联网后重试")
                     } else if manager.cachedArticleCount > 0 {
@@ -67,6 +67,9 @@ private struct StorageSettingsView: View {
                     } else if manager.autoPrecacheEnabled {
                         Text("还没有缓存内容。开启自动预缓存，或点「立即缓存」。")
                     } else { Text("自动预缓存已关闭。") }
+                    if manager.pendingMutationCount > 0 {
+                        Text("待同步：\(manager.pendingMutationCount) 条已读或收藏")
+                    }
                 }
                 Section {
                     Toggle("自动预缓存最新 100 篇", isOn: $manager.autoPrecacheEnabled)
@@ -79,6 +82,7 @@ private struct StorageSettingsView: View {
                 }
             }
             .formStyle(.grouped)
+            .task { await manager.refreshStats() }
             .confirmationDialog("清空离线缓存？", isPresented: $showingClear) {
                 Button("取消", role: .cancel) {}
                 Button("清空", role: .destructive) { Task { await manager.clearCache() } }

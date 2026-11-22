@@ -18,6 +18,8 @@ public final class ArticlesModel {
     private var ids: [String] = []
     private var details: [String: ArticleDetail] = [:]
     @ObservationIgnored private var offlineIndexArticles: [Article] = []
+    @ObservationIgnored private var pendingOutbox: [String: PendingArticleStateMutation] = [:]
+    @ObservationIgnored private var outboxSync: Task<Int, Never>?
     @ObservationIgnored private let offlineStore: OfflineStore?
 
     // Filter entries reference one shared article store, so writes and rollbacks update every view.
@@ -50,7 +52,7 @@ public final class ArticlesModel {
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var retryAt: Date?
     @ObservationIgnored private var confirmed: [String: Article] = [:]
-    @ObservationIgnored private var stateRevisions: [String: UUID] = [:]
+    @ObservationIgnored private(set) var stateRevisions: [String: UUID] = [:]
     @ObservationIgnored private var pending: [String: [Mutation]] = [:]
     @ObservationIgnored private var writes: [String: Task<Bool, Never>] = [:]
     @ObservationIgnored private var failedPatches: [String: ArticleStatePatch] = [:]
@@ -87,29 +89,53 @@ public final class ArticlesModel {
     }
 
     public func hydrateFromOfflineStore() async {
-        guard let offlineStore, let index = await offlineStore.loadArticleIndex() else { return }
-        offlineIndexArticles = index.articles
-        for mutation in await offlineStore.loadOutbox() { apply(mutation, to: &offlineIndexArticles) }
-        pendingMutationCount = (await offlineStore.loadOutbox()).count
-        onPendingMutationsChanged?(pendingMutationCount)
-        for article in offlineIndexArticles { knownArticles[article.id] = article; confirmed[article.id] = article }
-        if ids.isEmpty && !hasLoaded { renderOffline() }
+        guard let offlineStore else { return }
+        let revision = cacheRevision
+        let index = await offlineStore.loadArticleIndex()
+        guard cacheRevision == revision else { return }
+        let outbox = await offlineStore.loadOutbox()
+        guard cacheRevision == revision else { return }
+        replacePendingOutbox(with: outbox)
+        if let index { ingestOfflineIndex(index.articles) }
     }
 
     public func ingestOfflineIndex(_ articles: [Article]) {
-        offlineIndexArticles = articles
-        for article in articles { knownArticles[article.id] = article; confirmed[article.id] = article }
-        renderOffline()
+        offlineIndexArticles = articles.map { article in
+            var value = article
+            if let previous = confirmed[article.id], pending[article.id]?.isEmpty == false || pendingOutbox[article.id] != nil {
+                value.isRead = previous.isRead
+                value.isStarred = previous.isStarred
+            }
+            pendingOutbox[article.id]?.apply(to: &value)
+            return value
+        }
+        for article in articles where pending[article.id]?.isEmpty != false {
+            // On cold launch an outbox entry may not have a corresponding in-memory article yet.
+            guard pendingOutbox[article.id] == nil || confirmed[article.id] == nil else { continue }
+            confirmed[article.id] = article
+            render(id: article.id, adjustCount: false)
+        }
+        if !client.requests.isOnline || (!hasLoaded && ids.isEmpty) { renderOffline() }
     }
 
-    private func apply(_ mutation: PendingArticleStateMutation, to articles: inout [Article]) {
-        guard let i = articles.firstIndex(where: { $0.id == mutation.articleId }) else { return }
-        if let value = mutation.isRead { articles[i].isRead = value }
-        if let value = mutation.isStarred { articles[i].isStarred = value }
+    func preserveStateChanges(in article: inout Article, since snapshot: [String: UUID]) {
+        guard stateRevisions[article.id] != snapshot[article.id], let current = confirmed[article.id] else { return }
+        article.isRead = current.isRead
+        article.isStarred = current.isStarred
+    }
+
+    private func replacePendingOutbox(with mutations: [PendingArticleStateMutation]) {
+        pendingOutbox = Dictionary(mutations.map { ($0.articleId, $0) }, uniquingKeysWith: { _, last in last })
+        pendingMutationCount = pendingOutbox.count
+        onPendingMutationsChanged?(pendingMutationCount)
     }
 
     private func renderOffline() {
         var values = offlineIndexArticles
+        for value in values where confirmed[value.id] == nil {
+            confirmed[value.id] = value
+            render(id: value.id, adjustCount: false)
+        }
         if filter.unreadOnly { values = values.filter { !$0.isRead } }
         switch filter.scope {
         case .all: break
@@ -160,6 +186,11 @@ public final class ArticlesModel {
             detailUsage = [:]
             refreshedDetails = []
         }
+        let refreshRevision = revision
+        if invalidateDetails, client.requests.isOnline, pendingMutationCount > 0 {
+            _ = await syncPendingMutations()
+            guard revision == refreshRevision, !Task.isCancelled else { return }
+        }
         nextCursor = nil
         await startPage(cursor: nil)
     }
@@ -170,9 +201,11 @@ public final class ArticlesModel {
         cacheRevision = UUID()
         detailRevision = UUID()
         for task in writes.values { task.cancel() }
+        outboxSync?.cancel()
         pending = [:]
         for id in Array(knownArticles.keys) { render(id: id) }
         filters = [:]; details = [:]; detailUsage = [:]; refreshedDetails = []
+        offlineIndexArticles = []
         ids = []; knownArticles = [:]; confirmed = [:]
         pending = [:]; writes = [:]; stateRevisions = [:]
         failedPatches = [:]; stateMessages = [:]; stateRetryAt = [:]
@@ -189,7 +222,7 @@ public final class ArticlesModel {
     /// Show a detail restored from disk. Read and starred flags stay as the list and local edits have them.
     func cacheStoredDetail(_ stored: ArticleDetail) {
         var value = stored
-        if let known = knownArticles[stored.article.id] {
+        if let known = confirmed[stored.article.id] ?? offlineIndexArticles.first(where: { $0.id == stored.article.id }) {
             value.article.isRead = known.isRead
             value.article.isStarred = known.isStarred
         }
@@ -236,6 +269,7 @@ public final class ArticlesModel {
 
     private func pruneArticles() {
         var retained = Set(filters.values.flatMap(\.ids) + ids + Array(details.keys) + Array(writes.keys))
+        retained.formUnion(offlineIndexArticles.map(\.id))
         for (id, operations) in pending where !operations.isEmpty { retained.insert(id) }
         knownArticles = knownArticles.filter { retained.contains($0.key) }
         confirmed = confirmed.filter { retained.contains($0.key) }
@@ -330,10 +364,6 @@ public final class ArticlesModel {
     /// A list/detail read started before a write must not overwrite that write's state.
     func ingest(_ article: Article, stateRevision: UUID?) {
         var value = article
-        if let local = offlineIndexArticles.first(where: { $0.id == article.id }) {
-            value.isRead = local.isRead
-            value.isStarred = local.isStarred
-        }
         if stateRevisions[article.id] != stateRevision || pending[article.id]?.isEmpty == false,
            let previous = confirmed[article.id] {
             value.isRead = previous.isRead
@@ -341,6 +371,10 @@ public final class ArticlesModel {
         }
         confirmed[article.id] = value
         render(id: article.id, adjustCount: false)
+        if pendingOutbox[article.id] == nil,
+           let index = offlineIndexArticles.firstIndex(where: { $0.id == article.id }) {
+            offlineIndexArticles[index] = value
+        }
     }
 
     @discardableResult
@@ -361,11 +395,15 @@ public final class ArticlesModel {
 
     private func mutate(id: String, patch: ArticleStatePatch) async -> Bool {
         guard knownArticles[id] != nil, stateRetryAt[id].map({ $0 > Date() }) != true else { return false }
+        let cacheRevision = self.cacheRevision
         if let offlineStore, !client.requests.isOnline {
-            await offlineStore.enqueueMutation(articleId: id, patch: patch, now: now())
-            apply(patch, to: id)
-            pendingMutationCount = await offlineStore.loadOutbox().count
-            onPendingMutationsChanged?(pendingMutationCount)
+            let outbox = await offlineStore.enqueueMutation(articleId: id, patch: patch, now: now())
+            guard self.cacheRevision == cacheRevision else { return false }
+            replacePendingOutbox(with: outbox)
+            stateRevisions[id] = UUID()
+            updateOfflineIndexState(id: id)
+            render(id: id)
+            renderOffline()
             return true
         }
         let operation = Mutation(patch: patch)
@@ -374,16 +412,19 @@ public final class ArticlesModel {
         stateMessages[id] = nil
         render(id: id)
         let previous = writes[id]
-        let cacheRevision = self.cacheRevision
         let task = Task { [self] in
             _ = await previous?.value
+            _ = await outboxSync?.value
             guard self.cacheRevision == cacheRevision, !Task.isCancelled else { return false }
             var succeeded = false
             do {
                 if let retry = stateRetryAt[id], retry > Date() {
                     throw APIError.rateLimited(retryAfter: retry.timeIntervalSinceNow, nil)
                 }
-                let state = try await client.updateArticleState(id: id, patch: patch)
+                let queued = pendingOutbox[id]
+                let outgoing = ArticleStatePatch(isRead: patch.isRead ?? queued?.isRead,
+                                                 isStarred: patch.isStarred ?? queued?.isStarred)
+                let state = try await client.updateArticleState(id: id, patch: outgoing)
                 guard self.cacheRevision == cacheRevision, !Task.isCancelled else { return false }
                 if confirmed[id]?.isRead != state.isRead { invalidateReadOrderPagination() }
                 confirmed[id]?.isRead = state.isRead
@@ -391,18 +432,31 @@ public final class ArticlesModel {
                 failedPatches[id] = nil
                 stateMessages[id] = nil
                 stateRetryAt[id] = nil
-                if let offlineStore { await offlineStore.removeMutation(articleId: id); pendingMutationCount = await offlineStore.loadOutbox().count; onPendingMutationsChanged?(pendingMutationCount) }
+                if let offlineStore {
+                    if let queued {
+                        let outbox = await offlineStore.finishMutation(queued, state: state)
+                        guard self.cacheRevision == cacheRevision, !Task.isCancelled else { return false }
+                        replacePendingOutbox(with: outbox)
+                    } else {
+                        await offlineStore.updateCachedArticleState(id: id, isRead: state.isRead, isStarred: state.isStarred)
+                        guard self.cacheRevision == cacheRevision, !Task.isCancelled else { return false }
+                    }
+                }
+                updateOfflineIndexState(id: id)
                 succeeded = true
             } catch {
                 guard self.cacheRevision == cacheRevision, !Task.isCancelled else { return false }
                 let description = describe(error)
                 if let offlineStore, Self.shouldQueue(error) {
-                    await offlineStore.enqueueMutation(articleId: id, patch: patch, now: now())
-                    self.apply(patch, to: id)
-                    self.pendingMutationCount = await offlineStore.loadOutbox().count
-                    self.onPendingMutationsChanged?(self.pendingMutationCount)
-                    self.pending[id]?.removeAll { $0.id == operation.id }
-                    self.writes[id] = nil
+                    let outbox = await offlineStore.enqueueMutation(articleId: id, patch: patch, now: now())
+                    guard self.cacheRevision == cacheRevision, !Task.isCancelled else { return false }
+                    replacePendingOutbox(with: outbox)
+                    updateOfflineIndexState(id: id)
+                    pending[id]?.removeAll { $0.id == operation.id }
+                    stateRevisions[id] = UUID()
+                    render(id: id)
+                    if pending[id]?.isEmpty != false { writes[id] = nil; pending[id] = nil }
+                    if !client.requests.isOnline { renderOffline() }
                     return true
                 }
                 guard self.cacheRevision == cacheRevision else { return false }
@@ -437,38 +491,64 @@ public final class ArticlesModel {
         return await task.value
     }
 
-    private func apply(_ patch: ArticleStatePatch, to id: String) {
-        if let isRead = patch.isRead { confirmed[id]?.isRead = isRead }
-        if let isStarred = patch.isStarred { confirmed[id]?.isStarred = isStarred }
-        render(id: id)
-        if let i = offlineIndexArticles.firstIndex(where: { $0.id == id }) {
-            if let isRead = patch.isRead { offlineIndexArticles[i].isRead = isRead }
-            if let isStarred = patch.isStarred { offlineIndexArticles[i].isStarred = isStarred }
+    private func updateOfflineIndexState(id: String, serverState: ArticleState? = nil) {
+        guard let index = offlineIndexArticles.firstIndex(where: { $0.id == id }) else { return }
+        if let serverState {
+            offlineIndexArticles[index].isRead = serverState.isRead
+            offlineIndexArticles[index].isStarred = serverState.isStarred
+        } else if let value = confirmed[id] {
+            offlineIndexArticles[index].isRead = value.isRead
+            offlineIndexArticles[index].isStarred = value.isStarred
         }
-        if let offlineStore {
-            Task { await offlineStore.updateCachedArticleState(id: id, isRead: patch.isRead, isStarred: patch.isStarred) }
-        }
+        pendingOutbox[id]?.apply(to: &offlineIndexArticles[index])
     }
 
     @discardableResult
     public func syncPendingMutations() async -> Int {
-        guard let offlineStore, client.requests.canRequest, !isSyncingPendingMutations else { return pendingMutationCount }
+        if let outboxSync { return await outboxSync.value }
+        guard let offlineStore, client.requests.canRequest, !Task.isCancelled else { return pendingMutationCount }
         isSyncingPendingMutations = true
-        defer { isSyncingPendingMutations = false }
-        for mutation in await offlineStore.loadOutbox().sorted(by: { $0.updatedAt < $1.updatedAt }) {
-            do {
-                let state = try await client.updateArticleState(id: mutation.articleId, patch: ArticleStatePatch(isRead: mutation.isRead, isStarred: mutation.isStarred))
-                await offlineStore.removeMutation(articleId: mutation.articleId)
-                confirmed[mutation.articleId]?.isRead = state.isRead; confirmed[mutation.articleId]?.isStarred = state.isStarred
-                render(id: mutation.articleId)
-            } catch let error as APIError {
-                if error.status == 404 { await offlineStore.removeMutation(articleId: mutation.articleId); continue }
-                if error.status == 401 || error.isTransient || error.status == 429 { break }
-                break
-            } catch { break }
+        let task = Task { [self] in
+            defer { outboxSync = nil; isSyncingPendingMutations = false }
+            return await replayOutbox(from: offlineStore)
         }
-        pendingMutationCount = await offlineStore.loadOutbox().count
-        onPendingMutationsChanged?(pendingMutationCount)
+        outboxSync = task
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    private func replayOutbox(from offlineStore: OfflineStore) async -> Int {
+        let revision = cacheRevision
+        let outbox = await offlineStore.loadOutbox()
+        guard cacheRevision == revision, !Task.isCancelled else { return pendingMutationCount }
+        replacePendingOutbox(with: outbox)
+        for mutation in outbox.sorted(by: { ($0.updatedAt, $0.articleId) < ($1.updatedAt, $1.articleId) }) {
+            guard client.requests.canRequest, !Task.isCancelled else { break }
+            let id = mutation.articleId
+            guard pendingOutbox[id] == mutation, writes[id] == nil else { continue }
+            do {
+                let state = try await client.updateArticleState(id: id, patch: ArticleStatePatch(isRead: mutation.isRead, isStarred: mutation.isStarred))
+                guard cacheRevision == revision, !Task.isCancelled else { break }
+                let remaining = await offlineStore.finishMutation(mutation, state: state)
+                guard cacheRevision == revision else { break }
+                replacePendingOutbox(with: remaining)
+                confirmed[id]?.isRead = state.isRead
+                confirmed[id]?.isStarred = state.isStarred
+                stateRevisions[id] = UUID()
+                updateOfflineIndexState(id: id, serverState: state)
+                render(id: id)
+            } catch {
+                // RequestControl can already have cleared our caches on this 401.
+                guard cacheRevision == revision, !Task.isCancelled else { break }
+                let status = (error as? APIError)?.status
+                if status == 401 { _ = describe(error); break }
+                guard status == 404 else { break }
+                let remaining = await offlineStore.removeMutation(articleId: id, matching: mutation)
+                guard cacheRevision == revision, !Task.isCancelled else { break }
+                replacePendingOutbox(with: remaining)
+                updateOfflineIndexState(id: id)
+                render(id: id)
+            }
+        }
         return pendingMutationCount
     }
 
@@ -479,6 +559,7 @@ public final class ArticlesModel {
 
     private func render(id: String, adjustCount: Bool = true) {
         guard var value = confirmed[id] else { return }
+        pendingOutbox[id]?.apply(to: &value)
         for operation in pending[id] ?? [] {
             if let read = operation.patch.isRead { value.isRead = read }
             if let starred = operation.patch.isStarred { value.isStarred = starred }

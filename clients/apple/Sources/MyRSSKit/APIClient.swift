@@ -112,7 +112,7 @@ public final class APIClient: Sendable {
         } catch let error as APIError {
             // A server that rejects `?w=` still serves the original.
             let original = ImageVariants.original(source)
-            guard original != source, case .server = error else { throw error }
+            guard original != source, case .server(let status, _) = error, (400..<500).contains(status) else { throw error }
             let loaded = try await imageData(for: original)
             await store(loaded, for: source)
             return loaded
@@ -145,8 +145,14 @@ public final class APIClient: Sendable {
     }
 
     public func precacheImage(canonical: String) async -> Bool {
-        if let tag = await imageDisk?.tag(forKey: canonical), Self.imageWidth(tag).map({ $0 >= ImageVariants.precacheWidth }) == true || Self.imageWidth(tag) == nil { return true }
-        do { _ = try await imageData(for: ImageVariants.precacheURL(for: canonical)); return true } catch { return false }
+        do { try await cacheOfflineImage(canonical: canonical); return true } catch { return false }
+    }
+
+    func cacheOfflineImage(canonical: String) async throws {
+        let source = ImageVariants.precacheURL(for: canonical)
+        if let tag = await imageDisk?.tag(forKey: canonical),
+           Self.imageCacheHit(tag: tag, wantedWidth: ImageVariants.width(of: source), offline: false) { return }
+        _ = try await imageData(for: source)
     }
 
     public func pruneImages(keeping canonicalSources: Set<String>) async { await imageDisk?.prune(keepingKeys: canonicalSources) }

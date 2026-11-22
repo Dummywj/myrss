@@ -253,8 +253,8 @@ struct MainView: View {
                      ? "当前离线，已保存的内容可继续阅读。\((connection.offlineCache?.pendingMutationCount ?? articles.pendingMutationCount)) 条已读或收藏将在联网后同步。"
                      : "当前离线，正在显示已保存的内容。")
                     .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 12)
-            } else if let cache = connection.offlineCache, cache.isSyncing, cache.pendingMutationCount > 0 {
-                Text("已恢复联网，正在同步 \(cache.pendingMutationCount) 条变更…")
+            } else if connection.requests.isOnline && articles.isSyncingPendingMutations && articles.pendingMutationCount > 0 {
+                Text("已恢复联网，正在同步 \(articles.pendingMutationCount) 条变更…")
                     .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 12)
             }
             if let message = library.message {

@@ -28,9 +28,15 @@ public enum ImageVariants {
         let html = [detail.contentHtmlZh, detail.contentHtml, detail.article.contentHtml].compactMap { $0 }.joined(separator: "\n")
         var sources: [String] = []
         if let cover = detail.article.coverImageURL { sources.append(cover) }
-        guard let regex = try? NSRegularExpression(pattern: #"(?is)\b(?:src|data-src|data-original)\s*=\s*(['\"])(.*?)\1"#) else { return canonicalize(sources, baseURL: baseURL) }
-        for match in regex.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
-            if let range = Range(match.range(at: 2), in: html) { sources.append(String(html[range])) }
+        let tags = try! NSRegularExpression(pattern: #"(?is)<img\b[^>]*>"#)
+        let attributes = try! NSRegularExpression(pattern: #"(?is)\s+(?:data-src|data-original|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"#)
+        for match in tags.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+            guard let range = Range(match.range, in: html) else { continue }
+            let tag = String(html[range])
+            for attribute in attributes.matches(in: tag, range: NSRange(tag.startIndex..., in: tag)) {
+                let value = (1...3).lazy.compactMap { Range(attribute.range(at: $0), in: tag) }.first
+                if let value { sources.append(String(tag[value])) }
+            }
         }
         return canonicalize(sources, baseURL: baseURL)
     }
@@ -42,7 +48,7 @@ public enum ImageVariants {
             guard !value.isEmpty else { continue }
             let resolved: String
             if ArticleHTML.isServerImagePath(value) { resolved = value }
-            else if let url = URL(string: value, relativeTo: baseURL)?.absoluteURL { resolved = url.absoluteString }
+            else if let url = URL(string: value, relativeTo: baseURL)?.absoluteURL, ArticleHTML.browserURL(url.absoluteString) != nil { resolved = url.absoluteString }
             else { continue }
             let canonical = original(resolved)
             if seen.insert(canonical).inserted { result.append(canonical) }
