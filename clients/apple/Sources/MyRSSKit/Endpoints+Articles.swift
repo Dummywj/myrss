@@ -1,10 +1,45 @@
 import Foundation
 
-public enum ArticleScope: Hashable, Sendable {
+public enum ArticleScope: Hashable, Sendable, Codable {
     case all
     case subscription(String)
     case group(String)
     case starred
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case id
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .all:
+            try container.encode("all", forKey: .kind)
+        case .starred:
+            try container.encode("starred", forKey: .kind)
+        case .group(let id):
+            try container.encode("group", forKey: .kind)
+            try container.encode(id, forKey: .id)
+        case .subscription(let id):
+            try container.encode("subscription", forKey: .kind)
+            try container.encode(id, forKey: .id)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(String.self, forKey: .kind)
+        switch kind {
+        case "all": self = .all
+        case "starred": self = .starred
+        case "group": self = .group(try container.decode(String.self, forKey: .id))
+        case "subscription": self = .subscription(try container.decode(String.self, forKey: .id))
+        default:
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: container,
+                                                   debugDescription: "Unknown article scope")
+        }
+    }
 }
 
 public struct ArticleFilter: Equatable, Hashable, Sendable {

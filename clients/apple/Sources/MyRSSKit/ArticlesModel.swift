@@ -4,7 +4,7 @@ import Observation
 @MainActor
 @Observable
 public final class ArticlesModel {
-    public private(set) var filter = ArticleFilter()
+    public private(set) var filter: ArticleFilter
     public private(set) var nextCursor: String?
     public private(set) var isLoading = false
     public private(set) var isRefreshing = false
@@ -21,6 +21,7 @@ public final class ArticlesModel {
     @ObservationIgnored private var pendingOutbox: [String: PendingArticleStateMutation] = [:]
     @ObservationIgnored private var outboxSync: Task<Int, Never>?
     @ObservationIgnored private let offlineStore: OfflineStore?
+    @ObservationIgnored private let preferences: ClientPreferences?
 
     // Filter entries reference one shared article store, so writes and rollbacks update every view.
     private struct CachedFilter {
@@ -68,7 +69,10 @@ public final class ArticlesModel {
                 cacheLifetime: TimeInterval = 60, filterCacheLimit: Int = 20,
                 articleLimit: Int = 500, detailCacheLimit: Int = 100,
                 now: @escaping () -> Date = Date.init, offlineStore: OfflineStore? = nil,
+                preferences: ClientPreferences? = nil, initialScope: ArticleScope? = nil,
                 message: @escaping (Error) -> String = { $0.localizedDescription }) {
+        self.filter = ArticleFilter(scope: initialScope ?? .all, unreadOnly: preferences?.unreadOnly ?? false)
+        self.preferences = preferences
         self.client = client
         self.cacheLifetime = cacheLifetime
         self.filterCacheLimit = max(1, filterCacheLimit)
@@ -150,6 +154,7 @@ public final class ArticlesModel {
     }
 
     public func setFilter(_ newFilter: ArticleFilter) async {
+        preferences?.unreadOnly = newFilter.unreadOnly
         if filter != newFilter {
             cancelLoading()
             filter = newFilter

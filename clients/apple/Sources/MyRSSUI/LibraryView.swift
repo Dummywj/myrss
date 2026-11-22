@@ -42,16 +42,29 @@ struct MainView: View {
     @State private var jobs: JobsModel
     @State private var articles: ArticlesModel
     @State private var recovery: RecoveryModel
+    @State private var preferences: ClientPreferences
     @State private var articleSelection: String?
-    @State private var selection: LibrarySelection? = .all
+    @State private var selection: LibrarySelection?
+    #if os(macOS)
+    @State private var onlineLibraryLoadStarted = false
+    #endif
     @State private var editor: LibraryEditor?
     @State private var deletion: LibraryDeletion?
     @State private var showImport = false
     @State private var showJobs = false
     @State private var fileMessage: String?
 
-    init(client: APIClient, connection: ConnectionModel, showSettings: Binding<Bool>) {
+    init(client: APIClient, connection: ConnectionModel, showSettings: Binding<Bool>,
+         preferences: ClientPreferences = ClientPreferences()) {
         _showSettings = showSettings
+        _preferences = State(initialValue: preferences)
+        #if os(macOS)
+        let initialSelection = Self.librarySelection(for: preferences.lastScope)
+        let initialScope = preferences.lastScope
+        #else
+        let initialSelection: LibrarySelection? = .all
+        let initialScope: ArticleScope? = .all
+        #endif
         let message: (Error) -> String = { [weak connection] error in
             guard connection?.client === client else { return error.localizedDescription }
             return connection?.message(for: error) ?? error.localizedDescription
@@ -59,12 +72,15 @@ struct MainView: View {
         let offlineStore = client.offlineStore
         let library = LibraryModel(client: client, offlineStore: offlineStore, message: message)
         _library = State(initialValue: library)
-        let articles = ArticlesModel(client: client, library: library, connection: connection, offlineStore: offlineStore, message: message)
+        let articles = ArticlesModel(client: client, library: library, connection: connection,
+                                      offlineStore: offlineStore, preferences: preferences,
+                                      initialScope: initialScope, message: message)
         let offlineCache = offlineStore.map { OfflineCacheManager(client: client, offlineStore: $0, articles: articles, library: library) }
         if let offlineCache { connection.registerOfflineCache(offlineCache) }
         let jobs = JobsModel(client: client, library: library, message: message)
         _articles = State(initialValue: articles)
         _jobs = State(initialValue: jobs)
+        _selection = State(initialValue: initialSelection)
         _recovery = State(initialValue: RecoveryModel(connection: connection, library: library, articles: articles, jobs: jobs, offlineCache: offlineCache))
     }
 
@@ -115,6 +131,18 @@ struct MainView: View {
                 startServices()
             }
             .onChange(of: scenePhase) { _, phase in recovery.setActive(phase == .active) }
+            #if os(macOS)
+            .onChange(of: selection) { _, value in
+                preferences.lastScope = Self.articleScope(for: value ?? .all)
+            }
+            .onChange(of: library.isLoading) { wasLoading, isLoading in
+                if isLoading && connection.requests.isOnline { onlineLibraryLoadStarted = true }
+                if wasLoading && !isLoading && onlineLibraryLoadStarted {
+                    onlineLibraryLoadStarted = false
+                    validateSelectionAfterLibraryLoad()
+                }
+            }
+            #endif
             .onChange(of: connection.state) { _, state in
                 if state == .unauthorized {
                     recovery.suspend()
@@ -179,8 +207,8 @@ struct MainView: View {
             NavigationLink(value: LibrarySelection.starred) { Label("收藏", systemImage: "star") }
             Section("分组与订阅") {
                 ForEach(library.groupTree) { node in
-                    LibraryGroupBranch(node: node, library: library, edit: { editor = $0 },
-                                       remove: { deletion = $0 })
+                    LibraryGroupBranch(node: node, library: library, preferences: preferences,
+                                       edit: { editor = $0 }, remove: { deletion = $0 })
                 }
                 ForEach(library.subscriptions(in: nil)) { subscription in subscriptionLink(subscription) }
             }
@@ -218,7 +246,49 @@ struct MainView: View {
         async let subscriptions: Void = library.load()
         async let content: Void = articles.reload()
         _ = await (subscriptions, content)
+        #if os(macOS)
+        validateSelectionAfterLibraryLoad()
+        #endif
     }
+
+    #if os(macOS)
+    private static func librarySelection(for scope: ArticleScope) -> LibrarySelection {
+        switch scope {
+        case .all: return .all
+        case .starred: return .starred
+        case .group(let id): return .group(id)
+        case .subscription(let id): return .subscription(id)
+        }
+    }
+
+    private static func articleScope(for selection: LibrarySelection) -> ArticleScope {
+        switch selection {
+        case .all: return .all
+        case .starred: return .starred
+        case .group(let id): return .group(id)
+        case .subscription(let id): return .subscription(id)
+        }
+    }
+
+    private func validateSelectionAfterLibraryLoad() {
+        guard connection.requests.isOnline, !library.isIncomplete, library.message == nil else { return }
+        switch selection ?? .all {
+        case .all, .starred: return
+        case .group(let id):
+            guard library.groups.contains(where: { $0.id == id }) else {
+                selection = .all
+                preferences.lastScope = .all
+                return
+            }
+        case .subscription(let id):
+            guard library.subscriptions.contains(where: { $0.id == id }) else {
+                selection = .all
+                preferences.lastScope = .all
+                return
+            }
+        }
+    }
+    #endif
 
     @ToolbarContentBuilder private var mainToolbar: some ToolbarContent {
         ToolbarItemGroup {
@@ -295,14 +365,19 @@ struct MainView: View {
 private struct LibraryGroupBranch: View {
     let node: GroupNode
     let library: LibraryModel
+    let preferences: ClientPreferences
     let edit: (LibraryEditor) -> Void
     let remove: (LibraryDeletion) -> Void
-    @State private var expanded = true
 
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
+        DisclosureGroup(isExpanded: Binding(get: {
+            preferences.isGroupExpanded(node.id)
+        }, set: { expanded in
+            preferences.setGroupExpanded(node.id, expanded)
+        })) {
             ForEach(node.children) { child in
-                LibraryGroupBranch(node: child, library: library, edit: edit, remove: remove)
+                LibraryGroupBranch(node: child, library: library, preferences: preferences,
+                                   edit: edit, remove: remove)
             }
             ForEach(library.subscriptions(in: node.id)) { subscription in
                 SubscriptionLink(subscription: subscription, library: library,

@@ -97,12 +97,19 @@ private final class FixedFrameWindow: NSWindow {
 private final class ToolbarWindow {
     private let window: NSWindow
     private let hosting: NSView
+    private let defaults: UserDefaults
+    private let defaultsSuiteName: String
 
     init(client: APIClient) {
         _ = NSApplication.shared
         let connection = ConnectionModel(tokenStore: InMemoryTokenStore())
+        let suiteName = "app.myrss.mac-toolbar.\(UUID().uuidString)"
+        defaultsSuiteName = suiteName
+        defaults = UserDefaults(suiteName: suiteName)!
+        let preferences = ClientPreferences(defaults: defaults)
         // NSHostingController installs SwiftUI's toolbar in the window that hosts its NSHostingView.
-        let controller = NSHostingController(rootView: MainView(client: client, connection: connection, showSettings: .constant(false))
+        let controller = NSHostingController(rootView: MainView(client: client, connection: connection,
+                                                                 showSettings: .constant(false), preferences: preferences)
             .environment(connection))
         hosting = controller.view
         let frame = NSRect(x: -20000, y: -20000, width: 1200, height: 720)
@@ -116,6 +123,7 @@ private final class ToolbarWindow {
     func close() {
         window.contentViewController = nil
         window.close()
+        defaults.removePersistentDomain(forName: defaultsSuiteName)
     }
 
     private var split: NSSplitView? {
