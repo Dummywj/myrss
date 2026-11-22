@@ -91,6 +91,9 @@ struct MainView: View {
         ReaderWebHost.shared.onPositionSaved = { [weak articles] id, position in
             articles?.recordReadingPosition(position, for: id)
         }
+        ReaderWebHost.shared.onPositionFlush = { [weak articles] id, position in
+            await articles?.recordReadingPositionImmediately(position, for: id)
+        }
         // Start the web content process and load the reader stylesheet before the first article opens.
         ReaderWebHost.shared.warmUp(dark: colorScheme == .dark)
     }
@@ -149,6 +152,8 @@ struct MainView: View {
             #endif
             .onChange(of: connection.state) { _, state in
                 if state == .unauthorized {
+                    ReaderWebHost.shared.onPositionSaved = nil
+                    ReaderWebHost.shared.onPositionFlush = nil
                     recovery.suspend()
                     editor = nil
                     showJobs = false
@@ -158,6 +163,7 @@ struct MainView: View {
             .onDisappear {
                 recovery.stop()
                 ReaderWebHost.shared.onPositionSaved = nil
+                ReaderWebHost.shared.onPositionFlush = nil
             }
     }
 

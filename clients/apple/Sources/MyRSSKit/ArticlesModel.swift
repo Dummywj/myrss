@@ -582,6 +582,16 @@ public final class ArticlesModel {
         }
     }
 
+    /// Persist the upload before attempting the network request so termination can safely
+    /// hand off to the durable outbox when the request outlives the application.
+    public func recordReadingPositionImmediately(_ position: ReadingPosition, for id: String) async {
+        positionUploads[id]?.cancel()
+        if let offlineStore {
+            _ = await offlineStore.enqueueReadingPosition(articleId: id, position: position)
+        }
+        await uploadReadingPosition(position, for: id)
+    }
+
     private func uploadReadingPosition(_ position: ReadingPosition, for id: String) async {
         defer { positionUploads[id] = nil }
         let pending = PendingReadingPosition(articleId: id, position: position)

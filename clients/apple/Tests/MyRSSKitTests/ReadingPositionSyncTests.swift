@@ -74,6 +74,24 @@ extension ReadingPositionSyncTests {
 }
 
 extension ReadingPositionSyncTests {
+    @Test @MainActor func immediateReadingPositionFlushDurablyQueuesBeforePut() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("position-immediate-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let offline = OfflineStore(directory: directory)
+        let sent = position(0.4, at: RFC3339.parse("2027-01-15T08:00:00Z")!)
+        let expected = PendingReadingPosition(articleId: "a1", position: sent)
+        let fixture = ArticleHTTPFixture { request in
+            #expect(request.httpMethod == "PUT")
+            #expect(await offline.loadPositionOutbox() == [expected])
+            return (500, ["Content-Type": "application/json"], Data(#"{"detail":"temporary"}"#.utf8))
+        }
+        defer { fixture.close() }
+        let model = ArticlesModel(client: fixture.client, offlineStore: offline)
+        await model.recordReadingPositionImmediately(sent, for: "a1")
+        #expect(fixture.requests.contains { $0.httpMethod == "PUT" })
+        #expect(await offline.loadPositionOutbox() == [expected])
+    }
+
     @Test @MainActor func articlesModelUploadsWithoutOfflineStore() async throws {
         let fixture = ArticleHTTPFixture { _ in
             let response = #"{"fraction":0.7,"block_index":4,"block_offset":1.0,"block_count":8,"content_length":2400,"saved_at":"2027-01-15T08:00:01Z"}"#
