@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import select
@@ -36,7 +37,7 @@ from myrss.models import (
     now,
 )
 from myrss.pipeline import publish_violations
-from myrss.schedule import latest_github_digest_slot
+from myrss.schedule import latest_github_digest_slot, next_github_digest_slot
 from myrss.worker import schedule, summarize
 
 
@@ -459,9 +460,89 @@ def test_schedule_due_retries_stale_running_slot(db, monkeypatch):
     assert called == [slot_at]
 
 
-def test_digest_slot_is_mon_wed_fri_nine_beijing():
-    value = datetime(2026, 11, 16, 1, 0, tzinfo=UTC)  # Monday 09:00 in Shanghai
-    assert latest_github_digest_slot(value) == value
+BEIJING = ZoneInfo("Asia/Shanghai")
+
+
+@pytest.mark.parametrize(
+    (
+        "local_date",
+        "expected_latest_before",
+        "expected_latest_at",
+        "expected_next_before",
+        "expected_next_at",
+    ),
+    [
+        (
+            datetime(2026, 11, 15, tzinfo=BEIJING),
+            datetime(2026, 11, 13, tzinfo=BEIJING),
+            datetime(2026, 11, 15, tzinfo=BEIJING),
+            datetime(2026, 11, 15, tzinfo=BEIJING),
+            datetime(2026, 11, 17, tzinfo=BEIJING),
+        ),
+        (
+            datetime(2026, 11, 16, tzinfo=BEIJING),
+            datetime(2026, 11, 15, tzinfo=BEIJING),
+            datetime(2026, 11, 15, tzinfo=BEIJING),
+            datetime(2026, 11, 17, tzinfo=BEIJING),
+            datetime(2026, 11, 17, tzinfo=BEIJING),
+        ),
+        (
+            datetime(2026, 11, 17, tzinfo=BEIJING),
+            datetime(2026, 11, 15, tzinfo=BEIJING),
+            datetime(2026, 11, 17, tzinfo=BEIJING),
+            datetime(2026, 11, 17, tzinfo=BEIJING),
+            datetime(2026, 11, 20, tzinfo=BEIJING),
+        ),
+        (
+            datetime(2026, 11, 18, tzinfo=BEIJING),
+            datetime(2026, 11, 17, tzinfo=BEIJING),
+            datetime(2026, 11, 17, tzinfo=BEIJING),
+            datetime(2026, 11, 20, tzinfo=BEIJING),
+            datetime(2026, 11, 20, tzinfo=BEIJING),
+        ),
+        (
+            datetime(2026, 11, 19, tzinfo=BEIJING),
+            datetime(2026, 11, 17, tzinfo=BEIJING),
+            datetime(2026, 11, 17, tzinfo=BEIJING),
+            datetime(2026, 11, 20, tzinfo=BEIJING),
+            datetime(2026, 11, 20, tzinfo=BEIJING),
+        ),
+        (
+            datetime(2026, 11, 20, tzinfo=BEIJING),
+            datetime(2026, 11, 17, tzinfo=BEIJING),
+            datetime(2026, 11, 20, tzinfo=BEIJING),
+            datetime(2026, 11, 20, tzinfo=BEIJING),
+            datetime(2026, 11, 22, tzinfo=BEIJING),
+        ),
+        (
+            datetime(2026, 11, 21, tzinfo=BEIJING),
+            datetime(2026, 11, 20, tzinfo=BEIJING),
+            datetime(2026, 11, 20, tzinfo=BEIJING),
+            datetime(2026, 11, 22, tzinfo=BEIJING),
+            datetime(2026, 11, 22, tzinfo=BEIJING),
+        ),
+    ],
+)
+def test_digest_slot_is_sun_tue_fri_nine_beijing(
+    local_date,
+    expected_latest_before,
+    expected_latest_at,
+    expected_next_before,
+    expected_next_at,
+):
+    before_nine = local_date.replace(hour=8, minute=59)
+    at_nine = local_date.replace(hour=9)
+    after_nine = local_date.replace(hour=9, minute=1)
+
+    def slot(date_at_midnight):
+        return date_at_midnight.replace(hour=9).astimezone(UTC)
+
+    assert latest_github_digest_slot(before_nine.astimezone(UTC)) == slot(expected_latest_before)
+    assert latest_github_digest_slot(at_nine.astimezone(UTC)) == slot(expected_latest_at)
+    assert latest_github_digest_slot(after_nine.astimezone(UTC)) == slot(expected_latest_at)
+    assert next_github_digest_slot(before_nine.astimezone(UTC)) == slot(expected_next_before)
+    assert next_github_digest_slot(at_nine.astimezone(UTC)) == slot(expected_next_at)
+    assert next_github_digest_slot(after_nine.astimezone(UTC)) == slot(expected_next_at)
 
 
 def test_publish_gate_rejects_remote_image_until_localized():

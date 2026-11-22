@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 BEIJING = ZoneInfo("Asia/Shanghai")
+GITHUB_DIGEST_WEEKDAYS = frozenset({1, 4, 6})
 
 
 def latest_slot(at: datetime) -> datetime:
@@ -25,13 +26,13 @@ def next_slot(at: datetime) -> datetime:
 
 
 def latest_github_digest_slot(at: datetime) -> datetime | None:
-    """Return the latest Mon/Wed/Fri 09:00 Beijing slot at or before ``at``."""
+    """Return the latest Sun/Tue/Fri 09:00 Beijing time slot at or before ``at``."""
     if at.tzinfo is None or at.utcoffset() is None:
         raise ValueError("Schedule timestamps must include a timezone")
     local = at.astimezone(BEIJING)
     for days_back in range(8):
         candidate = local - timedelta(days=days_back)
-        if candidate.weekday() in {0, 2, 4}:
+        if candidate.weekday() in GITHUB_DIGEST_WEEKDAYS:
             slot = candidate.replace(hour=9, minute=0, second=0, microsecond=0)
             if slot <= local:
                 return slot.astimezone(UTC)
@@ -39,13 +40,13 @@ def latest_github_digest_slot(at: datetime) -> datetime | None:
 
 
 def next_github_digest_slot(at: datetime) -> datetime:
-    """Return the first GitHub digest slot strictly after ``at``."""
+    """Return the first Sun/Tue/Fri 09:00 Beijing time slot strictly after ``at``."""
     if at.tzinfo is None or at.utcoffset() is None:
         raise ValueError("Schedule timestamps must include a timezone")
     local = at.astimezone(BEIJING)
     for days_ahead in range(0, 9):
         candidate = local + timedelta(days=days_ahead)
-        if candidate.weekday() in {0, 2, 4}:
+        if candidate.weekday() in GITHUB_DIGEST_WEEKDAYS:
             slot = candidate.replace(hour=9, minute=0, second=0, microsecond=0)
             if slot > local:
                 return slot.astimezone(UTC)
