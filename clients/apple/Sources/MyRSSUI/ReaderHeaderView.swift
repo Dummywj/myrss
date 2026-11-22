@@ -30,14 +30,23 @@ struct ReaderHeaderView: View {
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                #if os(macOS)
+                .textSelection(.enabled)
+                #else
                 .allowsHitTesting(false)
+                #endif
             HStack(spacing: 8) {
                 Text(model.meta).lineLimit(2)
+                    #if os(macOS)
+                    .textSelection(.enabled)
+                    #endif
                 if let badge = model.badge { TypeBadge(text: badge) }
             }
             .font(.footnote).foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
+            #if os(iOS)
             .allowsHitTesting(false)
+            #endif
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 18) { buttons }
                 VStack(alignment: .leading, spacing: 10) { buttons }

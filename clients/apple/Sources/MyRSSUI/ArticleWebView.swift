@@ -1,6 +1,9 @@
 import MyRSSKit
 import SwiftUI
 import WebKit
+#if os(macOS)
+import AppKit
+#endif
 
 /// The article body in the shared web view, with a native header laid over the top of the document.
 /// The web view renders only the body; the header is SwiftUI, never reloaded when the body arrives, and
@@ -51,6 +54,9 @@ private struct HeaderOverlay<Content: View>: View {
 
     var body: some View {
         content()
+            #if os(macOS)
+            .background(ReaderHeaderWheelBridge(web: host.web))
+            #endif
             .onGeometryChange(for: Double.self) { $0.size.height } action: { host.setHeadHeight($0) }
             .offset(y: scroll.reserve - scroll.offset)
     }
@@ -95,5 +101,54 @@ extension HTMLWebView: UIViewRepresentable {
     }
     func updateUIView(_ view: WKWebView, context: Context) { update() }
     static func dismantleUIView(_ view: WKWebView, coordinator: ()) {}
+}
+#endif
+
+#if os(macOS)
+/// Selection makes the header an AppKit hit target above, rather than inside, the web view.
+/// Route only wheel events in the visible overlap to WebKit, preserving their deltas and phases.
+struct ReaderHeaderWheelBridge: NSViewRepresentable {
+    let web: WKWebView
+
+    func makeNSView(context: Context) -> WheelView { WheelView() }
+    func updateNSView(_ view: WheelView, context: Context) { view.web = web }
+
+    final class WheelView: NSView {
+        weak var web: WKWebView?
+        private var monitor: Any?
+        private var forwardingGesture = false
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            forwardingGesture = false
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                self?.forwardWheel(event, in: event.window) == true ? nil : event
+            }
+        }
+
+        func forwardWheel(_ event: NSEvent, in eventWindow: NSWindow?) -> Bool {
+            guard let web, let window, eventWindow === window, web.window === window, !web.isHidden else { return false }
+            let point = event.locationInWindow
+            // SwiftUI's clipping ancestor may report its viewport as our visibleRect.
+            let overHeader = bounds.intersection(visibleRect).contains(convert(point, from: nil))
+                && web.bounds.intersection(web.visibleRect).contains(web.convert(point, from: nil))
+            if event.phase.isEmpty && event.momentumPhase.isEmpty {
+                // Discrete mouse wheel ticks are independent of a trackpad gesture.
+                guard overHeader else { return false }
+            } else {
+                // Keep sending the sequence to WebKit even after the header moves offscreen.
+                if event.phase == .mayBegin || event.phase == .began { forwardingGesture = overHeader }
+                guard forwardingGesture else { return false }
+                if event.phase == .cancelled || event.momentumPhase == .ended { forwardingGesture = false }
+            }
+            web.scrollWheel(with: event)
+            return true
+        }
+    }
 }
 #endif
