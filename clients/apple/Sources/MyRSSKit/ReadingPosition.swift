@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Where the reader stopped in an article: a fraction of the scrollable height plus the nearest block,
 /// so the spot survives images loading late and small content edits.
@@ -53,7 +54,13 @@ public struct ReadingPosition: Codable, Equatable, Sendable {
 public actor ReadingPositionStore {
     public let fileURL: URL
     public let limit: Int
-    private var positions: [String: ReadingPosition]?
+    public enum CachedLookup: Sendable {
+        case notLoaded
+        case loaded(ReadingPosition?)
+    }
+
+    // The lock protects only the in-memory snapshot. File I/O stays on the actor.
+    private let positions = OSAllocatedUnfairLock<[String: ReadingPosition]?>(initialState: nil)
 
     public init(fileURL: URL, limit: Int = 2000) { self.fileURL = fileURL; self.limit = limit }
 
@@ -68,6 +75,15 @@ public actor ReadingPositionStore {
         return ReadingPositionStore(fileURL: base.appendingPathComponent("MyRSS/reading-positions.json"))
     }
 
+    public nonisolated func cachedPosition(for id: String) -> CachedLookup {
+        positions.withLock { table in
+            guard let table else { return .notLoaded }
+            return .loaded(table[id])
+        }
+    }
+
+    public func warmUp() { _ = loaded() }
+
     public func position(for id: String) -> ReadingPosition? { loaded()[id] }
 
     public func save(_ position: ReadingPosition?, for id: String) {
@@ -76,17 +92,17 @@ public actor ReadingPositionStore {
         if table.count > limit {
             for (key, _) in table.sorted(by: { $0.value.savedAt < $1.value.savedAt }).prefix(table.count - limit) { table[key] = nil }
         }
-        positions = table
+        positions.withLock { [table] in $0 = table }
         persist(table)
     }
 
     private func loaded() -> [String: ReadingPosition] {
-        if let positions { return positions }
+        if let table = positions.withLock({ $0 }) { return table }
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .secondsSince1970
         let table = (try? Data(contentsOf: fileURL)).flatMap { try? decoder.decode([String: ReadingPosition].self, from: $0) } ?? [:]
         // Entries written by older builds' test runs ("frames", "snap-…", "image-scheme") are not real article ids.
         let cleaned = table.filter { !Self.isTestArtifact($0.key) }
-        positions = cleaned
+        positions.withLock { $0 = cleaned }
         if cleaned.count != table.count { persist(cleaned) }
         return cleaned
     }

@@ -140,7 +140,7 @@ struct MainView: View {
             GeometryReader { viewport in
                 SwiftUI.Group {
                     if let articleSelection {
-                        ArticleReaderView(id: articleSelection, articles: articles, library: library).id(articleSelection)
+                        ArticleReaderView(id: articleSelection, articles: articles, library: library)
                     } else {
                         ContentUnavailableView("选择一篇文章", systemImage: "doc.text", description: Text("从文章列表中选择文章开始阅读。"))
                     }

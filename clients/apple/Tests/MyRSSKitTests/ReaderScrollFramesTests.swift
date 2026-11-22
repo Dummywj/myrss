@@ -12,6 +12,10 @@ import Testing
 struct ReaderScrollFramesTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MYRSS_FIX_FRAMES"] != nil))
     func topDownUp() async throws {
+        try await withSharedHost { try await captureFrames() }
+    }
+
+    private func captureFrames() async throws {
         let output = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MYRSS_FIX_FRAMES"]!)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let title = "这是一个非常非常长的标题，用来确认紧凑栏只显示单行并在末尾截断，而完整标题只在文章顶部出现"
@@ -42,7 +46,11 @@ struct ReaderScrollFramesTests {
             }
             func frame(_ label: String, y: Int) async throws {
                 _ = try await host.web.evaluateJavaScript("window.scrollTo(0,\(y));true")
-                try await Task.sleep(for: .milliseconds(600))
+                let deadline = ContinuousClock.now + .seconds(3)
+                while abs(host.scroll.offset - Double(y)) >= 1, ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                #expect(abs(host.scroll.offset - Double(y)) < 1)
                 hosting.layoutSubtreeIfNeeded()
                 let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds)!
                 hosting.cacheDisplay(in: hosting.bounds, to: rep)

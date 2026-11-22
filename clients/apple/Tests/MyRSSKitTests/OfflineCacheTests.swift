@@ -238,6 +238,36 @@ struct OfflineCacheTests {
         #expect(!fixture.manager.lastSyncIncomplete)
     }
 
+    @Test func precacheUsesStoredImageRefsAndMarksFreshBodiesRevalidated() async throws {
+        let fixture = OfflineFixture { request in
+            switch request.url!.lastPathComponent {
+            case "articles":
+                let list = query(request, "is_read") == "false" ? [offlineArticle("cached"), offlineArticle("fresh")] : []
+                return json(200, articlePage(list))
+            case "fresh": return (200, ["Content-Type": "application/json"], try offlineDetail("fresh"))
+            case "indexed-image", "unindexed-image": return imageResponse(request)
+            default: return json(500, "{}")
+            }
+        }
+        defer { fixture.close() }
+        let raw = try offlineDetail("cached", html: "<img src='/api/v1/images/unindexed-image'>")
+        await fixture.disk.save(raw: raw, detail: try JSONCoding.decoder().decode(ArticleDetail.self, from: raw))
+        await fixture.store.saveArticleIndex(OfflineArticleIndex(articles: [try decodedArticle(offlineArticle("cached"))],
+            imageRefs: ["cached": ["/api/v1/images/indexed-image"]], lastSyncedAt: Date()))
+
+        await fixture.manager.syncNow()
+        #expect(!fixture.manager.lastSyncIncomplete)
+        #expect(fixture.articles.refreshedDetails == ["fresh"])
+        #expect(await fixture.store.loadArticleIndex()?.imageRefs["cached"] == ["/api/v1/images/indexed-image"])
+        let paths = fixture.requests.map { $0.url!.lastPathComponent }
+        #expect(paths.filter { $0 == "indexed-image" }.count == 1)
+        #expect(!paths.contains("unindexed-image"))
+        #expect(!paths.contains("cached"))
+        #expect(paths.filter { $0 == "fresh" }.count == 1)
+        await ArticleDetailModel(id: "fresh", articles: fixture.articles).load()
+        #expect(fixture.requests.count == paths.count)
+    }
+
     @Test func onlinePrecachePreservesPaginationAndSkipsDeletedArticle() async throws {
         let fixture = OfflineFixture(limit: 3) { request in
             switch request.url!.lastPathComponent {

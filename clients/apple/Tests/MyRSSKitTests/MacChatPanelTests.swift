@@ -127,23 +127,19 @@ struct MacChatPanelTests {
             try await host.toggleChat()
             #expect(host.hasText("第一篇旧对话"))
             try await host.type("不应带到另一篇的草稿")
-            // Same route identity boundary as MainView's ArticleReaderView(...).id(articleSelection).
-            // Only navigation input changes; no chat model or state is accessed by the test.
+            // Change the route on the existing reader while its chat panel is open.
             host.route.article = "mac-b"
             try await host.wait("second reader replaces first") { host.hasText("第二篇正文，拥有独立的对话。") }
-            #expect(host.field == nil)
-            try await host.toggleChat()
+            try await host.wait("open panel loads the second conversation") { host.hasText("第二篇专属对话") }
             #expect(host.field?.stringValue == "")
-            #expect(host.hasText("第二篇专属对话"))
             #expect(!host.hasText("第一篇旧对话"))
             #expect(!host.hasText("不应带到另一篇的草稿"))
             #expect(await host.backend.historyReads.contains("mac-b"))
             try host.capture("11-second-article-conversation")
             host.route.article = "mac-a"
             try await host.wait("first reader returns") { host.hasText("第一篇正文，读者与对话同时存在。") }
-            try await host.toggleChat()
+            try await host.wait("open panel restores the first conversation") { host.hasText("第一篇旧对话") }
             #expect(host.field?.stringValue == "")
-            #expect(host.hasText("第一篇旧对话"))
             #expect(!host.hasText("第二篇专属对话"))
             #expect(await host.backend.questions.isEmpty)
             try host.capture("12-first-article-restored")
@@ -161,8 +157,8 @@ struct MacChatPanelTests {
     let library: LibraryModel
     var body: some View {
         NavigationStack {
-            ArticleReaderView(id: route.article, articles: articles, library: library).id(route.article)
-        }.environment(ConnectionModel()).frame(width: 1100, height: 800)
+            ArticleReaderView(id: route.article, articles: articles, library: library)
+        }.environment(ConnectionModel(tokenStore: InMemoryTokenStore())).frame(width: 1100, height: 800)
     }
 }
 

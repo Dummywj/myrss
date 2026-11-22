@@ -25,7 +25,9 @@ public final class ArticleDetailModel {
         guard !isLoading, retryAt.map({ $0 > Date() }) != true else { return }
         cancelLoading()
         message = nil
-        if articles.cachedDetail(for: id) != nil { return }
+        let showingMemory = articles.cachedDetail(for: id) != nil
+        if showingMemory && (articles.client.articleCache == nil || !articles.client.requests.isOnline ||
+                             articles.refreshedDetails.contains(id)) { return }
         let currentRevision = revision
         let cacheRevision = articles.cacheRevision
         let detailRevision = articles.detailRevision
@@ -40,8 +42,8 @@ public final class ArticleDetailModel {
             guard let self else { return }
             defer { if self.revision == currentRevision { self.isLoading = false; self.task = nil } }
             // A stored copy opens at once; the server is asked again only when its revision may differ.
-            var showingStored = false
-            if let disk = self.articles.client.articleCache, let stored = await disk.load(id: self.id) {
+            var showingStored = showingMemory
+            if !showingMemory, let disk = self.articles.client.articleCache, let stored = await disk.load(id: self.id) {
                 guard current(self) else { return }
                 self.articles.cacheStoredDetail(stored.detail)
                 showingStored = true

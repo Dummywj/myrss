@@ -66,7 +66,7 @@ public final class ArticlesModel {
 
     public init(client: APIClient, library: LibraryModel? = nil, connection: ConnectionModel? = nil,
                 cacheLifetime: TimeInterval = 60, filterCacheLimit: Int = 20,
-                articleLimit: Int = 500, detailCacheLimit: Int = 50,
+                articleLimit: Int = 500, detailCacheLimit: Int = 100,
                 now: @escaping () -> Date = Date.init, offlineStore: OfflineStore? = nil,
                 message: @escaping (Error) -> String = { $0.localizedDescription }) {
         self.client = client
@@ -216,17 +216,50 @@ public final class ArticlesModel {
 
     func detail(for id: String) -> ArticleDetail? { details[id] }
 
+    /// Warm a bounded window of the visible list using only local article bodies.
+    public func prewarmCachedDetails(around id: String? = nil, radius: Int = 8) async {
+        guard let disk = client.articleCache, radius > 0, !Task.isCancelled else { return }
+        let orderedIDs = articles.map(\.id)
+        let candidates: [String]
+        if let id, let center = orderedIDs.firstIndex(of: id) {
+            let lower = center - min(center, radius)
+            let upper = center + min(orderedIDs.count - 1 - center, radius)
+            candidates = (lower...upper).sorted { abs($0 - center) < abs($1 - center) }.map { orderedIDs[$0] }
+        } else {
+            candidates = Array(orderedIDs.prefix(radius))
+        }
+        let cacheRevision = self.cacheRevision
+        let detailRevision = self.detailRevision
+        let warmUp = Task(priority: .utility) { [weak self, detailCacheLimit] in
+            for id in candidates.prefix(detailCacheLimit) {
+                guard let self, !Task.isCancelled, self.cacheRevision == cacheRevision,
+                      self.detailRevision == detailRevision else { return }
+                guard self.details[id] == nil, let stored = await disk.load(id: id) else { continue }
+                guard !Task.isCancelled, self.cacheRevision == cacheRevision,
+                      self.detailRevision == detailRevision else { return }
+                if self.details[id] == nil { self.cacheStoredDetail(stored.detail, preserveListMetadata: true) }
+            }
+        }
+        await withTaskCancellationHandler { await warmUp.value } onCancel: { warmUp.cancel() }
+    }
+
     /// Details fetched from the server since launch or the last refresh; disk copies are revalidated once.
     @ObservationIgnored var refreshedDetails: Set<String> = []
 
     /// Show a detail restored from disk. Read and starred flags stay as the list and local edits have them.
-    func cacheStoredDetail(_ stored: ArticleDetail) {
+    func cacheStoredDetail(_ stored: ArticleDetail, preserveListMetadata: Bool = false) {
         var value = stored
-        if let known = confirmed[stored.article.id] ?? offlineIndexArticles.first(where: { $0.id == stored.article.id }) {
-            value.article.isRead = known.isRead
-            value.article.isStarred = known.isStarred
+        if preserveListMetadata, let known = knownArticles[stored.article.id] {
+            // A speculative read must not replace newer list metadata with an older disk copy.
+            value.article = known
+            storeDetail(value)
+        } else {
+            if let known = confirmed[stored.article.id] ?? offlineIndexArticles.first(where: { $0.id == stored.article.id }) {
+                value.article.isRead = known.isRead
+                value.article.isStarred = known.isStarred
+            }
+            cacheDetail(value, stateRevision: stateRevisions[stored.article.id])
         }
-        cacheDetail(value, stateRevision: stateRevisions[stored.article.id])
     }
 
     func cachedDetail(for id: String) -> ArticleDetail? {
@@ -240,6 +273,11 @@ public final class ArticlesModel {
         ingest(detail.article, stateRevision: stateRevision)
         var value = detail
         value.article = knownArticles[detail.article.id] ?? detail.article
+        storeDetail(value)
+        pruneArticles()
+    }
+
+    private func storeDetail(_ value: ArticleDetail) {
         details[value.article.id] = value
         usage += 1
         detailUsage[value.article.id] = usage
@@ -247,7 +285,6 @@ public final class ArticlesModel {
             details[oldest] = nil
             detailUsage[oldest] = nil
         }
-        pruneArticles()
     }
 
     private func touchFilter() {

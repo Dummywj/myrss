@@ -1,5 +1,8 @@
 import MyRSSKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 struct ArticleListView: View {
     let model: ArticlesModel
@@ -16,8 +19,9 @@ struct ArticleListView: View {
     }
 
     var body: some View {
-        List(selection: listSelection) {
-            ForEach(model.articles) { article in
+        let rows = model.articles
+        return List(selection: listSelection) {
+            ForEach(rows) { article in
                 row(article)
                     .contextMenu { stateButtons(article) }
                     .swipeActions(edge: .leading) {
@@ -40,11 +44,14 @@ struct ArticleListView: View {
                 Button("加载更多") { Task { await model.loadMore() } }
                     .frame(maxWidth: .infinity)
                     .onAppear { Task { await model.loadMore() } }
-            } else if model.articles.isEmpty && model.hasLoaded {
+            } else if rows.isEmpty && model.hasLoaded {
                 ContentUnavailableView(model.emptyMessage, systemImage: "doc.text",
                     description: Text("可以切换筛选，或同步服务端已有的文章。"))
             }
         }
+        #if os(macOS)
+        .background(ArticleListMouseDown())
+        #endif
         .navigationTitle(title)
         .toolbar {
             #if os(macOS)
@@ -68,6 +75,10 @@ struct ArticleListView: View {
             selection = nil
             await model.setFilter(ArticleFilter(scope: scope, unreadOnly: model.filter.unreadOnly))
         }
+        .task(id: PrewarmTrigger(selection: selection, first: rows.first?.id, last: rows.last?.id,
+                                 filter: model.filter, revision: model.detailRevision), priority: .utility) {
+            await model.prewarmCachedDetails(around: selection)
+        }
         .onDisappear { model.cancelLoading() }
         #if os(iOS)
         .navigationDestination(for: ArticleRoute.self) { route in
@@ -76,9 +87,20 @@ struct ArticleListView: View {
         #endif
     }
 
+    private struct PrewarmTrigger: Equatable {
+        let selection: String?
+        let first: String?
+        let last: String?
+        let filter: ArticleFilter
+        let revision: UUID
+    }
+
     @ViewBuilder private func row(_ article: Article) -> some View {
         #if os(macOS)
-        NavigationLink(value: article.id) { ArticleRow(article: article, source: source(article)) }
+        ArticleRow(article: article, source: source(article))
+            .contentShape(Rectangle())
+            .tag(article.id)
+            .background(ArticleMouseDownTarget { selection = article.id })
         #else
         NavigationLink(value: ArticleRoute(id: article.id)) { ArticleRow(article: article, source: source(article)) }
         #endif
@@ -107,6 +129,79 @@ struct ArticleListView: View {
         }
     }
 }
+
+#if os(macOS)
+/// Native table selection highlights on mouse-down, but SwiftUI defers updating
+/// its binding while AppKit tracks the press. Handle plain presses before tracking.
+private struct ArticleListMouseDown: NSViewRepresentable {
+    func makeNSView(context: Context) -> Monitor { Monitor() }
+    func updateNSView(_ view: Monitor, context: Context) {}
+
+    final class Monitor: NSView {
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                self?.selectArticle(for: event) == true ? nil : event
+            }
+        }
+
+        private func selectArticle(for event: NSEvent) -> Bool {
+            let point = event.locationInWindow
+            guard let window, event.window === window, event.clickCount == 1,
+                  event.modifierFlags.intersection([.control, .shift, .command, .option]).isEmpty,
+                  bounds.contains(convert(point, from: nil)), let root = window.contentView,
+                  let hit = root.hitTest(root.superview?.convert(point, from: nil) ?? point),
+                  let row = ancestor(of: hit, type: NSTableRowView.self),
+                  let table = ancestor(of: row, type: NSTableView.self) else { return false }
+            var ancestor: NSView? = hit
+            while let view = ancestor, view !== row {
+                if let target = articleTarget(in: view, at: point) {
+                    if !window.isKeyWindow { window.makeKey() }
+                    window.makeFirstResponder(table)
+                    target.select()
+                    return true
+                }
+                ancestor = view.superview
+            }
+            return false
+        }
+
+        private func articleTarget(in view: NSView, at point: NSPoint) -> ArticleMouseDownTarget.Target? {
+            if let target = view as? ArticleMouseDownTarget.Target,
+               target.bounds.intersection(target.visibleRect).contains(target.convert(point, from: nil)) { return target }
+            return view.subviews.lazy.compactMap { self.articleTarget(in: $0, at: point) }.first
+        }
+
+        private func ancestor<T: NSView>(of view: NSView, type: T.Type) -> T? {
+            var ancestor: NSView? = view
+            while let view = ancestor {
+                if let match = view as? T { return match }
+                ancestor = view.superview
+            }
+            return nil
+        }
+    }
+}
+
+private struct ArticleMouseDownTarget: NSViewRepresentable {
+    let select: () -> Void
+
+    func makeNSView(context: Context) -> Target { Target() }
+    func updateNSView(_ view: Target, context: Context) { view.select = select }
+
+    final class Target: NSView {
+        var select: () -> Void = {}
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+#endif
 
 private struct ArticleRoute: Hashable { let id: String }
 

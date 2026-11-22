@@ -3,6 +3,7 @@ import MyRSSKit
 import SwiftUI
 
 struct ArticleReaderView: View {
+    let id: String
     @State private var model: ArticleDetailModel
     let library: LibraryModel
     @State private var zoomImage: ZoomImage?
@@ -18,6 +19,7 @@ struct ArticleReaderView: View {
 
     #if os(macOS)
     private static let barHeight = 40.0
+    @State private var hasWebBody = false
     #endif
 
     private var showingTranslation: Bool {
@@ -38,6 +40,7 @@ struct ArticleReaderView: View {
     }
 
     init(id: String, articles: ArticlesModel, library: LibraryModel) {
+        self.id = id
         _model = State(initialValue: ArticleDetailModel(id: id, articles: articles))
         self.library = library
     }
@@ -73,84 +76,59 @@ struct ArticleReaderView: View {
             .id(model.id)
     }
 
-    @ViewBuilder private var reader: some View {
+    private var reader: some View {
+        let detail = model.detail
         let embed = model.article.flatMap { ArticleHTML.videoEmbed(for: $0.url) }
-        VStack(spacing: 0) {
-            if let detail = model.detail, let html = webHTML(detail, embed: embed) {
-                // WebKit owns the HTML scroll area, preserving feed links, lists, tables and images.
-                // The title block is native and follows the document's scroll offset; the compact bar hides while reading down.
-                if model.message != nil || model.stateMessage != nil {
-                    errors
-                        .frame(maxWidth: Theme.readerWidth, alignment: .leading)
-                        .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                }
-                // A representable's ideal/native size must never become the
-                // viewport's minimum. Allocate the remaining height explicitly.
-                ArticleWebView(id: model.id, html: html, lead: ArticleContent.lead(detail,
-                    summary: ArticlePresentation.displaySummary(for: detail.article, showTranslation: showingTranslatedTitle)), embed: embed,
-                               baseURL: ArticleHTML.browserURL(model.article?.url),
-                               onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) },
-                               onImage: openImage) { layout in
-                    if let article = model.article { nativeHeader(article, layout: layout) }
-                }
-                #if os(macOS)
-                .overlay(alignment: .top) { compactBar }
-                #endif
-                .frame(minHeight: 0)
-            } else if let introduction = ArticleContent.introduction(for: model.article?.url),
-               model.article.map(ArticlePresentation.isVideo) == true,
-               model.detail.flatMap({ ArticlePresentation.readerHTML(detail: $0) }) == nil {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        headerContent
-                        if model.message != nil || model.stateMessage != nil { errors }
-                        Divider()
-                        Text(introduction.title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                        if let detail = model.detail {
-                            let text = ArticleContent.introductionText(detail)
-                            if !text.isEmpty {
-                                Text(text).font(.system(size: 16)).lineSpacing(5).textSelection(.enabled)
-                            }
-                        } else if model.isLoading {
-                            ProgressView("正在加载简介…")
-                        }
-                    }
-                    .frame(maxWidth: Theme.readerWidth, alignment: .leading)
-                    .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                }
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 24) {
-                        headerContent
-                        if model.message != nil || model.stateMessage != nil { errors }
-                        if let detail = model.detail {
-                            if let text = detail.contentText, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                if let lead = ArticleContent.lead(detail,
-                                    summary: ArticlePresentation.displaySummary(for: detail.article, showTranslation: showingTranslatedTitle)) {
-                                    Text(lead).font(.callout).foregroundStyle(.secondary).lineSpacing(5).textSelection(.enabled)
-                                    Divider()
-                                }
-                                Text(text).font(.body).lineSpacing(6).textSelection(.enabled)
-                            } else {
-                                let summary = ArticlePresentation.displaySummary(for: detail.article, showTranslation: showingTranslatedTitle)
-                                if !summary.isEmpty {
-                                    Text(summary).font(.body).lineSpacing(6).textSelection(.enabled)
-                                }
-                                ContentUnavailableView("此文章没有正文", systemImage: "doc.text",
-                                    description: Text("可以通过“打开原文”阅读来源网站。"))
-                            }
-                        } else if model.isLoading {
-                            ProgressView("正在加载正文…").frame(maxWidth: .infinity)
-                        }
-                    }
-                    .frame(maxWidth: Theme.readerWidth, alignment: .leading)
-                    .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                }
-            }
+        let html = detail.flatMap { webHTML($0, embed: embed) }
+        let showsWebBody = html != nil
+        let lead = detail.flatMap {
+            ArticleContent.lead($0, summary: ArticlePresentation.displaySummary(for: $0.article,
+                                                                                showTranslation: showingTranslatedTitle))
         }
+        #if os(macOS)
+        let waitingForBody = detail == nil && model.message == nil
+        let mountsWebBody = showsWebBody || (hasWebBody && waitingForBody)
+        #else
+        let mountsWebBody = showsWebBody
+        #endif
+        return ZStack {
+            if mountsWebBody {
+                VStack(spacing: 0) {
+                    if showsWebBody && (model.message != nil || model.stateMessage != nil) {
+                        errors
+                            .frame(maxWidth: Theme.readerWidth, alignment: .leading)
+                            .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                    }
+                    ArticleWebView(id: model.id, html: html ?? "", lead: lead, embed: embed,
+                                   baseURL: ArticleHTML.browserURL(model.article?.url), active: showsWebBody,
+                                   onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) },
+                                   onImage: openImage) { layout in
+                        if showsWebBody, let article = model.article { nativeHeader(article, layout: layout) }
+                    }
+                    #if os(macOS)
+                    .overlay(alignment: .top) { compactBar }
+                    #endif
+                    // The native view's ideal size must not become the viewport's minimum.
+                    .frame(minHeight: 0)
+                    .onDisappear { ReaderWebHost.shared.flushPosition() }
+                }
+                .opacity(showsWebBody ? 1 : 0)
+                .allowsHitTesting(showsWebBody)
+                .accessibilityHidden(!showsWebBody)
+            }
+            if !showsWebBody { nonWebReader }
+        }
+        #if os(macOS)
+        .onChange(of: showsWebBody, initial: true) { _, showsWebBody in
+            // While a cold detail is loading, leave the same representable in its
+            // slot under the loading UI. The outgoing DOM still owns its offset.
+            if showsWebBody || !waitingForBody { hasWebBody = showsWebBody }
+        }
+        .onChange(of: waitingForBody) { _, waiting in
+            if !waiting && !showsWebBody { hasWebBody = false }
+        }
+        #endif
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 if model.article?.publishedAt != nil {
@@ -177,12 +155,79 @@ struct ArticleReaderView: View {
         .onChange(of: scenePhase) { _, phase in
             ReaderWebHost.shared.sceneChanged(active: phase == .active, background: phase == .background)
         }
-        .onChange(of: model.id) { _, _ in chrome.reset() }
-        .task(id: model.articles.detailRevision) {
+        .onChange(of: id) { _, id in
+            model.cancelLoading()
+            chrome.reset()
+            zoomImage = nil
+            translationOverride = nil
+            model = ArticleDetailModel(id: id, articles: model.articles)
+        }
+        .task(id: LoadKey(id: model.id, revision: model.articles.detailRevision)) { [model] in
+            guard !Task.isCancelled else { return }
             model.cancelLoading()
             await model.load()
         }
-        .onDisappear { model.cancelLoading(); ReaderWebHost.shared.flushPosition() }
+        .onDisappear { model.cancelLoading() }
+    }
+
+    @ViewBuilder private var nonWebReader: some View {
+        if let introduction = ArticleContent.introduction(for: model.article?.url),
+           model.article.map(ArticlePresentation.isVideo) == true,
+           model.detail.flatMap({ ArticlePresentation.readerHTML(detail: $0) }) == nil {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    headerContent
+                    if model.message != nil || model.stateMessage != nil { errors }
+                    Divider()
+                    Text(introduction.title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    if let detail = model.detail {
+                        let text = ArticleContent.introductionText(detail)
+                        if !text.isEmpty {
+                            Text(text).font(.system(size: 16)).lineSpacing(5).textSelection(.enabled)
+                        }
+                    } else if model.isLoading {
+                        ProgressView("正在加载简介…")
+                    }
+                }
+                .frame(maxWidth: Theme.readerWidth, alignment: .leading)
+                .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
+                .frame(maxWidth: .infinity, alignment: .center)
+            }
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    headerContent
+                    if model.message != nil || model.stateMessage != nil { errors }
+                    if let detail = model.detail {
+                        if let text = detail.contentText, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            if let lead = ArticleContent.lead(detail,
+                                summary: ArticlePresentation.displaySummary(for: detail.article, showTranslation: showingTranslatedTitle)) {
+                                Text(lead).font(.callout).foregroundStyle(.secondary).lineSpacing(5).textSelection(.enabled)
+                                Divider()
+                            }
+                            Text(text).font(.body).lineSpacing(6).textSelection(.enabled)
+                        } else {
+                            let summary = ArticlePresentation.displaySummary(for: detail.article, showTranslation: showingTranslatedTitle)
+                            if !summary.isEmpty {
+                                Text(summary).font(.body).lineSpacing(6).textSelection(.enabled)
+                            }
+                            ContentUnavailableView("此文章没有正文", systemImage: "doc.text",
+                                description: Text("可以通过“打开原文”阅读来源网站。"))
+                        }
+                    } else if model.isLoading {
+                        ProgressView("正在加载正文…").frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(maxWidth: Theme.readerWidth, alignment: .leading)
+                .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
+                .frame(maxWidth: .infinity, alignment: .center)
+            }
+        }
+    }
+
+    private struct LoadKey: Equatable {
+        let id: String
+        let revision: UUID
     }
 
     private func openImage(_ source: String) {
