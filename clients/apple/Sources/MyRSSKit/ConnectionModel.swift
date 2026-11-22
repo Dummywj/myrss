@@ -20,6 +20,7 @@ public final class ConnectionModel {
         didSet { if state == .unauthorized { invalidateArticleCaches() } }
     }
     public private(set) var client: APIClient?
+    public private(set) var offlineCache: OfflineCacheManager?
     public private(set) var requests = RequestControl()
     /// Last settings or credential storage error, shown inline in the settings form.
     public private(set) var settingsError: String?
@@ -46,9 +47,13 @@ public final class ConnectionModel {
         articleObservers.append(ArticleObserver(model: model))
     }
 
+    public func registerOfflineCache(_ manager: OfflineCacheManager) { offlineCache = manager }
+
     private func invalidateArticleCaches() {
         articleObservers.removeAll { $0.model == nil }
         for observer in articleObservers { observer.model?.clearCaches() }
+        offlineCache?.cancelSync()
+        offlineCache = nil
     }
 
     static let serverURLKey = "myrss.serverURL"
@@ -278,9 +283,11 @@ public final class ConnectionModel {
         }
         if let endpoint, let token {
             let cacheRoot = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("MyRSS/cache", isDirectory: true)
+            let offlineStore = OfflineStore.standard(for: endpoint)
             client = APIClient(endpoint: endpoint, token: token, session: makeSession(), requests: control,
                                articleCache: ArticleDiskCache.standard(for: endpoint),
-                               imageCacheDirectory: cacheRoot.map { $0.appendingPathComponent("images-\(ArticleDiskCache.serverKey(endpoint))", isDirectory: true) })
+                               imageCacheDirectory: cacheRoot.map { $0.appendingPathComponent("images-\(ArticleDiskCache.serverKey(endpoint))", isDirectory: true) },
+                               offlineStore: offlineStore)
             if state == .unconfigured { state = .checking }
         } else {
             client = nil

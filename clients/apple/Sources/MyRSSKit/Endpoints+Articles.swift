@@ -30,6 +30,20 @@ public struct ArticleFilter: Equatable, Hashable, Sendable {
 }
 
 extension APIClient {
+    public func latestArticlesChronological(limit: Int = 100) async throws -> [Article] {
+        let count = max(1, limit)
+        async let unread: Page<Article> = send(APIRequest(.get, "/api/v1/articles", query: [
+            URLQueryItem(name: "is_read", value: "false"), URLQueryItem(name: "limit", value: String(count))
+        ]))
+        async let read: Page<Article> = send(APIRequest(.get, "/api/v1/articles", query: [
+            URLQueryItem(name: "is_read", value: "true"), URLQueryItem(name: "limit", value: String(count))
+        ]))
+        let pages = try await (unread, read)
+        var merged: [String: Article] = [:]
+        for article in pages.0.items + pages.1.items { merged[article.id] = article }
+        return Array(merged.values.sorted(by: Article.readingOrder).prefix(count))
+    }
+
     public func articles(filter: ArticleFilter = ArticleFilter(), cursor: String? = nil, limit: Int = 50) async throws -> Page<Article> {
         try await send(APIRequest(.get, "/api/v1/articles", query: filter.query + [
             URLQueryItem(name: "cursor", value: cursor),

@@ -64,14 +64,17 @@ public final class APIClient: Sendable {
     private let session: URLSession
     private let maxNetworkRetries: Int
     private let retryBaseDelay: Duration
+    public let offlineStore: OfflineStore?
 
     public init(
         endpoint: ServerEndpoint, token: String, session: URLSession = APIClient.defaultSession(),
         maxNetworkRetries: Int = 2, retryBaseDelay: Duration = .milliseconds(500),
-        requests: RequestControl = RequestControl(), articleCache: ArticleDiskCache? = nil, imageCacheDirectory: URL? = nil
+        requests: RequestControl = RequestControl(), articleCache: ArticleDiskCache? = nil, imageCacheDirectory: URL? = nil,
+        offlineStore: OfflineStore? = nil
     ) {
         self.articleCache = articleCache
-        self.imageDisk = imageCacheDirectory.map { DiskLRUCache(directory: $0, limitBytes: 300 * 1024 * 1024) }
+        self.imageDisk = imageCacheDirectory.map { DiskLRUCache(directory: $0, limitBytes: 500 * 1024 * 1024) }
+        self.offlineStore = offlineStore
         self.endpoint = endpoint
         self.token = token
         self.session = session
@@ -89,9 +92,18 @@ public final class APIClient: Sendable {
     /// use the authenticated API; ordinary images never receive credentials.
     public func imageData(for source: String) async throws -> (Data, String) {
         if let cached = await images.value(for: source) { return cached }
-        if let stored = await imageDisk?.value(forKey: source) {
-            await images.insert(stored.data, mime: stored.tag, for: source)
-            return (stored.data, stored.tag)
+        let canonical = ImageVariants.original(source)
+        let wantedWidth = ImageVariants.width(of: source)
+        let online = await requests.isOnline
+        if let stored = await imageDisk?.value(forKey: canonical), Self.imageCacheHit(tag: stored.tag, wantedWidth: wantedWidth, offline: !online) {
+            let mime = Self.imageMime(stored.tag)
+            await images.insert(stored.data, mime: mime, for: source)
+            return (stored.data, mime)
+        }
+        if canonical != source, let stored = await imageDisk?.value(forKey: source), Self.imageCacheHit(tag: stored.tag, wantedWidth: wantedWidth, offline: !online) {
+            let mime = Self.imageMime(stored.tag)
+            await images.insert(stored.data, mime: mime, for: source)
+            return (stored.data, mime)
         }
         do {
             let loaded = try await fetchImage(source)
@@ -100,7 +112,7 @@ public final class APIClient: Sendable {
         } catch let error as APIError {
             // A server that rejects `?w=` still serves the original.
             let original = ImageVariants.original(source)
-            guard original != source, case .server = error else { throw error }
+            guard original != source, case .server(let status, _) = error, (400..<500).contains(status) else { throw error }
             let loaded = try await imageData(for: original)
             await store(loaded, for: source)
             return loaded
@@ -109,8 +121,43 @@ public final class APIClient: Sendable {
 
     private func store(_ image: (Data, String), for source: String) async {
         await images.insert(image.0, mime: image.1, for: source)
-        await imageDisk?.insert(image.0, tag: image.1, forKey: source)
+        let canonical = ImageVariants.original(source)
+        let newWidth = ImageVariants.width(of: source)
+        let existingTag = await imageDisk?.tag(forKey: canonical)
+        let existingWidth = existingTag.flatMap(Self.imageWidth)
+        let existingIsOriginal = existingTag.map { Self.imageWidth($0) == nil } ?? false
+        let shouldReplace = existingTag == nil || (newWidth == nil ? true : (!existingIsOriginal && (existingWidth ?? 0) < newWidth!))
+        if shouldReplace { await imageDisk?.insert(image.0, tag: Self.imageTag(mime: image.1, width: newWidth), forKey: canonical) }
+        if canonical != source { await imageDisk?.remove(key: source) }
     }
+
+    private static func imageTag(mime: String, width: Int?) -> String { "\(mime)|\(width.map(String.init) ?? "orig")" }
+    private static func imageMime(_ tag: String) -> String { tag.split(separator: "|", maxSplits: 1).first.map(String.init) ?? tag }
+    private static func imageWidth(_ tag: String) -> Int? {
+        let parts = tag.split(separator: "|", maxSplits: 1)
+        guard parts.count > 1 else { return nil }
+        return Int(parts[1])
+    }
+    private static func imageCacheHit(tag: String, wantedWidth: Int?, offline: Bool) -> Bool {
+        guard !offline else { return true }
+        let stored = imageWidth(tag)
+        return stored == nil || (wantedWidth != nil && stored! >= wantedWidth!)
+    }
+
+    public func precacheImage(canonical: String) async -> Bool {
+        do { try await cacheOfflineImage(canonical: canonical); return true } catch { return false }
+    }
+
+    func cacheOfflineImage(canonical: String) async throws {
+        let source = ImageVariants.precacheURL(for: canonical)
+        if let tag = await imageDisk?.tag(forKey: canonical),
+           Self.imageCacheHit(tag: tag, wantedWidth: ImageVariants.width(of: source), offline: false) { return }
+        _ = try await imageData(for: source)
+    }
+
+    public func pruneImages(keeping canonicalSources: Set<String>) async { await imageDisk?.prune(keepingKeys: canonicalSources) }
+    public var imageCacheBytes: Int { get async { await imageDisk?.totalBytes ?? 0 } }
+    public func clearImageDiskCache() async { await imageDisk?.removeAll(); await images.removeAll() }
 
     private func fetchImage(_ source: String) async throws -> (Data, String) {
         var request: URLRequest
@@ -281,6 +328,7 @@ private actor ImageCache {
     func insert(_ data: Data, mime: String, for key: String) {
         cache.setObject(CachedImage(data: data, mime: mime), forKey: key as NSString, cost: data.count)
     }
+    func removeAll() { cache.removeAllObjects() }
 }
 private final class CachedImage {
     let data: Data

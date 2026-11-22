@@ -56,13 +56,16 @@ struct MainView: View {
             guard connection?.client === client else { return error.localizedDescription }
             return connection?.message(for: error) ?? error.localizedDescription
         }
-        let library = LibraryModel(client: client, message: message)
+        let offlineStore = client.offlineStore
+        let library = LibraryModel(client: client, offlineStore: offlineStore, message: message)
         _library = State(initialValue: library)
-        let articles = ArticlesModel(client: client, library: library, connection: connection, message: message)
+        let articles = ArticlesModel(client: client, library: library, connection: connection, offlineStore: offlineStore, message: message)
+        let offlineCache = offlineStore.map { OfflineCacheManager(client: client, offlineStore: $0, articles: articles, library: library) }
+        if let offlineCache { connection.registerOfflineCache(offlineCache) }
         let jobs = JobsModel(client: client, library: library, message: message)
         _articles = State(initialValue: articles)
         _jobs = State(initialValue: jobs)
-        _recovery = State(initialValue: RecoveryModel(connection: connection, library: library, articles: articles, jobs: jobs))
+        _recovery = State(initialValue: RecoveryModel(connection: connection, library: library, articles: articles, jobs: jobs, offlineCache: offlineCache))
     }
 
     private func startServices() {
@@ -108,7 +111,12 @@ struct MainView: View {
             } message: { item in
                 Text(item.isGroup ? "仅可删除空分组“\(item.name)”。" : "将退订“\(item.name)”，之后可重新添加。")
             }
-            .task { startServices() }
+            .task {
+                await library.hydrateFromOfflineStore()
+                await articles.hydrateFromOfflineStore()
+                await connection.offlineCache?.refreshStats()
+                startServices()
+            }
             .onChange(of: scenePhase) { _, phase in recovery.setActive(phase == .active) }
             .onChange(of: connection.state) { _, state in
                 if state == .unauthorized {
@@ -240,6 +248,15 @@ struct MainView: View {
 
     @ViewBuilder private var messages: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if !connection.requests.isOnline {
+                Text((connection.offlineCache?.pendingMutationCount ?? articles.pendingMutationCount) > 0
+                     ? "当前离线，已保存的内容可继续阅读。\((connection.offlineCache?.pendingMutationCount ?? articles.pendingMutationCount)) 条已读或收藏将在联网后同步。"
+                     : "当前离线，正在显示已保存的内容。")
+                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 12)
+            } else if connection.requests.isOnline && articles.isSyncingPendingMutations && articles.pendingMutationCount > 0 {
+                Text("已恢复联网，正在同步 \(articles.pendingMutationCount) 条变更…")
+                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 12)
+            }
             if let message = library.message {
                 ErrorBanner(message: message, retry: { Task { await library.load() } })
                 if let id = library.duplicateSubscriptionId {

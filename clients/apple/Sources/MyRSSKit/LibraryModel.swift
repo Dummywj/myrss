@@ -19,12 +19,19 @@ public final class LibraryModel {
     public private(set) var isIncomplete = false
 
     @ObservationIgnored private let client: APIClient
+    @ObservationIgnored private let offlineStore: OfflineStore?
     @ObservationIgnored private let errorMessage: (Error) -> String
     @ObservationIgnored private var loadRevision = UUID()
 
-    public init(client: APIClient, message: @escaping (Error) -> String = { $0.localizedDescription }) {
+    public init(client: APIClient, offlineStore: OfflineStore? = nil, message: @escaping (Error) -> String = { $0.localizedDescription }) {
         self.client = client
+        self.offlineStore = offlineStore
         errorMessage = message
+    }
+
+    public func hydrateFromOfflineStore() async {
+        guard groups.isEmpty && subscriptions.isEmpty, let snapshot = await offlineStore?.loadLibrarySnapshot() else { return }
+        groups = snapshot.groups; subscriptions = snapshot.subscriptions
     }
 
     public var unreadCount: Int { subscriptions.reduce(0) { $0 + $1.unreadCount } }
@@ -82,6 +89,7 @@ public final class LibraryModel {
             let loaded = try await client.allSubscriptions()
             guard loadRevision == revision, !Task.isCancelled else { return }
             subscriptions = loaded
+            await offlineStore?.saveLibrarySnapshot(LibrarySnapshot(groups: groups, subscriptions: subscriptions))
             isIncomplete = false
             message = groupMessage
         } catch let failure as PaginationFailure<Subscription> {
@@ -92,6 +100,7 @@ public final class LibraryModel {
                 .compactMap { $0 }.joined(separator: "\n")
         } catch {
             guard loadRevision == revision, !Task.isCancelled else { return }
+            if (error as? APIError) == .offline, !(groups.isEmpty && subscriptions.isEmpty) { message = nil; return }
             message = errorMessage(error)
         }
     }
@@ -184,7 +193,10 @@ public final class LibraryModel {
         }
     }
 
-    private func invalidateLoad() { loadRevision = UUID(); isLoading = false }
+    private func invalidateLoad() {
+        loadRevision = UUID(); isLoading = false
+        if let offlineStore { Task { await offlineStore.saveLibrarySnapshot(LibrarySnapshot(groups: groups, subscriptions: subscriptions)) } }
+    }
 
     private func upsert(_ subscription: Subscription) {
         if let index = subscriptions.firstIndex(where: { $0.id == subscription.id }) { subscriptions[index] = subscription }

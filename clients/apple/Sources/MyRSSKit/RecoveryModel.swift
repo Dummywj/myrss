@@ -34,17 +34,19 @@ public final class RecoveryModel {
     @ObservationIgnored private let articles: ArticlesModel
     @ObservationIgnored private let jobs: JobsModel
     @ObservationIgnored private let monitor: NetworkMonitor?
+    @ObservationIgnored private let offlineCache: OfflineCacheManager?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var revision = UUID()
     @ObservationIgnored private var started = false
 
     public init(connection: ConnectionModel, library: LibraryModel, articles: ArticlesModel,
-                jobs: JobsModel, monitor: NetworkMonitor? = NetworkMonitor()) {
+                jobs: JobsModel, monitor: NetworkMonitor? = NetworkMonitor(), offlineCache: OfflineCacheManager? = nil) {
         self.connection = connection
         self.library = library
         self.articles = articles
         self.jobs = jobs
         self.monitor = monitor
+        self.offlineCache = offlineCache
         jobs.setPollingAllowed(false)
     }
 
@@ -80,12 +82,14 @@ public final class RecoveryModel {
             await self.connection.recheckNow()
             guard !Task.isCancelled, self.isActive, self.isOnline,
                   self.connection.requests.canRequest else { return }
+            if self.offlineCache != nil || self.articles.pendingMutationCount > 0 { _ = await self.articles.syncPendingMutations() }
             self.jobs.setPollingAllowed(true)
             async let subscriptions: Void = self.library.load()
             async let articles: Void = self.articles.refreshIfNeeded()
             _ = await (subscriptions, articles)
             guard !Task.isCancelled else { return }
             await self.jobs.loadPendingResults()
+            self.offlineCache?.scheduleAutoSyncIfNeeded()
         }
     }
 
@@ -97,6 +101,7 @@ public final class RecoveryModel {
         task = nil
         isRecovering = false
         articles.cancelLoading()
+        offlineCache?.cancelSync()
         jobs.setPollingAllowed(false)
     }
 

@@ -20,6 +20,8 @@ public struct AppSettingsView: View {
                 }
             }
             .tabItem { Label("调度", systemImage: "clock") }
+            StorageSettingsView()
+                .tabItem { Label("存储", systemImage: "internaldrive") }
         }
         .navigationTitle("设置")
         #if os(macOS)
@@ -28,6 +30,68 @@ public struct AppSettingsView: View {
                minHeight: 320, idealHeight: 560, maxHeight: .infinity)
         .background(ResizableWindow(minimum: CGSize(width: 480, height: 320)))
         #endif
+    }
+}
+
+private struct StorageSettingsView: View {
+    @Environment(ConnectionModel.self) private var connection
+    @State private var showingClear = false
+
+    private var manager: OfflineCacheManager? { connection.offlineCache }
+    private var formattedSize: String {
+        ByteCountFormatter.string(fromByteCount: Int64(manager?.totalBytes ?? 0), countStyle: .file)
+    }
+    private var formattedDate: String {
+        guard let date = manager?.lastSyncedAt else { return "" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_Hans")
+        formatter.dateStyle = .short
+        formatter.timeStyle = .short
+        formatter.doesRelativeDateFormatting = true
+        return formatter.string(from: date)
+    }
+    var body: some View {
+        if let manager {
+            @Bindable var manager = manager
+            Form {
+                Section("概况") {
+                    Text("已缓存：\(manager.cachedArticleCount) / \(manager.articleLimit) 篇")
+                    Text("占用空间：\(formattedSize)（含正文与图片）")
+                    if manager.lastSyncedAt != nil { Text("上次缓存：\(formattedDate)") }
+                    if manager.isSyncing {
+                        HStack { ProgressView(); Text("正在缓存… \(manager.syncCompleted) / \(manager.syncTotal)") }
+                    } else if manager.lastSyncIncomplete {
+                        Text("上次缓存未完成，联网后重试")
+                    } else if manager.cachedArticleCount > 0 {
+                        Text("已是最新")
+                    } else if manager.autoPrecacheEnabled {
+                        Text("还没有缓存内容。开启自动预缓存，或点「立即缓存」。")
+                    } else { Text("自动预缓存已关闭。") }
+                    if manager.pendingMutationCount > 0 {
+                        Text("待同步：\(manager.pendingMutationCount) 条已读或收藏")
+                    }
+                }
+                Section {
+                    Toggle("自动预缓存最新 100 篇", isOn: $manager.autoPrecacheEnabled)
+                } footer: { Text("在后台保存最新文章，超出的较早文章会自动清理。") }
+                Section {
+                    Button("立即缓存") { Task { await manager.syncNow() } }
+                        .disabled(manager.isSyncing || !manager.client.requests.canRequest)
+                    Button("清空缓存", role: .destructive) { showingClear = true }
+                        .disabled(manager.cachedArticleCount == 0 && manager.totalBytes == 0)
+                }
+            }
+            .formStyle(.grouped)
+            .task { await manager.refreshStats() }
+            .confirmationDialog("清空离线缓存？", isPresented: $showingClear) {
+                Button("取消", role: .cancel) {}
+                Button("清空", role: .destructive) { Task { await manager.clearCache() } }
+            } message: {
+                Text("将删除已保存的正文和图片，释放 \(formattedSize)。不影响阅读进度和登录状态，联网后可重新缓存。" + (manager.pendingMutationCount > 0 ? "待同步的已读和收藏会保留。" : ""))
+            }
+        } else {
+            ContentUnavailableView("请先设置连接", systemImage: "network", description: Text("保存服务地址和令牌后可管理离线缓存。"))
+        }
     }
 }
 

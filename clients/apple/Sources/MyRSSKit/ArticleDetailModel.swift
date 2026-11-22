@@ -45,8 +45,13 @@ public final class ArticleDetailModel {
                 guard current(self) else { return }
                 self.articles.cacheStoredDetail(stored.detail)
                 showingStored = true
+                if !self.articles.client.requests.isOnline { return }
                 let refreshed = self.articles.refreshedDetails.contains(self.id)
                 if !ArticleDiskCache.needsRefresh(cached: stored, serverRevision: nil, refreshedThisSession: refreshed) { return }
+            }
+            if !self.articles.client.requests.isOnline {
+                self.message = "这篇文章还未缓存，联网后可查看。"
+                return
             }
             do {
                 let (loaded, raw) = try await self.articles.client.articleWithRaw(id: self.id)
