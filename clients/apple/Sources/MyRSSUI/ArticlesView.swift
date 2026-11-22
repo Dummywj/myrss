@@ -47,6 +47,11 @@ struct ArticleListView: View {
         }
         .navigationTitle(title)
         .toolbar {
+            #if os(macOS)
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.flexible)
+            }
+            #endif
             ToolbarItem {
                 Toggle(isOn: Binding(get: { model.filter.unreadOnly }, set: { unread in
                     Task { await model.setFilter(ArticleFilter(scope: scope, unreadOnly: unread)) }
