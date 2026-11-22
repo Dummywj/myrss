@@ -5,7 +5,13 @@ import Foundation
 /// tag (a revision or mime type) followed by the payload. Recency is tracked in memory and mirrored to the
 /// file's modification date so it survives a relaunch.
 public actor DiskLRUCache {
-    private struct Item { var size: Int; var used: Date }
+    private struct Item {
+        var size: Int
+        var used: Date
+        var persistedUsed: Date?
+    }
+
+    private static let recencyWriteInterval: TimeInterval = 60
 
     public let directory: URL
     public let limitBytes: Int
@@ -62,9 +68,9 @@ public actor DiskLRUCache {
             try encoded.write(to: url, options: .atomic)
         } catch { return }
         var table = loadedIndex()
-        table[name] = Item(size: encoded.count, used: now())
+        let stamp = now()
+        table[name] = Item(size: encoded.count, used: stamp, persistedUsed: writeRecency(stamp, to: url))
         index = table
-        try? FileManager.default.setAttributes([.modificationDate: table[name]!.used], ofItemAtPath: url.path)
         evict()
     }
 
@@ -89,11 +95,19 @@ public actor DiskLRUCache {
     }
 
     private func touch(_ name: String, at url: URL) {
-        var table = loadedIndex()
         let stamp = now()
-        table[name]?.used = stamp
-        index = table
-        try? FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: url.path)
+        index?[name]?.used = stamp
+        // Eviction uses exact in-memory recency. Throttle only the persisted approximation.
+        if let persisted = index?[name]?.persistedUsed,
+           abs(stamp.timeIntervalSince(persisted)) <= Self.recencyWriteInterval { return }
+        if let written = writeRecency(stamp, to: url) { index?[name]?.persistedUsed = written }
+    }
+
+    private func writeRecency(_ stamp: Date, to url: URL) -> Date? {
+        do {
+            try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: url.path)
+            return stamp
+        } catch { return nil }
     }
 
     private func discard(_ name: String) {
@@ -110,7 +124,8 @@ public actor DiskLRUCache {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
         for file in files where file.pathExtension == "entry" {
             let values = try? file.resourceValues(forKeys: Set(keys))
-            table[file.lastPathComponent] = Item(size: values?.fileSize ?? 0, used: values?.contentModificationDate ?? .distantPast)
+            let stamp = values?.contentModificationDate
+            table[file.lastPathComponent] = Item(size: values?.fileSize ?? 0, used: stamp ?? .distantPast, persistedUsed: stamp)
         }
         index = table
         return table

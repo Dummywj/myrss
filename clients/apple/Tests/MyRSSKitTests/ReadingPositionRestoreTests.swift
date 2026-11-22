@@ -60,8 +60,13 @@ struct ReadingPositionRestoreTests {
             #expect(initial.height > 80)
             for y in [1600, 1450, 0] {
                 _ = try await host.web.evaluateJavaScript("window.scrollTo(0,\(y));true")
-                try await Task.sleep(for: .milliseconds(250))
-                hosting.layoutSubtreeIfNeeded()
+                // Offscreen WebKit can throttle its frame callback while other suites are drawing.
+                let deadline = ContinuousClock.now + .seconds(3)
+                repeat {
+                    hosting.layoutSubtreeIfNeeded()
+                    if abs(abs(headerFrame.minY - initial.minY) - Double(y)) < 1 { break }
+                    try await Task.sleep(for: .milliseconds(20))
+                } while ContinuousClock.now < deadline
                 #expect(abs(abs(headerFrame.minY - initial.minY) - Double(y)) < 1)
                 #expect(headerFrame.height == initial.height)
             }

@@ -14,6 +14,8 @@ struct ArticleWebView<Header: View>: View {
     var lead: String?
     var embed: VideoEmbed?
     let baseURL: URL?
+    /// A cold detail can keep the mounted host idle while the loading UI is shown.
+    var active = true
     /// Reports the content offset (0 at the top) and the largest in-bounds offset, when known.
     var onScroll: (Double, Double?) -> Void = { _, _ in }
     var onImage: (String) -> Void = { _ in }
@@ -31,10 +33,11 @@ struct ArticleWebView<Header: View>: View {
                 HTMLWebView(host: host,
                             content: ReaderWebContent(id: id, html: html, lead: lead, embed: embed, baseURL: baseURL,
                                                       fontSize: fontSize, dark: colorScheme == .dark),
-                            onImage: onImage, paneWidth: layout.width, client: connection.client, open: { openURL($0) }, onScroll: onScroll)
+                            onImage: onImage, paneWidth: layout.width, client: connection.client, open: { openURL($0) },
+                            onScroll: onScroll, active: active)
                     .frame(width: viewport.size.width, height: viewport.size.height)
                     .accessibilityLabel("文章正文")
-                HeaderOverlay(scroll: host.scroll, host: host) { header(layout) }
+                HeaderOverlay(scroll: host.scroll, host: host, active: active) { header(layout) }
                     .frame(width: viewport.size.width, alignment: .topLeading)
             }
             .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
@@ -50,6 +53,7 @@ struct ArticleWebView<Header: View>: View {
 private struct HeaderOverlay<Content: View>: View {
     let scroll: ReaderScrollState
     let host: ReaderWebHost
+    let active: Bool
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -57,7 +61,9 @@ private struct HeaderOverlay<Content: View>: View {
             #if os(macOS)
             .background(ReaderHeaderWheelBridge(web: host.web))
             #endif
-            .onGeometryChange(for: Double.self) { $0.size.height } action: { host.setHeadHeight($0) }
+            .onGeometryChange(for: Double?.self) { active ? $0.size.height : nil } action: { height in
+                if let height { host.setHeadHeight(height) }
+            }
             .offset(y: scroll.reserve - scroll.offset)
     }
 }
@@ -71,8 +77,10 @@ private struct HTMLWebView {
     let client: APIClient?
     let open: (URL) -> Void
     let onScroll: (Double, Double?) -> Void
+    let active: Bool
 
     func update() {
+        guard active else { return }
         host.client = client
         host.open = open
         host.onScroll = onScroll

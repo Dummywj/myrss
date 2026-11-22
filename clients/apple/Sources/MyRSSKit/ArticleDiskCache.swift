@@ -29,8 +29,8 @@ public struct ArticleDiskCache: Sendable {
     }
 
     public func load(id: String) async -> CachedArticle? {
-        guard let entry = await store.value(forKey: id),
-              let detail = try? JSONCoding.decoder().decode(ArticleDetail.self, from: entry.data) else {
+        guard let entry = await store.value(forKey: id) else { return nil }
+        guard let detail = try? JSONCoding.decoder().decode(ArticleDetail.self, from: entry.data) else {
             await store.remove(key: id)
             return nil
         }

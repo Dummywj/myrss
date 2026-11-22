@@ -66,7 +66,7 @@ public final class OfflineCacheManager {
         lastSyncIncomplete = false
         syncCompleted = 0
         syncTotal = 0
-        syncTask = Task { [weak self] in await self?.runSync() }
+        syncTask = Task(priority: .utility) { [weak self] in await self?.runSync() }
     }
 
     private func runSync() async {
@@ -77,21 +77,38 @@ public final class OfflineCacheManager {
             let stateSnapshot = articles.stateRevisions
             let top = try await client.latestArticlesChronological(limit: articleLimit)
             try checkSyncCanContinue()
+            let priorRefs = await offlineStore.loadArticleIndex()?.imageRefs ?? [:]
+            try checkSyncCanContinue()
             syncTotal = top.count
             var cachedArticles: [Article] = []
             var refs: [String: [String]] = [:]
             for article in top {
                 try checkSyncCanContinue()
                 defer { syncCompleted += 1 }
+                let disk = client.articleCache
+                if let knownSources = priorRefs[article.id], await disk?.contains(id: article.id) == true {
+                    try checkSyncCanContinue()
+                    try await precacheImages(knownSources)
+                    refs[article.id] = knownSources
+                    cachedArticles.append(article)
+                    continue
+                }
                 let detail: ArticleDetail
-                if let cached = await client.articleCache?.load(id: article.id) {
+                if let cached = await disk?.load(id: article.id) {
                     detail = cached.detail
                 } else {
                     do {
                         let (loaded, raw) = try await client.articleWithRaw(id: article.id)
                         try checkSyncCanContinue()
                         detail = loaded
-                        await client.articleCache?.save(raw: raw, detail: detail)
+                        if let disk {
+                            let detailRevision = articles.detailRevision
+                            await disk.save(raw: raw, detail: detail)
+                            try checkSyncCanContinue()
+                            if articles.detailRevision == detailRevision {
+                                articles.refreshedDetails.insert(article.id)
+                            }
+                        }
                     } catch {
                         if Self.interruptsSync(error) { throw error }
                         // A detail can disappear after the list was fetched.
@@ -99,7 +116,10 @@ public final class OfflineCacheManager {
                     }
                 }
                 try checkSyncCanContinue()
-                let sources = ImageVariants.extractImageSources(from: detail, baseURL: ArticleHTML.browserURL(detail.article.url))
+                // The synchronous HTML scan runs on a child task without MainActor isolation.
+                async let extracted = Self.imageSources(in: detail)
+                let sources = await extracted
+                try checkSyncCanContinue()
                 try await precacheImages(sources)
                 refs[article.id] = sources
                 cachedArticles.append(article)
@@ -125,6 +145,10 @@ public final class OfflineCacheManager {
     private func checkSyncCanContinue() throws {
         try Task.checkCancellation()
         try client.requests.check(authenticated: true)
+    }
+
+    private nonisolated static func imageSources(in detail: ArticleDetail) -> [String] {
+        ImageVariants.extractImageSources(from: detail, baseURL: ArticleHTML.browserURL(detail.article.url))
     }
 
     private nonisolated static func interruptsSync(_ error: Error) -> Bool {
