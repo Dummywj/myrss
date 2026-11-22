@@ -77,9 +77,6 @@ struct MainView: View {
 
     var body: some View {
         navigation
-            #if os(macOS)
-            .toolbar { mainToolbar }
-            #endif
             .safeAreaInset(edge: .bottom, spacing: 0) { messages }
             .sheet(item: $editor) { request in
                 LibraryEditorView(request: request, library: library, jobs: jobs)
@@ -152,6 +149,8 @@ struct MainView: View {
                 .clipped()
             }
             .frame(minWidth: 360)
+            // Keep the detail toolbar attached when the reader is replaced by its placeholder.
+            .toolbar { mainToolbar }
         }
         .background(SplitViewPersistence())
         #else

@@ -1,0 +1,191 @@
+#if os(macOS)
+import AppKit
+import SwiftUI
+import Testing
+@testable import MyRSSKit
+@testable import MyRSSUI
+
+@MainActor
+struct MacToolbarLayoutTests {
+    @Test func toolbarStaysWithItsColumnsAcrossArticleAndScopeChanges() async throws {
+        try await withSharedHost {
+            let previousPositions = ReaderWebHost.shared.positions
+            ReaderWebHost.shared.positions = nil
+            defer { ReaderWebHost.shared.positions = previousPositions }
+
+            let fixture = ArticleHTTPFixture { request in
+                switch request.url?.path {
+                case "/api/v1/articles": return json(200, articlePage([articleJSON(read: true, starred: true)]))
+                case "/api/v1/articles/a1": return json(200, articleDetailJSON(read: true))
+                default: return json(404, "{}")
+                }
+            }
+            defer { fixture.close() }
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("myrss-toolbar-\(UUID())")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let store = OfflineStore(directory: directory)
+            let subscription = try JSONCoding.decoder().decode(Subscription.self, from: Data(subscriptionJSON(group: nil).utf8))
+            let group = FeedGroup(id: "group-1", name: "技术", parentId: nil)
+            await store.saveLibrarySnapshot(LibrarySnapshot(groups: [group], subscriptions: [subscription]))
+            let client = APIClient(endpoint: testEndpoint, token: "test-token", session: fixture.session,
+                                   maxNetworkRetries: 0, offlineStore: store)
+            let host = ToolbarWindow(client: client)
+            defer { host.close() }
+            try await host.wait("fixture article and sidebar rows") {
+                host.table(1)?.numberOfRows == 1 && host.table(0)?.numberOfRows == 5
+            }
+            let initial = try await host.measure("all / empty", hasChat: false)
+
+            let articleList = try #require(host.table(1))
+            articleList.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            let selected = try await host.measure("all / selected", hasChat: true)
+            selected.expectSamePositions(as: initial)
+
+            articleList.deselectAll(nil)
+            let deselected = try await host.measure("all / deselected", hasChat: false)
+            deselected.expectSamePositions(as: initial)
+
+            // The sidebar has All, Starred, the section header, the fixture group, and the ungrouped subscription.
+            let sidebar = try #require(host.table(0))
+            for (row, scope) in [(1, URLQueryItem(name: "is_starred", value: "true")),
+                                 (4, URLQueryItem(name: "subscription_id", value: subscription.id)),
+                                 (3, URLQueryItem(name: "group_id", value: group.id))] {
+                let list = try #require(host.table(1))
+                list.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+                let beforeScopeChange = try await host.measure("before \(scope.name) / selected", hasChat: true)
+                beforeScopeChange.expectSamePositions(as: initial)
+
+                sidebar.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                try await host.wait("scope request for \(scope)") {
+                    fixture.requests.contains { request in
+                        guard let url = request.url, url.path == "/api/v1/articles" else { return false }
+                        return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(scope) == true
+                    } && host.table(1)?.numberOfRows == 1
+                }
+                let afterScopeChange = try await host.measure("\(scope.name) / reset", hasChat: false)
+                afterScopeChange.expectSamePositions(as: initial)
+            }
+        }
+    }
+}
+
+private let listActions = ["仅未读", "同步文章"]
+private let detailActions = ["设置", "同步", "任务（0）", "添加与导入"]
+private let chatAction = "问 AI"
+
+private struct ToolbarLayout {
+    let dividerX: CGFloat
+    let frames: [String: NSRect]
+
+    func expectSamePositions(as initial: ToolbarLayout) {
+        #expect(abs(dividerX - initial.dividerX) <= 1)
+        for label in listActions + detailActions {
+            if let frame = frames[label], let reference = initial.frames[label] {
+                #expect(abs(frame.minX - reference.minX) <= 1, "Toolbar item moved: \(label)")
+            }
+        }
+    }
+}
+
+/// Keep the test at 1200 points without restoring the main window's saved frame.
+private final class FixedFrameWindow: NSWindow {
+    override func setFrameUsingName(_ name: NSWindow.FrameAutosaveName) -> Bool { false }
+    override func setFrameAutosaveName(_ name: NSWindow.FrameAutosaveName) -> Bool { false }
+}
+
+@MainActor
+private final class ToolbarWindow {
+    private let window: NSWindow
+    private let hosting: NSView
+
+    init(client: APIClient) {
+        _ = NSApplication.shared
+        let connection = ConnectionModel(tokenStore: InMemoryTokenStore())
+        // NSHostingController installs SwiftUI's toolbar in the window that hosts its NSHostingView.
+        let controller = NSHostingController(rootView: MainView(client: client, connection: connection, showSettings: .constant(false))
+            .environment(connection))
+        hosting = controller.view
+        let frame = NSRect(x: -20000, y: -20000, width: 1200, height: 720)
+        window = FixedFrameWindow(contentRect: frame, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = controller
+        window.setContentSize(frame.size)
+        window.setFrameOrigin(frame.origin)
+    }
+
+    func close() {
+        window.contentViewController = nil
+        window.close()
+    }
+
+    private var split: NSSplitView? {
+        views(in: hosting).compactMap { $0 as? NSSplitView }.first {
+            $0.isVertical && $0.arrangedSubviews.count == 3
+        }
+    }
+
+    func table(_ column: Int) -> NSTableView? {
+        guard let split else { return nil }
+        return views(in: split.arrangedSubviews[column]).compactMap { $0 as? NSTableView }.first
+    }
+
+    private func itemFrame(_ label: String) -> NSRect? {
+        // SwiftUI places the accessory view inside the AppKit toolbar item's rendered view.
+        guard let item = window.toolbar?.visibleItems?.first(where: { $0.label == label }),
+              let view = item.view?.superview, view.window === window, !view.isHiddenOrHasHiddenAncestor else { return nil }
+        let frame = view.convert(view.bounds, to: nil)
+        return frame.isEmpty ? nil : frame
+    }
+
+    func measure(_ state: String, hasChat: Bool) async throws -> ToolbarLayout {
+        let labels = listActions + detailActions + (hasChat ? [chatAction] : [])
+        try await wait("visible toolbar items for \(state)") {
+            (self.window.toolbar?.items.contains { $0.label == chatAction } == true) == hasChat &&
+                labels.allSatisfy { self.itemFrame($0) != nil }
+        }
+        #expect(!window.isVisible && !window.isKeyWindow && !window.isMainWindow)
+        #expect(window.frame.width == 1200)
+        let split = try #require(split)
+        let sidebar = split.arrangedSubviews[0]
+        let detail = split.arrangedSubviews[2]
+        let sidebarEnd = sidebar.convert(sidebar.bounds, to: nil).maxX
+        let detailFrame = detail.convert(detail.bounds, to: nil)
+        let frames = try Dictionary(uniqueKeysWithValues: labels.map { label in
+            (label, try #require(itemFrame(label)))
+        })
+        let dividerX = detailFrame.minX
+        let positions = labels.compactMap { label in frames[label].map { "\(label)=\($0.minX)" } }
+        print("Mac toolbar \(state) (detail starts at \(dividerX)): \(positions.joined(separator: ", "))")
+        for label in listActions {
+            let frame = try #require(frames[label])
+            #expect(frame.minX >= sidebarEnd && frame.maxX <= dividerX, "List item outside middle column: \(label)")
+        }
+        if #available(macOS 26.0, *) {
+            let trailingListItem = try #require(frames[listActions[1]])
+            #expect(dividerX - trailingListItem.maxX <= 24, "List actions should align with the trailing divider")
+        }
+        var nextX = dividerX
+        for label in detailActions + (hasChat ? [chatAction] : []) {
+            let frame = try #require(frames[label])
+            #expect(frame.minX >= dividerX && frame.maxX <= detailFrame.maxX, "Detail item outside reader column: \(label)")
+            #expect(abs(frame.minX - nextX) <= 24, "Detail item should be beside the divider or previous action: \(label)")
+            nextX = frame.maxX
+        }
+        return ToolbarLayout(dividerX: dividerX, frames: frames)
+    }
+
+    func wait(_ description: String, until predicate: () -> Bool) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(4)
+        repeat {
+            hosting.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            if predicate() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        } while clock.now < deadline
+        try #require(predicate(), Comment(rawValue: description))
+    }
+
+    private func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
+}
+#endif
