@@ -12,8 +12,13 @@ public final class ArticlesModel {
     public private(set) var stateMessages: [String: String] = [:]
     public private(set) var hasLoaded = false
     public private(set) var knownArticles: [String: Article] = [:]
+    public private(set) var pendingMutationCount = 0
+    public private(set) var isSyncingPendingMutations = false
+    public var onPendingMutationsChanged: ((Int) -> Void)?
     private var ids: [String] = []
     private var details: [String: ArticleDetail] = [:]
+    @ObservationIgnored private var offlineIndexArticles: [Article] = []
+    @ObservationIgnored private let offlineStore: OfflineStore?
 
     // Filter entries reference one shared article store, so writes and rollbacks update every view.
     private struct CachedFilter {
@@ -38,6 +43,7 @@ public final class ArticlesModel {
     public private(set) var detailRevision = UUID()
 
     @ObservationIgnored public let client: APIClient
+    @ObservationIgnored private let library: LibraryModel?
     @ObservationIgnored private let errorMessage: (Error) -> String
     @ObservationIgnored private let readChanged: (String, Int) -> Void
     @ObservationIgnored private var revision = UUID()
@@ -59,7 +65,7 @@ public final class ArticlesModel {
     public init(client: APIClient, library: LibraryModel? = nil, connection: ConnectionModel? = nil,
                 cacheLifetime: TimeInterval = 60, filterCacheLimit: Int = 20,
                 articleLimit: Int = 500, detailCacheLimit: Int = 50,
-                now: @escaping () -> Date = Date.init,
+                now: @escaping () -> Date = Date.init, offlineStore: OfflineStore? = nil,
                 message: @escaping (Error) -> String = { $0.localizedDescription }) {
         self.client = client
         self.cacheLifetime = cacheLifetime
@@ -67,6 +73,8 @@ public final class ArticlesModel {
         self.articleLimit = max(1, articleLimit)
         self.detailCacheLimit = max(1, detailCacheLimit)
         self.now = now
+        self.offlineStore = offlineStore
+        self.library = library
         errorMessage = message
         readChanged = { [weak library] id, delta in library?.adjustUnreadCount(subscriptionId: id, by: delta) }
         connection?.registerArticles(self)
@@ -76,6 +84,43 @@ public final class ArticlesModel {
     public var hasMore: Bool { nextCursor != nil || invalidatedPagination.contains(filter) }
     public var emptyMessage: String {
         filter.unreadOnly ? "暂无未读文章" : (filter.scope == .starred ? "暂无收藏文章" : "暂无文章")
+    }
+
+    public func hydrateFromOfflineStore() async {
+        guard let offlineStore, let index = await offlineStore.loadArticleIndex() else { return }
+        offlineIndexArticles = index.articles
+        for mutation in await offlineStore.loadOutbox() { apply(mutation, to: &offlineIndexArticles) }
+        pendingMutationCount = (await offlineStore.loadOutbox()).count
+        onPendingMutationsChanged?(pendingMutationCount)
+        for article in offlineIndexArticles { knownArticles[article.id] = article; confirmed[article.id] = article }
+        if ids.isEmpty && !hasLoaded { renderOffline() }
+    }
+
+    public func ingestOfflineIndex(_ articles: [Article]) {
+        offlineIndexArticles = articles
+        for article in articles { knownArticles[article.id] = article; confirmed[article.id] = article }
+        renderOffline()
+    }
+
+    private func apply(_ mutation: PendingArticleStateMutation, to articles: inout [Article]) {
+        guard let i = articles.firstIndex(where: { $0.id == mutation.articleId }) else { return }
+        if let value = mutation.isRead { articles[i].isRead = value }
+        if let value = mutation.isStarred { articles[i].isStarred = value }
+    }
+
+    private func renderOffline() {
+        var values = offlineIndexArticles
+        if filter.unreadOnly { values = values.filter { !$0.isRead } }
+        switch filter.scope {
+        case .all: break
+        case .starred: values = values.filter(\.isStarred)
+        case .subscription(let id): values = values.filter { $0.subscriptionId == id }
+        case .group(let id):
+            let ids = Set((library?.subscriptions(in: id, includingDescendants: true) ?? []).map(\.id))
+            values = values.filter { $0.subscriptionId.map(ids.contains) == true }
+        }
+        values.sort(by: Article.readingOrder)
+        ids = values.map(\.id); nextCursor = nil; hasLoaded = true; message = nil; failedFirstPage = false
     }
 
     public func setFilter(_ newFilter: ArticleFilter) async {
@@ -222,6 +267,7 @@ public final class ArticlesModel {
 
     private func startPage(cursor: String?) async {
         guard !isLoading, retryAt.map({ $0 > now() }) != true else { return }
+        if !client.requests.isOnline && offlineStore != nil { renderOffline(); return }
         let currentRevision = revision
         let currentFilter = filter
         let stateSnapshot = stateRevisions
@@ -262,6 +308,7 @@ public final class ArticlesModel {
                     await self.reload()
                     return
                 }
+                if let api = error as? APIError, api == .offline, self.offlineStore != nil { self.renderOffline(); return }
                 let description = self.describe(error)
                 self.retryAt = Self.retryDate(error)
                 self.message = description
@@ -283,6 +330,10 @@ public final class ArticlesModel {
     /// A list/detail read started before a write must not overwrite that write's state.
     func ingest(_ article: Article, stateRevision: UUID?) {
         var value = article
+        if let local = offlineIndexArticles.first(where: { $0.id == article.id }) {
+            value.isRead = local.isRead
+            value.isStarred = local.isStarred
+        }
         if stateRevisions[article.id] != stateRevision || pending[article.id]?.isEmpty == false,
            let previous = confirmed[article.id] {
             value.isRead = previous.isRead
@@ -310,6 +361,13 @@ public final class ArticlesModel {
 
     private func mutate(id: String, patch: ArticleStatePatch) async -> Bool {
         guard knownArticles[id] != nil, stateRetryAt[id].map({ $0 > Date() }) != true else { return false }
+        if let offlineStore, !client.requests.isOnline {
+            await offlineStore.enqueueMutation(articleId: id, patch: patch, now: now())
+            apply(patch, to: id)
+            pendingMutationCount = await offlineStore.loadOutbox().count
+            onPendingMutationsChanged?(pendingMutationCount)
+            return true
+        }
         let operation = Mutation(patch: patch)
         pending[id, default: []].append(operation)
         stateRevisions[id] = UUID()
@@ -333,10 +391,20 @@ public final class ArticlesModel {
                 failedPatches[id] = nil
                 stateMessages[id] = nil
                 stateRetryAt[id] = nil
+                if let offlineStore { await offlineStore.removeMutation(articleId: id); pendingMutationCount = await offlineStore.loadOutbox().count; onPendingMutationsChanged?(pendingMutationCount) }
                 succeeded = true
             } catch {
                 guard self.cacheRevision == cacheRevision, !Task.isCancelled else { return false }
                 let description = describe(error)
+                if let offlineStore, Self.shouldQueue(error) {
+                    await offlineStore.enqueueMutation(articleId: id, patch: patch, now: now())
+                    self.apply(patch, to: id)
+                    self.pendingMutationCount = await offlineStore.loadOutbox().count
+                    self.onPendingMutationsChanged?(self.pendingMutationCount)
+                    self.pending[id]?.removeAll { $0.id == operation.id }
+                    self.writes[id] = nil
+                    return true
+                }
                 guard self.cacheRevision == cacheRevision else { return false }
                 failedPatches[id] = patch
                 stateMessages[id] = description
@@ -367,6 +435,46 @@ public final class ArticlesModel {
         }
         writes[id] = task
         return await task.value
+    }
+
+    private func apply(_ patch: ArticleStatePatch, to id: String) {
+        if let isRead = patch.isRead { confirmed[id]?.isRead = isRead }
+        if let isStarred = patch.isStarred { confirmed[id]?.isStarred = isStarred }
+        render(id: id)
+        if let i = offlineIndexArticles.firstIndex(where: { $0.id == id }) {
+            if let isRead = patch.isRead { offlineIndexArticles[i].isRead = isRead }
+            if let isStarred = patch.isStarred { offlineIndexArticles[i].isStarred = isStarred }
+        }
+        if let offlineStore {
+            Task { await offlineStore.updateCachedArticleState(id: id, isRead: patch.isRead, isStarred: patch.isStarred) }
+        }
+    }
+
+    @discardableResult
+    public func syncPendingMutations() async -> Int {
+        guard let offlineStore, client.requests.canRequest, !isSyncingPendingMutations else { return pendingMutationCount }
+        isSyncingPendingMutations = true
+        defer { isSyncingPendingMutations = false }
+        for mutation in await offlineStore.loadOutbox().sorted(by: { $0.updatedAt < $1.updatedAt }) {
+            do {
+                let state = try await client.updateArticleState(id: mutation.articleId, patch: ArticleStatePatch(isRead: mutation.isRead, isStarred: mutation.isStarred))
+                await offlineStore.removeMutation(articleId: mutation.articleId)
+                confirmed[mutation.articleId]?.isRead = state.isRead; confirmed[mutation.articleId]?.isStarred = state.isStarred
+                render(id: mutation.articleId)
+            } catch let error as APIError {
+                if error.status == 404 { await offlineStore.removeMutation(articleId: mutation.articleId); continue }
+                if error.status == 401 || error.isTransient || error.status == 429 { break }
+                break
+            } catch { break }
+        }
+        pendingMutationCount = await offlineStore.loadOutbox().count
+        onPendingMutationsChanged?(pendingMutationCount)
+        return pendingMutationCount
+    }
+
+    private static func shouldQueue(_ error: Error) -> Bool {
+        guard let api = error as? APIError else { return false }
+        return api.isTransient && api.status != 401 && api.status != 403 && api.status != 404
     }
 
     private func render(id: String, adjustCount: Bool = true) {

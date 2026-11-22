@@ -9,17 +9,33 @@ public actor DiskLRUCache {
 
     public let directory: URL
     public let limitBytes: Int
+    public let limitCount: Int?
     private let now: @Sendable () -> Date
     private var index: [String: Item]?
 
-    public init(directory: URL, limitBytes: Int, now: @escaping @Sendable () -> Date = { Date() }) {
+    public init(directory: URL, limitBytes: Int, limitCount: Int? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
         self.directory = directory
         self.limitBytes = limitBytes
+        self.limitCount = limitCount
         self.now = now
     }
 
     public var totalBytes: Int { loadedIndex().values.reduce(0) { $0 + $1.size } }
     public var count: Int { loadedIndex().count }
+
+    public func contains(key: String) -> Bool { loadedIndex()[Self.fileName(for: key)] != nil }
+
+    public func allEntryNames() -> Set<String> { Set(loadedIndex().keys) }
+
+    public func prune(keepingKeys keys: Set<String>) {
+        var table = loadedIndex()
+        let keep = Set(keys.map(Self.fileName(for:)))
+        for name in table.keys where !keep.contains(name) {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+            table[name] = nil
+        }
+        index = table
+    }
 
     public func value(forKey key: String) -> (data: Data, tag: String)? {
         let name = Self.fileName(for: key)
@@ -62,9 +78,9 @@ public actor DiskLRUCache {
     private func evict() {
         var table = loadedIndex()
         var total = table.values.reduce(0) { $0 + $1.size }
-        guard total > limitBytes else { return }
+        guard total > limitBytes || (limitCount.map { table.count > $0 } ?? false) else { return }
         for (name, item) in table.sorted(by: { $0.value.used < $1.value.used }) {
-            guard total > limitBytes else { break }
+            guard total > limitBytes || (limitCount.map { table.count > $0 } ?? false) else { break }
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
             table[name] = nil
             total -= item.size

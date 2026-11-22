@@ -11,10 +11,11 @@ public struct CachedArticle: Sendable {
 /// content revision (the server's `updated_at`, or a fingerprint of the content on servers without one).
 public struct ArticleDiskCache: Sendable {
     public static let defaultLimitBytes = 200 * 1024 * 1024
+    public static let defaultArticleLimit = 100
     let store: DiskLRUCache
 
-    public init(directory: URL, limitBytes: Int = Self.defaultLimitBytes, now: @escaping @Sendable () -> Date = { Date() }) {
-        store = DiskLRUCache(directory: directory, limitBytes: limitBytes, now: now)
+    public init(directory: URL, limitBytes: Int = Self.defaultLimitBytes, limitCount: Int = Self.defaultArticleLimit, now: @escaping @Sendable () -> Date = { Date() }) {
+        store = DiskLRUCache(directory: directory, limitBytes: limitBytes, limitCount: limitCount, now: now)
     }
 
     /// `Application Support/MyRSS/cache/articles-<server hash>`; one folder per server so accounts never mix.
@@ -42,6 +43,9 @@ public struct ArticleDiskCache: Sendable {
 
     public func removeAll() async { await store.removeAll() }
     public var totalBytes: Int { get async { await store.totalBytes } }
+    public var count: Int { get async { await store.count } }
+    public func contains(id: String) async -> Bool { await store.contains(key: id) }
+    public func prune(keeping ids: Set<String>) async { await store.prune(keepingKeys: ids) }
 
     /// `updated_at` when the server sends it, else a digest of everything the reader renders.
     public static func revision(of detail: ArticleDetail) -> String {
