@@ -10,6 +10,9 @@ struct ArticleReaderView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
+    #if os(iOS)
+    @Environment(\.locale) private var locale
+    #endif
 
     @ScaledMetric(relativeTo: .title2) private var titleSize = 24.0
     @State private var translationOverride: (id: String, show: Bool)?
@@ -128,7 +131,6 @@ struct ArticleReaderView: View {
         .onChange(of: waitingForBody) { _, waiting in
             if !waiting && !showsWebBody { hasWebBody = false }
         }
-        #endif
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if model.article?.publishedAt != nil {
                 publicationDate
@@ -137,6 +139,7 @@ struct ArticleReaderView: View {
                     .overlay(alignment: .top) { Divider().opacity(0.5) }
             }
         }
+        #endif
         .background(Theme.readerBackground(colorScheme))
         .navigationTitle("阅读")
         #if os(iOS)
@@ -356,10 +359,16 @@ struct ArticleReaderView: View {
         let source = library.subscriptions.first { $0.id == article.subscriptionId }?.displayTitle
             ?? ArticleHTML.browserURL(article.url)?.host ?? ""
         let author = article.author?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return [author, source].filter { !$0.isEmpty }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-            .joined(separator: " · ")
+        let attribution = [author, source].filter { !$0.isEmpty }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        #if os(iOS)
+        if let publishedAt = article.publishedAt {
+            return (attribution + [publishedAt.formatted(ArticleDate.fullFormat.locale(locale))]).joined(separator: " · ")
+        }
+        #endif
+        return attribution.joined(separator: " · ")
     }
 
+    #if os(macOS)
     @ViewBuilder private var publicationDate: some View {
         if let article = model.article, article.publishedAt != nil {
             ArticleDate(article: article)
@@ -367,6 +376,7 @@ struct ArticleReaderView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
+    #endif
 
     private var errors: some View {
         VStack(alignment: .leading, spacing: 8) {
