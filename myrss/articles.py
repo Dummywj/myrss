@@ -8,9 +8,25 @@ from sqlalchemy.dialects.postgresql import insert
 from myrss.auth import DB, Owner
 from myrss.display import CONTENT_LABELS
 from myrss.errors import Problem
-from myrss.models import Article, ArticleFeed, ArticleState, Group, Subscription, now, uid
+from myrss.models import (
+    Article,
+    ArticleFeed,
+    ArticleReadingPosition,
+    ArticleState,
+    Group,
+    Subscription,
+    now,
+    uid,
+)
 from myrss.routes import Limit, Write
-from myrss.schemas import ArticleDetail, ArticleOut, Page, StateOut
+from myrss.schemas import (
+    ArticleDetail,
+    ArticleOut,
+    Page,
+    ReadingPositionOut,
+    ReadingPositionPut,
+    StateOut,
+)
 from myrss.service import cursor_decode, cursor_encode, lock_owner, owned
 
 router = APIRouter(prefix="/api/v1")
@@ -55,10 +71,17 @@ def article_query(owner, *, subscription_id=None, group_ids=None):
         chosen_subscription = chosen_subscription.where(Subscription.group_id.in_(group_ids))
     chosen_subscription = chosen_subscription.scalar_subquery()
     query = (
-        select(Article, ArticleState, Subscription)
+        select(Article, ArticleState, Subscription, ArticleReadingPosition)
         .outerjoin(
             ArticleState,
             and_(ArticleState.article_id == Article.id, ArticleState.owner_id == owner),
+        )
+        .outerjoin(
+            ArticleReadingPosition,
+            and_(
+                ArticleReadingPosition.article_id == Article.id,
+                ArticleReadingPosition.owner_id == owner,
+            ),
         )
         .outerjoin(
             Subscription,
@@ -81,7 +104,7 @@ def list_summary(article):
 
 
 def article_json(row, detail=False):
-    article, state, subscription = row
+    article, state, subscription, reading_position = row
     value = {
         k: getattr(article, k)
         for k in (
@@ -114,6 +137,7 @@ def article_json(row, detail=False):
         subscription_id=subscription.id if subscription else None,
         is_read=state.is_read if state else False,
         is_starred=state.is_starred if state else False,
+        reading_position=reading_position,
     )
     if detail:
         from myrss.translation import detail_translation
@@ -218,7 +242,7 @@ def articles(
     rows = list(db.execute(stmt))
     next_cursor = None
     if len(rows) > limit:
-        tail, state, _ = rows[limit - 1]
+        tail, state, _, _ = rows[limit - 1]
         next_cursor = cursor_encode(
             binding,
             {
@@ -236,6 +260,46 @@ def articles(
 @router.get("/articles/{article_id}", response_model=ArticleDetail)
 def article_detail(article_id: str, db: DB, owner: Owner):
     return article_json(visible_article(db, owner, article_id), detail=True)
+
+
+@router.put(
+    "/articles/{article_id}/reading-position",
+    response_model=ReadingPositionOut,
+)
+def put_reading_position(
+    article_id: str, body: ReadingPositionPut, db: DB, owner: Owner
+):
+    lock_owner(db, owner)
+    visible_article(db, owner, article_id)
+    values = body.model_dump()
+    values.update(owner_id=owner, article_id=article_id, id=uid(), updated_at=now())
+    stmt = insert(ArticleReadingPosition).values(**values)
+    db.execute(
+        stmt.on_conflict_do_update(
+            index_elements=["owner_id", "article_id"],
+            set_={
+                key: getattr(stmt.excluded, key)
+                for key in (
+                    "fraction",
+                    "block_index",
+                    "block_offset",
+                    "block_count",
+                    "content_length",
+                    "saved_at",
+                    "updated_at",
+                )
+            },
+            where=ArticleReadingPosition.saved_at <= stmt.excluded.saved_at,
+        )
+    )
+    db.commit()
+    position = db.scalar(
+        select(ArticleReadingPosition).where(
+            ArticleReadingPosition.owner_id == owner,
+            ArticleReadingPosition.article_id == article_id,
+        )
+    )
+    return position
 
 
 @router.patch("/articles/{article_id}/state", response_model=StateOut)

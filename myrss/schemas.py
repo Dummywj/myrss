@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class Page[T](BaseModel):
@@ -79,6 +79,27 @@ class JobItemOut(BaseModel):
     error: ErrorInfo | None
 
 
+class ReadingPositionOut(BaseModel):
+    fraction: float = Field(allow_inf_nan=False, ge=0.0, le=1.0)
+    block_index: int = Field(ge=0)
+    block_offset: float = Field(allow_inf_nan=False)
+    block_count: int = Field(ge=0)
+    content_length: int = Field(ge=0)
+    saved_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+    @model_validator(mode="after")
+    def validate_saved_at(self):
+        if self.saved_at.tzinfo is None or self.saved_at.utcoffset() is None:
+            raise ValueError("saved_at 必须包含时区")
+        return self
+
+
+class ReadingPositionPut(ReadingPositionOut):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+
 class SettingsOut(BaseModel):
     refresh_enabled: bool
     daily_refresh_time: str
@@ -106,6 +127,7 @@ class ArticleOut(BaseModel):
     summary: str
     is_read: bool
     is_starred: bool
+    reading_position: ReadingPositionOut | None = None
 
 
 class TranslationBlock(BaseModel):

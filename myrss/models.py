@@ -5,8 +5,10 @@ from sqlalchemy import (
     JSON,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -268,6 +270,23 @@ class ArticleState(Base):
     article_id: Mapped[str] = mapped_column(ForeignKey("articles.id"), index=True)
     is_read: Mapped[bool] = mapped_column(default=False)
     is_starred: Mapped[bool] = mapped_column(default=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ArticleReadingPosition(Base):
+    __tablename__ = "article_reading_positions"
+    __table_args__ = (UniqueConstraint("owner_id", "article_id"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    article_id: Mapped[str] = mapped_column(
+        ForeignKey("articles.id", ondelete="CASCADE"), index=True
+    )
+    fraction: Mapped[float] = mapped_column(Float)
+    block_index: Mapped[int] = mapped_column(Integer)
+    block_offset: Mapped[float] = mapped_column(Float)
+    block_count: Mapped[int] = mapped_column(Integer)
+    content_length: Mapped[int] = mapped_column(Integer)
+    saved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
