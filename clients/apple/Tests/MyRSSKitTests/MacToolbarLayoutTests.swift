@@ -69,7 +69,7 @@ struct MacToolbarLayoutTests {
     }
 }
 
-private let listActions = ["仅未读", "同步文章"]
+private let listActions = ["仅未读"]
 private let detailActions = ["设置", "同步", "任务（0）", "添加与导入"]
 private let chatAction = "问 AI"
 
@@ -151,6 +151,7 @@ private final class ToolbarWindow {
             (self.window.toolbar?.items.contains { $0.label == chatAction } == true) == hasChat &&
                 labels.allSatisfy { self.itemFrame($0) != nil }
         }
+        #expect(window.toolbar?.items.contains { $0.label == "同步文章" } != true)
         #expect(!window.isVisible && !window.isKeyWindow && !window.isMainWindow)
         #expect(window.frame.width == 1200)
         let split = try #require(split)
@@ -169,7 +170,7 @@ private final class ToolbarWindow {
             #expect(frame.minX >= sidebarEnd && frame.maxX <= dividerX, "List item outside middle column: \(label)")
         }
         if #available(macOS 26.0, *) {
-            let trailingListItem = try #require(frames[listActions[1]])
+            let trailingListItem = try #require(listActions.last.flatMap { frames[$0] })
             #expect(dividerX - trailingListItem.maxX <= 24, "List actions should align with the trailing divider")
         }
         var nextX = dividerX

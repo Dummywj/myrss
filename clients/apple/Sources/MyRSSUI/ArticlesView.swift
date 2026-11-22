@@ -66,9 +66,11 @@ struct ArticleListView: View {
                 .toggleStyle(.button)
                 .accessibilityLabel("仅显示未读文章")
             }
+            #if os(iOS)
             ToolbarItem {
                 Button { Task { await model.reload() } } label: { Label("同步文章", systemImage: "arrow.triangle.2.circlepath") }
             }
+            #endif
         }
         .refreshable { await model.reload() }
         .task(id: scope) {
