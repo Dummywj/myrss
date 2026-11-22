@@ -245,34 +245,46 @@ struct MainView: View {
         }
     }
 
+    private var isSyncingPendingChanges: Bool {
+        articles.isSyncingPendingMutations && articles.pendingMutationCount > 0
+    }
+
+    private var hasMessages: Bool {
+        if case .failed = connection.state { return true }
+        return !connection.requests.isOnline || isSyncingPendingChanges
+            || library.message != nil || jobs.message != nil || fileMessage != nil
+    }
+
     @ViewBuilder private var messages: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if !connection.requests.isOnline {
-                Text((connection.offlineCache?.pendingMutationCount ?? articles.pendingMutationCount) > 0
-                     ? "当前离线，已保存的内容可继续阅读。\((connection.offlineCache?.pendingMutationCount ?? articles.pendingMutationCount)) 条已读或收藏将在联网后同步。"
-                     : "当前离线，正在显示已保存的内容。")
-                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 12)
-            } else if connection.requests.isOnline && articles.isSyncingPendingMutations && articles.pendingMutationCount > 0 {
-                Text("已恢复联网，正在同步 \(articles.pendingMutationCount) 条变更…")
-                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 12)
-            }
-            if let message = library.message {
-                ErrorBanner(message: message, retry: { Task { await library.load() } })
-                if let id = library.duplicateSubscriptionId {
-                    Button("查看已有订阅") { selection = .subscription(id); library.clearMessage() }
+        if hasMessages {
+            VStack(alignment: .leading, spacing: 8) {
+                if !connection.requests.isOnline {
+                    Text((connection.offlineCache?.pendingMutationCount ?? articles.pendingMutationCount) > 0
+                         ? "当前离线，已保存的内容可继续阅读。\((connection.offlineCache?.pendingMutationCount ?? articles.pendingMutationCount)) 条已读或收藏将在联网后同步。"
+                         : "当前离线，正在显示已保存的内容。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else if isSyncingPendingChanges {
+                    Text("已恢复联网，正在同步 \(articles.pendingMutationCount) 条变更…")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
+                if let message = library.message {
+                    ErrorBanner(message: message, retry: { Task { await library.load() } })
+                    if let id = library.duplicateSubscriptionId {
+                        Button("查看已有订阅") { selection = .subscription(id); library.clearMessage() }
+                    }
+                }
+                if let message = jobs.message {
+                    ErrorBanner(message: message, retry: jobs.hasPendingSubmission ? {
+                        Task { if await jobs.retrySubmission() != nil { showJobs = true } }
+                    } : { showImport = true })
+                }
+                if let fileMessage { ErrorBanner(message: fileMessage, retry: { showImport = true }) }
+                if case .failed(let message) = connection.state { ErrorBanner(message: message, retry: { recovery.recover() }) }
             }
-            if let message = jobs.message {
-                ErrorBanner(message: message, retry: jobs.hasPendingSubmission ? {
-                    Task { if await jobs.retrySubmission() != nil { showJobs = true } }
-                } : { showImport = true })
-            }
-            if let fileMessage { ErrorBanner(message: fileMessage, retry: { showImport = true }) }
-            if case .failed(let message) = connection.state { ErrorBanner(message: message, retry: { recovery.recover() }) }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.regularMaterial)
         }
-        .padding(library.message != nil || jobs.message != nil || fileMessage != nil ? 12 : 0)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial)
     }
 
     private var importTypes: [UTType] {

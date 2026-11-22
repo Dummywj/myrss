@@ -130,13 +130,11 @@ struct ArticleReaderView: View {
         }
         #endif
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                if model.article?.publishedAt != nil {
-                    publicationDate
-                        .padding(.horizontal, Theme.readerInset).padding(.vertical, 8)
-                        .background(Theme.readerBackground(colorScheme))
-                        .overlay(alignment: .top) { Divider().opacity(0.5) }
-                }
+            if model.article?.publishedAt != nil {
+                publicationDate
+                    .padding(.horizontal, Theme.readerInset).padding(.vertical, 8)
+                    .background(Theme.readerBackground(colorScheme))
+                    .overlay(alignment: .top) { Divider().opacity(0.5) }
             }
         }
         .background(Theme.readerBackground(colorScheme))
