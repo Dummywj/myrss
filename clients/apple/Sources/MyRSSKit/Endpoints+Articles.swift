@@ -100,4 +100,9 @@ extension APIClient {
         guard patch.isRead != nil || patch.isStarred != nil else { throw APIError.decoding("文章状态修改不能为空") }
         return try await send(APIRequest.json(.patch, "/api/v1/articles/\(id)/state", body: patch))
     }
+
+    public func updateReadingPosition(id: String, position: ReadingPosition) async throws -> ReadingPosition {
+        let request = try APIRequest.json(.put, "/api/v1/articles/\(id)/reading-position", body: RemoteReadingPosition(position))
+        return try await send(request, as: RemoteReadingPosition.self).readingPosition
+    }
 }

@@ -3,7 +3,7 @@ import os
 
 /// Where the reader stopped in an article: a fraction of the scrollable height plus the nearest block,
 /// so the spot survives images loading late and small content edits.
-public struct ReadingPosition: Codable, Equatable, Sendable {
+public struct ReadingPosition: Codable, Equatable, Hashable, Sendable {
     public var fraction: Double
     public var blockIndex: Int
     /// Points scrolled past the top of that block.
@@ -16,6 +16,35 @@ public struct ReadingPosition: Codable, Equatable, Sendable {
     public init(fraction: Double, blockIndex: Int, blockOffset: Double, blockCount: Int, contentLength: Int, savedAt: Date = Date()) {
         self.fraction = fraction; self.blockIndex = blockIndex; self.blockOffset = blockOffset
         self.blockCount = blockCount; self.contentLength = contentLength; self.savedAt = savedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case fraction, blockIndex, blockOffset, blockCount, contentLength, savedAt
+        case blockIndexSnake = "block_index"
+        case blockOffsetSnake = "block_offset"
+        case blockCountSnake = "block_count"
+        case contentLengthSnake = "content_length"
+        case savedAtSnake = "saved_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fraction = try c.decode(Double.self, forKey: .fraction)
+        blockIndex = try c.decodeIfPresent(Int.self, forKey: .blockIndex) ?? c.decode(Int.self, forKey: .blockIndexSnake)
+        blockOffset = try c.decodeIfPresent(Double.self, forKey: .blockOffset) ?? c.decode(Double.self, forKey: .blockOffsetSnake)
+        blockCount = try c.decodeIfPresent(Int.self, forKey: .blockCount) ?? c.decode(Int.self, forKey: .blockCountSnake)
+        contentLength = try c.decodeIfPresent(Int.self, forKey: .contentLength) ?? c.decode(Int.self, forKey: .contentLengthSnake)
+        savedAt = try c.decodeIfPresent(Date.self, forKey: .savedAt) ?? c.decode(Date.self, forKey: .savedAtSnake)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(fraction, forKey: .fraction)
+        try c.encode(blockIndex, forKey: .blockIndex)
+        try c.encode(blockOffset, forKey: .blockOffset)
+        try c.encode(blockCount, forKey: .blockCount)
+        try c.encode(contentLength, forKey: .contentLength)
+        try c.encode(savedAt, forKey: .savedAt)
     }
 
     /// Positions this close to either end are not worth restoring (just opened, or finished).
@@ -89,6 +118,35 @@ public actor ReadingPositionStore {
     public func save(_ position: ReadingPosition?, for id: String) {
         var table = loaded()
         table[id] = position
+        if table.count > limit {
+            for (key, _) in table.sorted(by: { $0.value.savedAt < $1.value.savedAt }).prefix(table.count - limit) { table[key] = nil }
+        }
+        positions.withLock { [table] in $0 = table }
+        persist(table)
+    }
+
+    /// Merge a server position only when it is newer than the local durable value.
+    public func mergeRemote(_ position: ReadingPosition, for id: String) {
+        var table = loaded()
+        guard table[id]?.savedAt ?? .distantPast < position.savedAt else { return }
+        table[id] = position
+        trimAndPersist(table)
+    }
+
+    /// Merge a page of server positions and perform at most one durable write.
+    public func mergeRemote(_ remote: [(String, ReadingPosition)]) {
+        guard !remote.isEmpty else { return }
+        var table = loaded()
+        var changed = false
+        for (id, position) in remote where table[id]?.savedAt ?? .distantPast < position.savedAt {
+            table[id] = position
+            changed = true
+        }
+        if changed { trimAndPersist(table) }
+    }
+
+    private func trimAndPersist(_ table: [String: ReadingPosition]) {
+        var table = table
         if table.count > limit {
             for (key, _) in table.sorted(by: { $0.value.savedAt < $1.value.savedAt }).prefix(table.count - limit) { table[key] = nil }
         }

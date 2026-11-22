@@ -58,6 +58,7 @@ public final class ArticleDetailModel {
             do {
                 let (loaded, raw) = try await self.articles.client.articleWithRaw(id: self.id)
                 guard current(self) else { return }
+                await self.articles.ingestReadingPositions([loaded.article])
                 self.articles.refreshedDetails.insert(self.id)
                 if let disk = self.articles.client.articleCache { await disk.save(raw: raw, detail: loaded) }
                 guard current(self) else { return }

@@ -76,6 +76,7 @@ public final class OfflineCacheManager {
             try checkSyncCanContinue()
             let stateSnapshot = articles.stateRevisions
             let top = try await client.latestArticlesChronological(limit: articleLimit)
+            await articles.ingestReadingPositions(top)
             try checkSyncCanContinue()
             let priorRefs = await offlineStore.loadArticleIndex()?.imageRefs ?? [:]
             try checkSyncCanContinue()
@@ -116,6 +117,7 @@ public final class OfflineCacheManager {
                     }
                 }
                 try checkSyncCanContinue()
+                await articles.ingestReadingPositions([detail.article])
                 // The synchronous HTML scan runs on a child task without MainActor isolation.
                 async let extracted = Self.imageSources(in: detail)
                 let sources = await extracted

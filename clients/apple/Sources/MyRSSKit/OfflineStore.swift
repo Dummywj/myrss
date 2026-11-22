@@ -18,6 +18,16 @@ public struct OfflineArticleIndex: Codable, Sendable, Equatable {
     }
 }
 
+public struct PendingReadingPosition: Codable, Sendable, Equatable {
+    public var articleId: String
+    public var position: ReadingPosition
+
+    public init(articleId: String, position: ReadingPosition) {
+        self.articleId = articleId
+        self.position = position
+    }
+}
+
 public struct PendingArticleStateMutation: Codable, Sendable, Equatable {
     public var articleId: String
     public var isRead: Bool?
@@ -74,6 +84,32 @@ public actor OfflineStore {
         save(OfflineArticleIndex(articles: articles, imageRefs: refs, lastSyncedAt: value.lastSyncedAt), "articles-index.json")
     }
     public func loadOutbox() -> [PendingArticleStateMutation] { load([PendingArticleStateMutation].self, "state-outbox.json") ?? [] }
+
+    public func loadPositionOutbox() -> [PendingReadingPosition] {
+        load([PendingReadingPosition].self, "position-outbox.json") ?? []
+    }
+
+    @discardableResult
+    public func enqueueReadingPosition(articleId: String, position: ReadingPosition) -> [PendingReadingPosition] {
+        var values = loadPositionOutbox()
+        if let index = values.firstIndex(where: { $0.articleId == articleId }) {
+            if position.savedAt > values[index].position.savedAt { values[index].position = position }
+        } else {
+            values.append(PendingReadingPosition(articleId: articleId, position: position))
+        }
+        values.sort { ($0.position.savedAt, $0.articleId) < ($1.position.savedAt, $1.articleId) }
+        save(values, "position-outbox.json")
+        return values
+    }
+
+    @discardableResult
+    public func removeReadingPosition(articleId: String, matching sent: PendingReadingPosition? = nil) -> [PendingReadingPosition] {
+        var values = loadPositionOutbox()
+        let count = values.count
+        values.removeAll { $0.articleId == articleId && (sent == nil || $0 == sent) }
+        if values.count != count { save(values, "position-outbox.json") }
+        return values
+    }
 
     public func updateCachedArticleState(id: String, isRead: Bool?, isStarred: Bool?) {
         guard var index = loadArticleIndex(), let position = index.articles.firstIndex(where: { $0.id == id }) else { return }

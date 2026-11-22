@@ -119,6 +119,98 @@ struct ReadingPositionRestoreTests {
         }
     }
 
+    @Test func coldLaunchDetachedViewportRestoresOnFirstOpen() async throws {
+        try await withSharedHost {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("positions-cold-\(UUID().uuidString).json")
+            defer { try? FileManager.default.removeItem(at: file) }
+            let store = ReadingPositionStore(fileURL: file)
+            let host = ReaderWebHost.shared
+            host.positions = store
+            let content = Self.content("cold-launch")
+            let saved = ReadingPosition(fraction: 0.6, blockIndex: 60, blockOffset: 0, blockCount: 120, contentLength: 0, savedAt: Date())
+            await store.save(saved, for: content.id)
+            host.web.removeFromSuperview()
+            host.web.frame = .zero
+            host.warmUp(dark: false)
+            host.apply(content, paneWidth: 700)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(host.web.isHidden)
+            #expect(await store.position(for: content.id) == saved)
+            let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1000, height: 700),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            host.web.frame = window.contentView!.bounds
+            window.contentView!.addSubview(host.web)
+            window.displayIfNeeded()
+            host.viewportDidResize()
+            try await Self.waitFor(host, "cold-launch 第120段")
+            try await Task.sleep(for: .milliseconds(700))
+            let maxY = await Self.eval(host, "document.documentElement.scrollHeight - window.innerHeight")
+            #expect(await Self.eval(host, "window.scrollY") > maxY * 0.45)
+            let durable = try #require(await store.position(for: content.id))
+            #expect(durable.fraction > 0.4)
+            #expect(durable.contentLength > 0)
+            host.web.removeFromSuperview()
+        }
+    }
+
+    @Test func emptyBodyRestoreUnhidesWithoutOverwritingSavedPosition() async throws {
+        try await withSharedHost {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("positions-empty-\(UUID().uuidString).json")
+            defer { try? FileManager.default.removeItem(at: file) }
+            let store = ReadingPositionStore(fileURL: file)
+            let host = ReaderWebHost.shared
+            host.client = nil
+            host.positions = store
+            let content = ReaderWebContent(id: "empty-body", html: "", lead: nil, embed: nil, baseURL: nil, fontSize: 17, dark: false)
+            let saved = ReadingPosition(fraction: 0.6, blockIndex: 4, blockOffset: 0, blockCount: 8,
+                                         contentLength: 1200, savedAt: Date())
+            await store.save(saved, for: content.id)
+            let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1000, height: 700),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            host.web.frame = window.contentView!.bounds
+            window.contentView!.addSubview(host.web)
+            defer { host.web.removeFromSuperview() }
+            host.apply(content, paneWidth: 700)
+            try await Task.sleep(for: .milliseconds(900))
+            #expect(!host.web.isHidden)
+            #expect(await store.position(for: content.id) == saved)
+        }
+    }
+
+    @Test func deferredLayoutRestoreRetriesAfterViewportAppears() async throws {
+        try await withSharedHost {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("positions-layout-retry-\(UUID().uuidString).json")
+            defer { try? FileManager.default.removeItem(at: file) }
+            let store = ReadingPositionStore(fileURL: file)
+            let host = ReaderWebHost.shared
+            host.client = nil
+            host.positions = store
+            let content = Self.content("layout-retry")
+            let saved = ReadingPosition(fraction: 0.6, blockIndex: 60, blockOffset: 0, blockCount: 120,
+                                         contentLength: 0, savedAt: Date())
+            await store.save(saved, for: content.id)
+            host.web.removeFromSuperview()
+            host.web.frame = .zero
+            host.warmUp(dark: false)
+            host.apply(content, paneWidth: 700)
+            try await Task.sleep(for: .milliseconds(250))
+            #expect(host.web.isHidden)
+            let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1000, height: 700),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            host.web.frame = window.contentView!.bounds
+            window.contentView!.addSubview(host.web)
+            window.displayIfNeeded()
+            host.viewportDidResize()
+            try await Self.waitFor(host, "layout-retry 第120段")
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(!host.web.isHidden)
+            #expect(await Self.eval(host, "window.scrollY") > 0)
+            let finalPosition = await store.position(for: content.id)
+            #expect(finalPosition == saved || (finalPosition?.fraction ?? 0) > 0.4)
+            host.web.removeFromSuperview()
+        }
+    }
+
     @Test func positionSurvivesSwitchingArticles() async throws {
         try await withSharedHost {
             let file = FileManager.default.temporaryDirectory.appendingPathComponent("positions-\(UUID().uuidString).json")

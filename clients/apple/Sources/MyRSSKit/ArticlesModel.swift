@@ -21,7 +21,9 @@ public final class ArticlesModel {
     @ObservationIgnored private var pendingOutbox: [String: PendingArticleStateMutation] = [:]
     @ObservationIgnored private var outboxSync: Task<Int, Never>?
     @ObservationIgnored private let offlineStore: OfflineStore?
+    @ObservationIgnored private let positions: ReadingPositionStore?
     @ObservationIgnored private let preferences: ClientPreferences?
+    @ObservationIgnored private var positionUploads: [String: Task<Void, Never>] = [:]
 
     // Filter entries reference one shared article store, so writes and rollbacks update every view.
     private struct CachedFilter {
@@ -70,6 +72,7 @@ public final class ArticlesModel {
                 articleLimit: Int = 500, detailCacheLimit: Int = 100,
                 now: @escaping () -> Date = Date.init, offlineStore: OfflineStore? = nil,
                 preferences: ClientPreferences? = nil, initialScope: ArticleScope? = nil,
+                positions: ReadingPositionStore? = nil,
                 message: @escaping (Error) -> String = { $0.localizedDescription }) {
         self.filter = ArticleFilter(scope: initialScope ?? .all, unreadOnly: preferences?.unreadOnly ?? false)
         self.preferences = preferences
@@ -80,6 +83,7 @@ public final class ArticlesModel {
         self.detailCacheLimit = max(1, detailCacheLimit)
         self.now = now
         self.offlineStore = offlineStore
+        self.positions = positions
         self.library = library
         errorMessage = message
         readChanged = { [weak library] id, delta in library?.adjustUnreadCount(subscriptionId: id, by: delta) }
@@ -100,7 +104,27 @@ public final class ArticlesModel {
         let outbox = await offlineStore.loadOutbox()
         guard cacheRevision == revision else { return }
         replacePendingOutbox(with: outbox)
-        if let index { ingestOfflineIndex(index.articles) }
+        if let index {
+            ingestOfflineIndex(index.articles)
+            await mergeRemotePositions(from: index.articles)
+        }
+    }
+
+    public func ingestReadingPositions(_ articles: [Article]) async {
+        await mergeRemotePositions(from: articles)
+    }
+
+    private func mergeRemotePositions(from articles: [Article]) async {
+        guard let positions else { return }
+        let pending = await offlineStore?.loadPositionOutbox() ?? []
+        let pendingByID = Dictionary(pending.map { ($0.articleId, $0.position) }, uniquingKeysWith: { first, last in
+            first.savedAt >= last.savedAt ? first : last
+        })
+        let remote = articles.compactMap { article -> (String, ReadingPosition)? in
+            guard let position = article.readingPosition, pendingByID[article.id]?.savedAt ?? .distantPast < position.savedAt else { return nil }
+            return (article.id, position)
+        }
+        await positions.mergeRemote(remote)
     }
 
     public func ingestOfflineIndex(_ articles: [Article]) {
@@ -276,6 +300,9 @@ public final class ArticlesModel {
 
     func cacheDetail(_ detail: ArticleDetail, stateRevision: UUID?) {
         ingest(detail.article, stateRevision: stateRevision)
+        if detail.article.readingPosition != nil {
+            Task { await self.mergeRemotePositions(from: [detail.article]) }
+        }
         var value = detail
         value.article = knownArticles[detail.article.id] ?? detail.article
         storeDetail(value)
@@ -361,6 +388,7 @@ public final class ArticlesModel {
             do {
                 let page = try await self.client.articles(filter: currentFilter, cursor: cursor)
                 guard self.revision == currentRevision, !Task.isCancelled else { return }
+                await self.mergeRemotePositions(from: page.items)
                 for item in page.items { self.ingest(item, stateRevision: stateSnapshot[item.id]) }
                 let existing = cursor == nil ? [] : self.ids
                 var seen = Set(existing)
@@ -543,6 +571,65 @@ public final class ArticlesModel {
             offlineIndexArticles[index].isStarred = value.isStarred
         }
         pendingOutbox[id]?.apply(to: &offlineIndexArticles[index])
+    }
+
+    public func recordReadingPosition(_ position: ReadingPosition, for id: String) {
+        positionUploads[id]?.cancel()
+        positionUploads[id] = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            await self?.uploadReadingPosition(position, for: id)
+        }
+    }
+
+    /// Persist the upload before attempting the network request so termination can safely
+    /// hand off to the durable outbox when the request outlives the application.
+    public func recordReadingPositionImmediately(_ position: ReadingPosition, for id: String) async {
+        positionUploads[id]?.cancel()
+        if let offlineStore {
+            _ = await offlineStore.enqueueReadingPosition(articleId: id, position: position)
+        }
+        await uploadReadingPosition(position, for: id)
+    }
+
+    private func uploadReadingPosition(_ position: ReadingPosition, for id: String) async {
+        defer { positionUploads[id] = nil }
+        let pending = PendingReadingPosition(articleId: id, position: position)
+        guard client.requests.canRequest else {
+            if let offlineStore { _ = await offlineStore.enqueueReadingPosition(articleId: id, position: position) }
+            return
+        }
+        do {
+            let winner = try await client.updateReadingPosition(id: id, position: position)
+            if let offlineStore { _ = await offlineStore.removeReadingPosition(articleId: id, matching: pending) }
+            if winner.savedAt > position.savedAt { await positions?.mergeRemote(winner, for: id) }
+        } catch {
+            let status = (error as? APIError)?.status
+            if status == 404 || status == 405 {
+                if let offlineStore { _ = await offlineStore.removeReadingPosition(articleId: id, matching: pending) }
+            } else if status != 401 {
+                if let offlineStore { _ = await offlineStore.enqueueReadingPosition(articleId: id, position: position) }
+            }
+        }
+    }
+
+    public func syncPendingReadingPositions() async {
+        guard let offlineStore, client.requests.canRequest, !Task.isCancelled else { return }
+        for pending in await offlineStore.loadPositionOutbox() {
+            guard client.requests.canRequest, !Task.isCancelled else { return }
+            do {
+                let winner = try await client.updateReadingPosition(id: pending.articleId, position: pending.position)
+                _ = await offlineStore.removeReadingPosition(articleId: pending.articleId, matching: pending)
+                if winner.savedAt > pending.position.savedAt { await positions?.mergeRemote(winner, for: pending.articleId) }
+            } catch {
+                let status = (error as? APIError)?.status
+                if status == 404 || status == 405 {
+                    _ = await offlineStore.removeReadingPosition(articleId: pending.articleId, matching: pending)
+                    continue
+                }
+                return
+            }
+        }
     }
 
     @discardableResult

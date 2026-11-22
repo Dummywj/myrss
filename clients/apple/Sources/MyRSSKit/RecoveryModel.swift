@@ -82,6 +82,7 @@ public final class RecoveryModel {
             await self.connection.recheckNow()
             guard !Task.isCancelled, self.isActive, self.isOnline,
                   self.connection.requests.canRequest else { return }
+            await self.articles.syncPendingReadingPositions()
             if self.offlineCache != nil || self.articles.pendingMutationCount > 0 { _ = await self.articles.syncPendingMutations() }
             self.jobs.setPollingAllowed(true)
             async let subscriptions: Void = self.library.load()

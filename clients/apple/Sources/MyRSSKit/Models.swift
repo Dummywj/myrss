@@ -295,6 +295,38 @@ public struct JobItem: Codable, Sendable, Equatable, Identifiable {
 
 // MARK: - Articles
 
+public struct RemoteReadingPosition: Codable, Sendable, Equatable, Hashable {
+    public var fraction: Double
+    public var blockIndex: Int
+    public var blockOffset: Double
+    public var blockCount: Int
+    public var contentLength: Int
+    public var savedAt: Date
+
+    public init(_ position: ReadingPosition) {
+        fraction = position.fraction
+        blockIndex = position.blockIndex
+        blockOffset = position.blockOffset
+        blockCount = position.blockCount
+        contentLength = position.contentLength
+        savedAt = position.savedAt
+    }
+
+    public var readingPosition: ReadingPosition {
+        ReadingPosition(fraction: fraction, blockIndex: blockIndex, blockOffset: blockOffset,
+                        blockCount: blockCount, contentLength: contentLength, savedAt: savedAt)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case fraction
+        case blockIndex = "block_index"
+        case blockOffset = "block_offset"
+        case blockCount = "block_count"
+        case contentLength = "content_length"
+        case savedAt = "saved_at"
+    }
+}
+
 public struct Article: Codable, Sendable, Equatable, Hashable, Identifiable {
     public let id: String
     public let feedId: String
@@ -316,6 +348,7 @@ public struct Article: Codable, Sendable, Equatable, Hashable, Identifiable {
     public let contentType: String?
     public let contentTypeLabel: String?
     public let contentExtent: String?
+    public let readingPosition: ReadingPosition?
 
     enum CodingKeys: String, CodingKey {
         case id, title, url, author, summary
@@ -334,6 +367,7 @@ public struct Article: Codable, Sendable, Equatable, Hashable, Identifiable {
         case contentType = "content_type"
         case contentTypeLabel = "content_type_label"
         case contentExtent = "content_extent"
+        case readingPosition = "reading_position"
     }
 }
 
