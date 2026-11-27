@@ -84,15 +84,18 @@ struct ReaderImageInteractionTests {
             host.apply(.init(id: "active-image", html: """
                 <p id='prose'>Selectable text</p><img id='plain' src='/api/v1/images/plain.webp'>
                 <a href='https://example.com/image'><img id='linked' src='/api/v1/images/linked.webp'></a>
+                <a href='https://example.com/mixed'><img id='mixed' src='/api/v1/images/mixed.webp'> Caption text</a>
                 <a id='ordinary' href='https://example.com/source'>Source link</a>
                 """, baseURL: nil, fontSize: 17, dark: false), paneWidth: 700)
             try await wait { (try? await evaluate(host, "typeof window.__myrssGetActiveImage === 'function'")) as? Bool == true }
-            for (id, event) in [("plain", "touchstart"), ("linked", "pointerdown"), ("prose", "touchstart"), ("ordinary", "pointerdown")] {
+            #expect(try await evaluate(host, "document.querySelector('a[href=\"https://example.com/mixed\"]')?.textContent.trim()") as? String == "Caption text")
+            #expect(try await evaluate(host, "document.querySelector('a[href=\"https://example.com/mixed\"] img#mixed') != null") as? Bool == true)
+            for (id, event) in [("plain", "touchstart"), ("linked", "pointerdown"), ("mixed", "touchstart"), ("prose", "touchstart"), ("ordinary", "pointerdown")] {
                 let result = try await evaluate(host, """
                     document.querySelector('#\(id)').dispatchEvent(new Event('\(event)', {bubbles:true}));
                     window.__myrssGetActiveImage() ?? 'null';
                     """) as? String
-                if id == "plain" || id == "linked" {
+                if id == "plain" || id == "linked" || id == "mixed" {
                     #expect(result.flatMap(ReaderImageActions.resolveSource)?.canonicalSource == "/api/v1/images/\(id).webp")
                 } else {
                     #expect(result == "null")

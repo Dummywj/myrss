@@ -6,6 +6,9 @@ enum ReaderImageInteraction {
       document.querySelectorAll('#content a img').forEach(image => {
         const link = image.closest('a');
         if (!link || !link.parentElement) return;
+        const images = link.querySelectorAll('img');
+        if (images.length !== 1 || (link.textContent || '').trim() !== '' ||
+            link.querySelector('figcaption, video, svg, table')) return;
         image.dataset.myrssImageLink = link.href || '';
         link.replaceWith(image);
       });

@@ -152,8 +152,8 @@ enum ReaderImageActions {
         return "已保存到相册"
     }
 
-    @MainActor private static func share(data: Data, mime: String) throws {
-        guard let presenter = topPresenter() else { throw ReaderImageActionError.unsupportedImage }
+    @MainActor private static func share(data: Data, mime: String) async throws {
+        guard let presenter = await waitForTopPresenter() else { throw ReaderImageActionError.unsupportedImage }
         let item: Any
         let temporaryFile: URL?
         switch try shareItem(data: data, mime: mime) {
@@ -188,6 +188,15 @@ enum ReaderImageActions {
         }
     }
 
+    @MainActor private static func waitForTopPresenter() async -> UIViewController? {
+        try? await Task.sleep(for: .milliseconds(150))
+        for _ in 0..<27 {
+            if let presenter = topPresenter() { return presenter }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return nil
+    }
+
     @MainActor private static func topPresenter() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         func window(in scene: UIWindowScene) -> UIWindow? {
@@ -213,8 +222,7 @@ enum ReaderImageActions {
                         let (data, mime) = try await loadImageData(client: client, source: source)
                         switch action {
                         case .share:
-                            try await Task.sleep(for: .milliseconds(300))
-                            try share(data: data, mime: mime)
+                            try await share(data: data, mime: mime)
                         case .save: feedback(try await saveToPhotos(data: data, mime: mime))
                         case .copy:
                             try copy(data: data, mime: mime)

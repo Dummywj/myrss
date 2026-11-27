@@ -124,11 +124,17 @@ struct ImageZoomView: View {
 extension ZoomWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView { make(delegate: context.coordinator) }
     func updateNSView(_ view: WKWebView, context: Context) {}
+    static func dismantleNSView(_ view: WKWebView, coordinator: ZoomDelegate) {
+        view.configuration.userContentController.removeAllScriptMessageHandlers()
+    }
 }
 #else
 extension ZoomWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView { make(delegate: context.coordinator) }
     func updateUIView(_ view: WKWebView, context: Context) {}
+    static func dismantleUIView(_ view: WKWebView, coordinator: ZoomDelegate) {
+        view.configuration.userContentController.removeAllScriptMessageHandlers()
+    }
 }
 #endif
 
