@@ -17,6 +17,9 @@ struct ArticleReaderView: View {
     @ScaledMetric(relativeTo: .title2) private var titleSize = 24.0
     @State private var translationOverride: (id: String, show: Bool)?
     @State private var chatPresented = false
+    #if os(iOS)
+    @State private var imageFeedback: ImageFeedbackToast.Message?
+    #endif
     @State private var chrome = ReaderChromeTracker()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -67,11 +70,20 @@ struct ArticleReaderView: View {
             }
             #endif
         }
+        #if os(iOS)
+        .overlay(alignment: .top) { ImageFeedbackToast(message: $imageFeedback) }
+        #endif
         .toolbar {
             ToolbarItem {
                 Button { chatPresented.toggle() } label: { Label("问 AI", systemImage: "bubble.left.and.text.bubble.right") }
             }
         }
+    }
+
+    private func showImageFeedback(_ message: String) {
+        #if os(iOS)
+        imageFeedback = .init(text: message)
+        #endif
     }
 
     private var chatPanel: some View {
@@ -106,7 +118,7 @@ struct ArticleReaderView: View {
                     ArticleWebView(id: model.id, html: html ?? "", lead: lead, embed: embed,
                                    baseURL: ArticleHTML.browserURL(model.article?.url), active: showsWebBody,
                                    onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) },
-                                   onImage: openImage) { layout in
+                                   onImage: openImage, onImageFeedback: showImageFeedback) { layout in
                         if showsWebBody, let article = model.article { nativeHeader(article, layout: layout) }
                     }
                     #if os(macOS)
@@ -232,9 +244,8 @@ struct ArticleReaderView: View {
     }
 
     private func openImage(_ source: String) {
-        guard let c = URLComponents(string: source), c.scheme == "myrss-image",
-              let original = c.queryItems?.first(where: { $0.name == "url" })?.value else { return }
-        zoomImage = ZoomImage(source: ImageVariants.original(original))
+        guard let resolved = ReaderImageActions.resolveSource(source) else { return }
+        zoomImage = ZoomImage(source: resolved.fallbackVariantSource ?? resolved.canonicalSource)
     }
 
     private var webMode: Bool {

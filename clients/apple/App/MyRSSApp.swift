@@ -13,7 +13,9 @@ struct MyRSSApp: App {
     var body: some Scene {
         WindowGroup {
             #if DEBUG && os(iOS)
-            if ProcessInfo.processInfo.environment["MYRSS_BODY_PROBE"] == "1" {
+            if ProcessInfo.processInfo.environment["MYRSS_IMAGE_ACTIONS_PROBE"] == "1" {
+                ReaderImageActionsProbe()
+            } else if ProcessInfo.processInfo.environment["MYRSS_BODY_PROBE"] == "1" {
                 ReaderBodyProbe()
             } else if ProcessInfo.processInfo.environment["MYRSS_NAVIGATION_PROBE"] == "1" {
                 ReaderNavigationProbe()
