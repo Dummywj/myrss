@@ -76,6 +76,45 @@ struct ReaderImageInteractionTests {
         }
     }
 
+    @Test func activeImageTracksBothKindsOfImagesAndClearsForText() async throws {
+        try await withSharedHost {
+            let host = ReaderWebHost.isolatedForTests()
+            let window = mount(host)
+            defer { host.web.removeFromSuperview(); _ = window }
+            host.apply(.init(id: "active-image", html: """
+                <p id='prose'>Selectable text</p><img id='plain' src='/api/v1/images/plain.webp'>
+                <a href='https://example.com/image'><img id='linked' src='/api/v1/images/linked.webp'></a>
+                <a href='https://example.com/mixed'><img id='mixed' src='/api/v1/images/mixed.webp'> Caption text</a>
+                <a id='ordinary' href='https://example.com/source'>Source link</a>
+                """, baseURL: nil, fontSize: 17, dark: false), paneWidth: 700)
+            try await wait { (try? await evaluate(host, "typeof window.__myrssGetActiveImage === 'function'")) as? Bool == true }
+            #expect(try await evaluate(host, "document.querySelector('a[href=\"https://example.com/mixed\"]')?.textContent.trim()") as? String == "Caption text")
+            #expect(try await evaluate(host, "document.querySelector('a[href=\"https://example.com/mixed\"] img#mixed') != null") as? Bool == true)
+            for (id, event) in [("plain", "touchstart"), ("linked", "pointerdown"), ("mixed", "touchstart"), ("prose", "touchstart"), ("ordinary", "pointerdown")] {
+                let result = try await evaluate(host, """
+                    document.querySelector('#\(id)').dispatchEvent(new Event('\(event)', {bubbles:true}));
+                    window.__myrssGetActiveImage() ?? 'null';
+                    """) as? String
+                if id == "plain" || id == "linked" || id == "mixed" {
+                    #expect(result.flatMap(ReaderImageActions.resolveSource)?.canonicalSource == "/api/v1/images/\(id).webp")
+                } else {
+                    #expect(result == "null")
+                }
+            }
+            #expect(try await evaluate(host, "getComputedStyle(document.querySelector('#plain')).webkitUserSelect") as? String == "none")
+            var opened = false
+            host.onImage = { _ in opened = true }
+            let cancelled = try await evaluate(host, """
+                window.__myrssSuppressImageClick = true;
+                !document.querySelector('#linked').dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true}));
+                """) as? Bool
+            #expect(cancelled == true)
+            #expect(!opened)
+            _ = try await evaluate(host, "document.querySelector('#linked').dispatchEvent(new Event('pointerdown')); document.querySelector('#linked').click(); true")
+            try await wait { opened }
+        }
+    }
+
     private func mount(_ host: ReaderWebHost) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 900, height: 700),
                               styleMask: [.borderless], backing: .buffered, defer: false)

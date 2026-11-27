@@ -68,6 +68,9 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     var open: (URL) -> Void = { _ in }
     var onScroll: (Double, Double?) -> Void = { _, _ in }
     var onImage: (String) -> Void = { _ in }
+    #if os(iOS)
+    var onImageFeedback: (String) -> Void = { _ in }
+    #endif
     var onPositionSaved: ((String, ReadingPosition) -> Void)?
     var onPositionFlush: ((String, ReadingPosition) async -> Void)?
     var positions: ReadingPositionStore? = ReadingPositionStore.standard()
@@ -97,6 +100,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var restoreRetryCount = 0
     private var restoreRetrying = false
     #if os(iOS)
+    private var contextImageSource: String?
+    private let imageContextMenu = ReaderImageContextMenu()
     private var offsetObservation: NSKeyValueObservation?
     #endif
 
@@ -114,6 +119,13 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         web = view
         super.init()
         view.navigationDelegate = self
+        #if os(iOS)
+        view.uiDelegate = self
+        imageContextMenu.attach(to: view, contentController: configuration.userContentController)
+        imageContextMenu.client = { [weak self] in self?.client }
+        imageContextMenu.feedback = { [weak self] in self?.onImageFeedback($0) }
+        imageContextMenu.zoom = { [weak self] in self?.onImage($0) }
+        #endif
         view.allowsBackForwardNavigationGestures = false
         #if os(macOS)
         view.postsFrameChangedNotifications = true
@@ -277,7 +289,14 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         }
     }
 
-    private static let installContentScripts = ArticleHTML.imageUpgradeScript + ";" + ReaderImageInteraction.install
+    private static var installContentScripts: String {
+        let scripts = ArticleHTML.imageUpgradeScript + ";" + ReaderImageInteraction.install
+        #if os(iOS)
+        return scripts + ReaderImageInteraction.normalizeImageLinks + ReaderImageInteraction.useNativeImageMenus
+        #else
+        return scripts
+        #endif
+    }
     private var pendingSaved: SavedPosition?
 
     private func template(fontSize: Double, dark: Bool, embed: VideoEmbed?) -> String {
@@ -631,6 +650,37 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         scrolled(values[0], values[1])
     }
 
+    #if os(iOS)
+    private func activeImageSource(completion: @escaping (String?) -> Void) {
+        web.evaluateJavaScript("window.__myrssGetActiveImage && window.__myrssGetActiveImage()", in: nil, in: .defaultClient) { result in
+            completion((try? result.get()) as? String)
+        }
+    }
+
+    func webView(_ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
+                 completionHandler: @escaping (UIContextMenuConfiguration?) -> Void) {
+        contextImageSource = nil
+        activeImageSource { [weak self] source in
+            guard let self, let source, ReaderImageActions.resolveSource(source) != nil else {
+                completionHandler(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { suggested in UIMenu(children: suggested) })
+                return
+            }
+            self.contextImageSource = source
+            completionHandler(self.imageContextMenu.configuration(source: source))
+        }
+    }
+
+    func webView(_ webView: WKWebView, contextMenuWillPresentForElement elementInfo: WKContextMenuElementInfo) {
+        if contextImageSource != nil { run("window.__myrssSuppressImageClick = true") }
+    }
+
+    func webView(_ webView: WKWebView, contextMenuForElement elementInfo: WKContextMenuElementInfo,
+                 willCommitWithAnimator animator: UIContextMenuInteractionCommitAnimating) {
+        guard let source = contextImageSource else { return }
+        animator.addCompletion { [weak self] in self?.onImage(source) }
+    }
+    #endif
+
     /// Scene activation is deliberately observational: the live document already owns its position.
     func sceneChanged(active: Bool, background: Bool = false) {
         sceneActive = active
@@ -763,3 +813,7 @@ public enum ReaderPositionLifecycle {
         }
     }
 }
+
+#if os(iOS)
+extension ReaderWebHost: WKUIDelegate {}
+#endif

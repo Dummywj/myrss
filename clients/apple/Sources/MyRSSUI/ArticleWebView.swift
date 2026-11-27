@@ -19,6 +19,7 @@ struct ArticleWebView<Header: View>: View {
     /// Reports the content offset (0 at the top) and the largest in-bounds offset, when known.
     var onScroll: (Double, Double?) -> Void = { _, _ in }
     var onImage: (String) -> Void = { _ in }
+    var onImageFeedback: (String) -> Void = { _ in }
     @ViewBuilder let header: (ReaderLayout) -> Header
     @Environment(ConnectionModel.self) private var connection
     @Environment(\.colorScheme) private var colorScheme
@@ -33,7 +34,9 @@ struct ArticleWebView<Header: View>: View {
                 HTMLWebView(host: host,
                             content: ReaderWebContent(id: id, html: html, lead: lead, embed: embed, baseURL: baseURL,
                                                       fontSize: fontSize, dark: colorScheme == .dark),
-                            onImage: onImage, paneWidth: layout.width, client: connection.client, open: { openURL($0) },
+                            onImage: onImage,
+                            onImageFeedback: onImageFeedback,
+                            paneWidth: layout.width, client: connection.client, open: { openURL($0) },
                             onScroll: onScroll, active: active)
                     .frame(width: viewport.size.width, height: viewport.size.height)
                     .accessibilityLabel("文章正文")
@@ -73,6 +76,7 @@ private struct HTMLWebView {
     let host: ReaderWebHost
     let content: ReaderWebContent
     let onImage: (String) -> Void
+    let onImageFeedback: (String) -> Void
     let paneWidth: Double
     let client: APIClient?
     let open: (URL) -> Void
@@ -85,6 +89,9 @@ private struct HTMLWebView {
         host.open = open
         host.onScroll = onScroll
         host.onImage = onImage
+        #if os(iOS)
+        host.onImageFeedback = onImageFeedback
+        #endif
         host.apply(content, paneWidth: paneWidth)
     }
 }

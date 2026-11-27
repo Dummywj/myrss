@@ -360,7 +360,7 @@ public enum ArticleHTML {
         /* Chinese has no true italics; keep emphasis upright and mark it with weight instead */
         em, i, cite, dfn, var, address { font-style: normal; } em, i { font-weight: 600; } strong, b { font-weight: 650; }
         img, video, svg { max-width: 100%; height: auto; }
-        img { max-width: 75% !important; height: auto !important; display: block; margin: 1.4em auto; border-radius: 8px; }
+        img { max-width: 75% !important; height: auto !important; display: block; margin: 1.4em auto; border-radius: 8px; -webkit-touch-callout: default; -webkit-user-select: none; user-select: none; }
         figure { margin-left: 0; margin-right: 0; } figure > img, figure > picture { margin-bottom: .8em; }
         figcaption { width: 75%; margin: -.4em auto 1.4em; color: var(--muted); font-size: .85em; line-height: 1.5; text-align: center; }
         table { display: block; max-width: 100%; width: auto; overflow-x: auto; border-collapse: collapse; font-size: .94em; -webkit-overflow-scrolling: touch; }
