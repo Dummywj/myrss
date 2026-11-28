@@ -39,10 +39,10 @@ struct ReaderSnapshotTests {
                 try await Task.sleep(for: .milliseconds(100))
             }
             #expect(loaded == 1)
-            let dimensions = try await web.evaluateJavaScript("[document.querySelector('img').getBoundingClientRect().width, document.body.clientWidth - 56, document.querySelector('figcaption').getBoundingClientRect().width]") as? [Double] ?? []
+            let dimensions = try await web.evaluateJavaScript("[document.querySelector('img').getBoundingClientRect().width, document.body.clientWidth - 2 * parseFloat(getComputedStyle(document.body).paddingLeft), document.querySelector('figcaption').getBoundingClientRect().width]") as? [Double] ?? []
             #expect(dimensions.count == 3)
             if dimensions.count == 3 {
-                #expect(abs(dimensions[0] / dimensions[1] - 0.75) < 0.01)
+                #expect(abs(dimensions[0] / dimensions[1] - 0.80) < 0.01)
                 #expect(abs(dimensions[0] - dimensions[2]) < 1)
             }
             let text = try await web.evaluateJavaScript("document.body.innerText") as? String ?? ""
