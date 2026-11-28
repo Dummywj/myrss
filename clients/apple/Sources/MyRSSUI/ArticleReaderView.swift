@@ -6,7 +6,11 @@ struct ArticleReaderView: View {
     let id: String
     @State private var model: ArticleDetailModel
     let library: LibraryModel
+    #if os(iOS)
     @State private var zoomImage: ZoomImage?
+    #elseif os(macOS)
+    @Environment(ConnectionModel.self) private var connection
+    #endif
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
@@ -162,8 +166,6 @@ struct ArticleReaderView: View {
         #endif
         #if os(iOS)
         .fullScreenCover(item: $zoomImage) { ImageZoomView(source: $0.source) }
-        #else
-        .sheet(item: $zoomImage) { ImageZoomView(source: $0.source) }
         #endif
         .onChange(of: scenePhase) { _, phase in
             ReaderWebHost.shared.sceneChanged(active: phase == .active, background: phase == .background)
@@ -171,7 +173,9 @@ struct ArticleReaderView: View {
         .onChange(of: id) { _, id in
             model.cancelLoading()
             chrome.reset()
+            #if os(iOS)
             zoomImage = nil
+            #endif
             translationOverride = nil
             model = ArticleDetailModel(id: id, articles: model.articles)
         }
@@ -245,7 +249,12 @@ struct ArticleReaderView: View {
 
     private func openImage(_ source: String) {
         guard let resolved = ReaderImageActions.resolveSource(source) else { return }
-        zoomImage = ZoomImage(source: resolved.fallbackVariantSource ?? resolved.canonicalSource)
+        let imageSource = resolved.fallbackVariantSource ?? resolved.canonicalSource
+        #if os(macOS)
+        MacImageViewer.shared.open(source: imageSource, client: connection.client)
+        #elseif os(iOS)
+        zoomImage = ZoomImage(source: imageSource)
+        #endif
     }
 
     private var webMode: Bool {

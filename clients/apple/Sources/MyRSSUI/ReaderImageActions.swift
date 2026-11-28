@@ -3,7 +3,6 @@ import ImageIO
 import MyRSSKit
 import UniformTypeIdentifiers
 #if os(iOS)
-import Photos
 import SwiftUI
 import UIKit
 #elseif os(macOS)
@@ -58,40 +57,37 @@ enum ReaderImageActions {
         throw ReaderImageActionError.invalidImageData
     }
 
-    static func photoLibraryPayload(data: Data, mime: String) throws -> (Data, String?) {
+    nonisolated static func photoLibraryPayload(data: Data, mime: String) throws -> (Data, String?) {
         let mime = normalizedMime(mime)
         if mime == "image/gif" { return (data, UTType.gif.identifier) }
         if ["image/jpeg", "image/png", "image/heic"].contains(mime) { return (data, nil) }
         guard mime.hasPrefix("image/") else { throw ReaderImageActionError.invalidImageData }
-        #if os(iOS)
-        guard let image = UIImage(data: data), let cgImage = image.cgImage else {
-            throw ReaderImageActionError.invalidImageData
-        }
-        let converted = hasAlpha(cgImage) ? image.pngData() : image.jpegData(compressionQuality: 0.95)
-        #else
+        return (try reencodedImage(data: data).bytes, nil)
+    }
+
+    nonisolated static func reencodedImage(data: Data) throws -> (bytes: Data, type: UTType) {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw ReaderImageActionError.invalidImageData
         }
-        let alpha = hasAlpha(image)
+        let alpha = image.alphaInfo
+        let hasAlpha = alpha != .none && alpha != .noneSkipFirst && alpha != .noneSkipLast
+        let type: UTType = hasAlpha ? .png : .jpeg
         let output = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(output, (alpha ? UTType.png : .jpeg).identifier as CFString, 1, nil) else {
+        guard let destination = CGImageDestinationCreateWithData(output, type.identifier as CFString, 1, nil) else {
             throw ReaderImageActionError.unsupportedImage
         }
-        let options = alpha ? nil : [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary
-        CGImageDestinationAddImage(destination, image, options)
-        let converted = CGImageDestinationFinalize(destination) ? output as Data : nil
-        #endif
-        guard let converted else { throw ReaderImageActionError.unsupportedImage }
-        return (converted, nil)
+        var options: [CFString: Any] = [:]
+        if !hasAlpha { options[kCGImageDestinationLossyCompressionQuality] = 0.95 }
+        if let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+            options[kCGImagePropertyOrientation] = properties[kCGImagePropertyOrientation]
+        }
+        CGImageDestinationAddImage(destination, image, options as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { throw ReaderImageActionError.unsupportedImage }
+        return (output as Data, type)
     }
 
-    private static func hasAlpha(_ image: CGImage) -> Bool {
-        let alpha = image.alphaInfo
-        return alpha != .none && alpha != .noneSkipFirst && alpha != .noneSkipLast
-    }
-
-    private static func normalizedMime(_ mime: String) -> String {
+    nonisolated private static func normalizedMime(_ mime: String) -> String {
         mime.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespaces).lowercased()
     }
 
@@ -126,31 +122,6 @@ enum ReaderImageActions {
 
     #if os(iOS)
     static let actionFailed = "图片处理失败，请稍后重试。"
-
-    @MainActor private static func saveToPhotos(data: Data, mime: String) async throws -> String {
-        let authorization = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-        guard authorization == .authorized || authorization == .limited else {
-            return "无法保存图片，请在系统设置中允许访问照片。"
-        }
-        let (bytes, type) = try photoLibraryPayload(data: data, mime: mime)
-        do {
-            try await PHPhotoLibrary.shared().performChanges {
-                let options = type.map { type in
-                    let options = PHAssetResourceCreationOptions()
-                    options.uniformTypeIdentifier = type
-                    return options
-                }
-                PHAssetCreationRequest.forAsset().addResource(with: .photo, data: bytes, options: options)
-            }
-        } catch {
-            // GIF must keep its animation. For static originals, Photos can retry via UIKit.
-            guard type != UTType.gif.identifier, let image = UIImage(data: data) else { throw error }
-            try await PHPhotoLibrary.shared().performChanges {
-                PHAssetChangeRequest.creationRequestForAsset(from: image)
-            }
-        }
-        return "已保存到相册"
-    }
 
     @MainActor private static func share(data: Data, mime: String) async throws {
         guard let presenter = await waitForTopPresenter() else { throw ReaderImageActionError.unsupportedImage }
@@ -223,7 +194,7 @@ enum ReaderImageActions {
                         switch action {
                         case .share:
                             try await share(data: data, mime: mime)
-                        case .save: feedback(try await saveToPhotos(data: data, mime: mime))
+                        case .save: feedback(try await PhotoLibrarySaver.saveToPhotos(data: data, mime: mime))
                         case .copy:
                             try copy(data: data, mime: mime)
                             feedback("已拷贝图片")

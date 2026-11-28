@@ -93,6 +93,37 @@ struct ReaderImageActionsTests {
         }
     }
 
+    @Test @MainActor func photoChangeBlockAndStaticFallbackRunOnPhotosQueue() async throws {
+        let queue = DispatchQueue(label: "com.apple.PHPhotoLibrary.transaction.high")
+        let attempts = RequestCounter()
+        let (resources, recorded) = AsyncStream.makeStream(of: (Data, String?).self)
+        try await PhotoLibrarySaver.saveAsset(data: Self.alphaWebP, mime: "image/png", performer: { block in
+            // Run the exact transaction closure on Photos' queue without requiring a real asset transaction.
+            await withCheckedContinuation { continuation in
+                queue.async {
+                    #expect(!Thread.isMainThread)
+                    dispatchPrecondition(condition: .onQueue(queue))
+                    block()
+                    continuation.resume()
+                }
+            }
+            if attempts.next() == 1 { throw ReaderImageActionError.invalidImageData }
+        }, addResource: { bytes, identifier in
+            dispatchPrecondition(condition: .onQueue(queue))
+            recorded.yield((bytes, identifier))
+        })
+        recorded.finish()
+
+        var results: [(Data, String?)] = []
+        for await resource in resources { results.append(resource) }
+        try #require(results.count == 2)
+        #expect(results[0].0 == Self.alphaWebP)
+        #expect(results.allSatisfy { $0.1 == nil })
+        let reencoded = try #require(CGImageSourceCreateWithData(results[1].0 as CFData, nil))
+        #expect(CGImageSourceGetType(reencoded) as String? == UTType.png.identifier)
+        #expect(CGImageSourceCreateImageAtIndex(reencoded, 0, nil) != nil)
+    }
+
     @Test @MainActor func animatedGIFBytesSurvivePhotosAndShare() throws {
         let gif = try #require(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///yH5BAAKAAAALAAAAAABAAEAAAICRAEAIfkEAAoAAAAsAAAAAAEAAQAAAgJMAQA7"))
         let (payload, type) = try ReaderImageActions.photoLibraryPayload(data: gif, mime: "image/gif")

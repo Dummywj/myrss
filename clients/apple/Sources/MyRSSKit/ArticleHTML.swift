@@ -321,8 +321,18 @@ public enum ArticleHTML {
     })()
     """
 
+    public static var defaultImageMaxWidthPercent: Int {
+        #if os(macOS)
+        80
+        #else
+        100
+        #endif
+    }
+
     public static func document(body: String, fontSize: Double, dark: Bool, lead: String? = nil,
-                                embed: VideoEmbed? = nil, topInset: Double = 0) -> String {
+                                embed: VideoEmbed? = nil, topInset: Double = 0,
+                                imageMaxWidthPercent: Int = Self.defaultImageMaxWidthPercent) -> String {
+        let imageWidth = min(100, max(1, imageMaxWidthPercent))
         let inset = topInset.isFinite ? min(2000, max(0, topInset)) : 0
         let size = fontSize.isFinite ? min(72, max(12, fontSize)) : 17
         let ink = dark ? "#dcdee3" : "#26282d"
@@ -360,9 +370,9 @@ public enum ArticleHTML {
         /* Chinese has no true italics; keep emphasis upright and mark it with weight instead */
         em, i, cite, dfn, var, address { font-style: normal; } em, i { font-weight: 600; } strong, b { font-weight: 650; }
         img, video, svg { max-width: 100%; height: auto; }
-        img { max-width: 75% !important; height: auto !important; display: block; margin: 1.4em auto; border-radius: 8px; -webkit-touch-callout: default; -webkit-user-select: none; user-select: none; }
+        img { max-width: \(imageWidth)% !important; height: auto !important; display: block; margin: 1.4em auto; border-radius: 8px; -webkit-touch-callout: default; -webkit-user-select: none; user-select: none; }
         figure { margin-left: 0; margin-right: 0; } figure > img, figure > picture { margin-bottom: .8em; }
-        figcaption { width: 75%; margin: -.4em auto 1.4em; color: var(--muted); font-size: .85em; line-height: 1.5; text-align: center; }
+        figcaption { width: \(imageWidth)%; margin: -.4em auto 1.4em; color: var(--muted); font-size: .85em; line-height: 1.5; text-align: center; }
         table { display: block; max-width: 100%; width: auto; overflow-x: auto; border-collapse: collapse; font-size: .94em; -webkit-overflow-scrolling: touch; }
         @media (max-width: 599px) { table { font-size: .9em; } pre { padding: 12px 14px; } }
         th, td { border: 1px solid var(--hairline); padding: .4em .7em; text-align: left; vertical-align: top; } th { background: var(--tint); font-weight: 600; }
