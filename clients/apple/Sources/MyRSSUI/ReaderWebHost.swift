@@ -758,7 +758,6 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 /// shifts the content offset, or feeds back into the direction the chrome tracker sees.
 /// A bottom content inset lets the last lines scroll clear of the home indicator.
 final class ReaderWebView: WKWebView {
-    private static let navigationBarHeight = 44.0
     private var appliedTopInset = 0.0
     var onInsetChange: ((Double) -> Void)?
 
@@ -778,9 +777,26 @@ final class ReaderWebView: WKWebView {
         updateScrollInsets()
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateScrollInsets()
+    }
+
+    private var navigationBarHeight: CGFloat {
+        var responder: UIResponder? = next
+        while let current = responder {
+            let navigation = (current as? UINavigationController) ?? (current as? UIViewController)?.navigationController
+            if let navigation, !navigation.isNavigationBarHidden, navigation.navigationBar.frame.height > 0 {
+                return navigation.navigationBar.frame.height
+            }
+            responder = current.next
+        }
+        return traitCollection.userInterfaceIdiom == .pad ? 50 : 44
+    }
+
     private func updateScrollInsets() {
         guard let window else { return }
-        let top = window.safeAreaInsets.top + Self.navigationBarHeight
+        let top = window.safeAreaInsets.top + navigationBarHeight
         let bottom = window.safeAreaInsets.bottom
         let topChanged = top != appliedTopInset
         guard topChanged || bottom != scrollView.contentInset.bottom else { return }

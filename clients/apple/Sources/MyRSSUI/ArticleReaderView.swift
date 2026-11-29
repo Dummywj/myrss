@@ -29,8 +29,8 @@ struct ArticleReaderView: View {
 
     #if os(macOS)
     private static let barHeight = 40.0
-    @State private var hasWebBody = false
     #endif
+    @State private var hasWebBody = false
 
     private var showingTranslation: Bool {
         guard model.detail?.availableChineseHTML != nil else { return false }
@@ -104,12 +104,8 @@ struct ArticleReaderView: View {
             ArticleContent.lead($0, summary: ArticlePresentation.displaySummary(for: $0.article,
                                                                                 showTranslation: showingTranslatedTitle))
         }
-        #if os(macOS)
         let waitingForBody = detail == nil && model.message == nil
         let mountsWebBody = showsWebBody || (hasWebBody && waitingForBody)
-        #else
-        let mountsWebBody = showsWebBody
-        #endif
         return ZStack {
             if mountsWebBody {
                 VStack(spacing: 0) {
@@ -138,7 +134,6 @@ struct ArticleReaderView: View {
             }
             if !showsWebBody { nonWebReader }
         }
-        #if os(macOS)
         .onChange(of: showsWebBody, initial: true) { _, showsWebBody in
             // While a cold detail is loading, leave the same representable in its
             // slot under the loading UI. The outgoing DOM still owns its offset.
@@ -147,6 +142,7 @@ struct ArticleReaderView: View {
         .onChange(of: waitingForBody) { _, waiting in
             if !waiting && !showsWebBody { hasWebBody = false }
         }
+        #if os(macOS)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if model.article?.publishedAt != nil {
                 publicationDate
