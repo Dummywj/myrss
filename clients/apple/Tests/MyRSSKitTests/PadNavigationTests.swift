@@ -72,7 +72,10 @@ struct PadNavigationTests {
     }
 
     @Test func classifiesViewportsByGeometryAndDevice() {
+        // The iPad mini in portrait needs the full viewport height. A 420-point
+        // keyboard reducing it to 713 points would otherwise trigger the split.
         #expect(!PadNavigationState.usesLandscapeSplit(isPad: true, width: 744, height: 1133))
+        #expect(PadNavigationState.usesLandscapeSplit(isPad: true, width: 744, height: 713))
         #expect(PadNavigationState.usesLandscapeSplit(isPad: true, width: 1133, height: 744))
         #expect(!PadNavigationState.usesLandscapeSplit(isPad: true, width: 375, height: 744))
         #expect(!PadNavigationState.usesLandscapeSplit(isPad: true, width: 679, height: 540))

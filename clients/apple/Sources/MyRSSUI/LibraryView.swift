@@ -46,6 +46,7 @@ struct MainView: View {
     @State private var selection: LibrarySelection?
     #else
     @State private var mobileNavigation: PadNavigationState
+    @State private var viewportSize: CGSize = .zero
     #endif
     @State private var onlineLibraryLoadStarted = false
     @State private var editor: LibraryEditor?
@@ -209,21 +210,30 @@ struct MainView: View {
         }
         .background(SplitViewPersistence())
         #else
-        GeometryReader { viewport in
-            let landscape = PadNavigationState.usesLandscapeSplit(
-                isPad: UIDevice.current.userInterfaceIdiom == .pad,
-                width: viewport.size.width, height: viewport.size.height
-            )
-            Group {
-                if mobileNavigation.isLandscape {
-                    landscapeNavigation(viewportWidth: viewport.size.width)
-                } else {
-                    portraitNavigation
+        let landscape = PadNavigationState.usesLandscapeSplit(
+            isPad: UIDevice.current.userInterfaceIdiom == .pad,
+            width: viewportSize.width, height: viewportSize.height
+        )
+        Group {
+            if mobileNavigation.isLandscape {
+                landscapeNavigation(viewportWidth: viewportSize.width)
+            } else {
+                portraitNavigation
+            }
+        }
+        .background {
+            // The keyboard can make a portrait viewport wider than it is tall.
+            // Ignore it only when measuring, so navigation still avoids the keyboard.
+            GeometryReader { viewport in
+                Color.clear.onChange(of: viewport.size, initial: true) { _, size in
+                    viewportSize = size
                 }
             }
-            .onChange(of: landscape, initial: true) { _, landscape in
-                mobileNavigation.transition(toLandscape: landscape)
-            }
+            .ignoresSafeArea(.keyboard)
+            .allowsHitTesting(false)
+        }
+        .onChange(of: landscape, initial: true) { _, landscape in
+            mobileNavigation.transition(toLandscape: landscape)
         }
         #endif
     }
