@@ -2,12 +2,10 @@ import MyRSSKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum LibrarySelection: Hashable {
-    case all
-    case starred
-    case group(String)
-    case subscription(String)
-}
+#if os(iOS)
+import UIKit
+#endif
+
 enum LibraryEditor: Identifiable {
     case newSubscription
     case subscription(Subscription)
@@ -43,11 +41,13 @@ struct MainView: View {
     @State private var articles: ArticlesModel
     @State private var recovery: RecoveryModel
     @State private var preferences: ClientPreferences
+    #if os(macOS)
     @State private var articleSelection: String?
     @State private var selection: LibrarySelection?
-    #if os(macOS)
-    @State private var onlineLibraryLoadStarted = false
+    #else
+    @State private var mobileNavigation: PadNavigationState
     #endif
+    @State private var onlineLibraryLoadStarted = false
     @State private var editor: LibraryEditor?
     @State private var deletion: LibraryDeletion?
     @State private var showImport = false
@@ -62,8 +62,8 @@ struct MainView: View {
         let initialSelection = Self.librarySelection(for: preferences.lastScope)
         let initialScope = preferences.lastScope
         #else
-        let initialSelection: LibrarySelection? = .all
-        let initialScope: ArticleScope? = .all
+        let initialScope: ArticleScope = UIDevice.current.userInterfaceIdiom == .pad ? preferences.lastScope : .all
+        _mobileNavigation = State(initialValue: PadNavigationState(lastScope: Self.librarySelection(for: initialScope)))
         #endif
         let message: (Error) -> String = { [weak connection] error in
             guard connection?.client === client else { return error.localizedDescription }
@@ -81,7 +81,9 @@ struct MainView: View {
         let jobs = JobsModel(client: client, library: library, message: message)
         _articles = State(initialValue: articles)
         _jobs = State(initialValue: jobs)
+        #if os(macOS)
         _selection = State(initialValue: initialSelection)
+        #endif
         _recovery = State(initialValue: RecoveryModel(connection: connection, library: library, articles: articles, jobs: jobs, offlineCache: offlineCache))
     }
 
@@ -125,7 +127,13 @@ struct MainView: View {
                     Task {
                         let success = item.isGroup ? await library.deleteGroup(id: item.id)
                             : await library.deleteSubscription(id: item.id)
-                        if success { selection = .all }
+                        if success {
+                            #if os(macOS)
+                            selection = .all
+                            #else
+                            if UIDevice.current.userInterfaceIdiom == .pad { validateSelectionAfterLibraryLoad() }
+                            #endif
+                        }
                     }
                 }
             } message: { item in
@@ -142,6 +150,13 @@ struct MainView: View {
             .onChange(of: selection) { _, value in
                 preferences.lastScope = Self.articleScope(for: value ?? .all)
             }
+            #else
+            .onChange(of: mobileNavigation.lastScope) { _, value in
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    preferences.lastScope = Self.articleScope(for: value)
+                }
+            }
+            #endif
             .onChange(of: library.isLoading) { wasLoading, isLoading in
                 if isLoading && connection.requests.isOnline { onlineLibraryLoadStarted = true }
                 if wasLoading && !isLoading && onlineLibraryLoadStarted {
@@ -149,7 +164,6 @@ struct MainView: View {
                     validateSelectionAfterLibraryLoad()
                 }
             }
-            #endif
             .onChange(of: connection.state) { _, state in
                 if state == .unauthorized {
                     ReaderWebHost.shared.onPositionSaved = nil
@@ -170,10 +184,10 @@ struct MainView: View {
     @ViewBuilder private var navigation: some View {
         #if os(macOS)
         NavigationSplitView {
-            libraryList
+            libraryList()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 360)
         } content: {
-            scope(selection ?? .all)
+            scope(selection ?? .all, showsDetailBesideList: true)
                 .navigationSplitViewColumnWidth(min: 320, ideal: 400, max: 640)
         } detail: {
             // The native split controller otherwise measures the loaded reader's
@@ -195,13 +209,68 @@ struct MainView: View {
         }
         .background(SplitViewPersistence())
         #else
-        NavigationStack {
-            libraryList
-                .toolbar { mainToolbar }
-                .navigationDestination(for: LibrarySelection.self) { scope($0) }
+        GeometryReader { viewport in
+            let landscape = PadNavigationState.usesLandscapeSplit(
+                isPad: UIDevice.current.userInterfaceIdiom == .pad,
+                width: viewport.size.width, height: viewport.size.height
+            )
+            Group {
+                if mobileNavigation.isLandscape {
+                    landscapeNavigation(viewportWidth: viewport.size.width)
+                } else {
+                    portraitNavigation
+                }
+            }
+            .onChange(of: landscape, initial: true) { _, landscape in
+                mobileNavigation.transition(toLandscape: landscape)
+            }
         }
         #endif
     }
+
+    #if os(iOS)
+    private var portraitNavigation: some View {
+        NavigationStack(path: Binding(get: { mobileNavigation.portraitPath }, set: { mobileNavigation.updatePortraitPath($0) })) {
+            libraryList()
+                .toolbar { mainToolbar }
+                .navigationDestination(for: MobileRoute.self) { route in
+                    switch route {
+                    case .scope(let selection): scope(selection, showsDetailBesideList: false)
+                    case .article(let id): ArticleReaderView(id: id, articles: articles, library: library)
+                    }
+                }
+        }
+    }
+
+    private func landscapeNavigation(viewportWidth: Double) -> some View {
+        HStack(spacing: 0) {
+            NavigationStack(path: Binding(get: { mobileNavigation.landscapeScopePath },
+                                          set: { mobileNavigation.updateLandscapeScopePath($0) })) {
+                libraryList(landscape: true)
+                    .toolbar { mainToolbar }
+                    .navigationDestination(for: LibrarySelection.self) { selection in
+                        scope(selection, showsDetailBesideList: true)
+                    }
+            }
+            .frame(width: min(360, max(310, (viewportWidth * 0.32).rounded())))
+            Divider()
+            NavigationStack {
+                GeometryReader { viewport in
+                    Group {
+                        if let articleSelection = mobileNavigation.articleSelection {
+                            ArticleReaderView(id: articleSelection, articles: articles, library: library)
+                        } else {
+                            ContentUnavailableView("选择一篇文章", systemImage: "doc.text", description: Text("从文章列表中选择文章开始阅读。"))
+                        }
+                    }
+                    .frame(width: viewport.size.width, height: viewport.size.height)
+                    .clipped()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+    #endif
 
     private var listSelection: Binding<LibrarySelection?>? {
         #if os(macOS)
@@ -211,19 +280,19 @@ struct MainView: View {
         #endif
     }
 
-    private var libraryList: some View {
+    private func libraryList(landscape: Bool = false) -> some View {
         List(selection: listSelection) {
-            NavigationLink(value: LibrarySelection.all) {
+            LibraryScopeLink(selection: .all, landscape: landscape) {
                 Label { HStack { Text("全部订阅"); Spacer(); UnreadCount(count: library.unreadCount) } }
                     icon: { Image(systemName: "tray.full") }
             }
-            NavigationLink(value: LibrarySelection.starred) { Label("收藏", systemImage: "star") }
+            LibraryScopeLink(selection: .starred, landscape: landscape) { Label("收藏", systemImage: "star") }
             Section("分组与订阅") {
                 ForEach(library.groupTree) { node in
-                    LibraryGroupBranch(node: node, library: library, preferences: preferences,
+                    LibraryGroupBranch(node: node, library: library, preferences: preferences, landscape: landscape,
                                        edit: { editor = $0 }, remove: { deletion = $0 })
                 }
-                ForEach(library.subscriptions(in: nil)) { subscription in subscriptionLink(subscription) }
+                ForEach(library.subscriptions(in: nil)) { subscription in subscriptionLink(subscription, landscape: landscape) }
             }
             if library.subscriptions.isEmpty && library.groups.isEmpty && !library.isLoading {
                 Text(library.isIncomplete ? "订阅加载失败，请重试。" : "暂无订阅，请添加订阅或导入 OPML。")
@@ -235,22 +304,21 @@ struct MainView: View {
         .refreshable { await sync() }
     }
 
-    private func scope(_ selected: LibrarySelection) -> some View {
-        let scope: ArticleScope
-        switch selected {
-        case .all: scope = .all
-        case .starred: scope = .starred
-        case .group(let id): scope = .group(id)
-        case .subscription(let id): scope = .subscription(id)
-        }
-        return ArticleListView(model: articles, library: library, scope: scope, selection: $articleSelection)
+    private func scope(_ selected: LibrarySelection, showsDetailBesideList: Bool) -> some View {
+        #if os(macOS)
+        let selection = $articleSelection
+        #else
+        let selection = $mobileNavigation.articleSelection
+        #endif
+        return ArticleListView(model: articles, library: library, scope: Self.articleScope(for: selected),
+                               selection: selection, showsDetailBesideList: showsDetailBesideList)
             #if os(iOS)
             .toolbar { mainToolbar }
             #endif
     }
 
-    private func subscriptionLink(_ subscription: Subscription) -> some View {
-        SubscriptionLink(subscription: subscription, library: library,
+    private func subscriptionLink(_ subscription: Subscription, landscape: Bool) -> some View {
+        SubscriptionLink(subscription: subscription, library: library, landscape: landscape,
                          edit: { editor = .subscription(subscription) },
                          remove: { deletion = LibraryDeletion(id: subscription.id, name: subscription.displayTitle, isGroup: false) })
     }
@@ -259,12 +327,9 @@ struct MainView: View {
         async let subscriptions: Void = library.load()
         async let content: Void = articles.reload()
         _ = await (subscriptions, content)
-        #if os(macOS)
         validateSelectionAfterLibraryLoad()
-        #endif
     }
 
-    #if os(macOS)
     private static func librarySelection(for scope: ArticleScope) -> LibrarySelection {
         switch scope {
         case .all: return .all
@@ -285,23 +350,26 @@ struct MainView: View {
 
     private func validateSelectionAfterLibraryLoad() {
         guard connection.requests.isOnline, !library.isIncomplete, library.message == nil else { return }
-        switch selection ?? .all {
+        #if os(macOS)
+        let current = selection ?? .all
+        #else
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        let current = mobileNavigation.lastScope
+        #endif
+        switch current {
         case .all, .starred: return
         case .group(let id):
-            guard library.groups.contains(where: { $0.id == id }) else {
-                selection = .all
-                preferences.lastScope = .all
-                return
-            }
+            if library.groups.contains(where: { $0.id == id }) { return }
         case .subscription(let id):
-            guard library.subscriptions.contains(where: { $0.id == id }) else {
-                selection = .all
-                preferences.lastScope = .all
-                return
-            }
+            if library.subscriptions.contains(where: { $0.id == id }) { return }
         }
+        #if os(macOS)
+        selection = .all
+        #else
+        mobileNavigation.fallBackToAll()
+        #endif
+        preferences.lastScope = .all
     }
-    #endif
 
     @ToolbarContentBuilder private var mainToolbar: some ToolbarContent {
         ToolbarItemGroup {
@@ -353,7 +421,14 @@ struct MainView: View {
                 if let message = library.message {
                     ErrorBanner(message: message, retry: { Task { await library.load() } })
                     if let id = library.duplicateSubscriptionId {
-                        Button("查看已有订阅") { selection = .subscription(id); library.clearMessage() }
+                        Button("查看已有订阅") {
+                            #if os(macOS)
+                            selection = .subscription(id)
+                            #else
+                            mobileNavigation.showScope(.subscription(id))
+                            #endif
+                            library.clearMessage()
+                        }
                     }
                 }
                 if let message = jobs.message {
@@ -375,10 +450,29 @@ struct MainView: View {
     }
 }
 
+private struct LibraryScopeLink<Label: View>: View {
+    let selection: LibrarySelection
+    let landscape: Bool
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        #if os(iOS)
+        if landscape {
+            NavigationLink(value: selection, label: label)
+        } else {
+            NavigationLink(value: MobileRoute.scope(selection), label: label)
+        }
+        #else
+        NavigationLink(value: selection, label: label)
+        #endif
+    }
+}
+
 private struct LibraryGroupBranch: View {
     let node: GroupNode
     let library: LibraryModel
     let preferences: ClientPreferences
+    let landscape: Bool
     let edit: (LibraryEditor) -> Void
     let remove: (LibraryDeletion) -> Void
 
@@ -389,16 +483,16 @@ private struct LibraryGroupBranch: View {
             preferences.setGroupExpanded(node.id, expanded)
         })) {
             ForEach(node.children) { child in
-                LibraryGroupBranch(node: child, library: library, preferences: preferences,
+                LibraryGroupBranch(node: child, library: library, preferences: preferences, landscape: landscape,
                                    edit: edit, remove: remove)
             }
             ForEach(library.subscriptions(in: node.id)) { subscription in
-                SubscriptionLink(subscription: subscription, library: library,
+                SubscriptionLink(subscription: subscription, library: library, landscape: landscape,
                                  edit: { edit(.subscription(subscription)) },
                                  remove: { remove(LibraryDeletion(id: subscription.id, name: subscription.displayTitle, isGroup: false)) })
             }
         } label: {
-            NavigationLink(value: LibrarySelection.group(node.id)) { Label(node.group.name, systemImage: "folder") }
+            LibraryScopeLink(selection: .group(node.id), landscape: landscape) { Label(node.group.name, systemImage: "folder") }
                 .contextMenu {
                     Button("新增子分组") { edit(.newGroup(node.id)) }
                     Button("改名") { edit(.group(node.group)) }
@@ -416,11 +510,12 @@ private struct LibraryGroupBranch: View {
 struct SubscriptionLink: View {
     let subscription: Subscription
     let library: LibraryModel
+    let landscape: Bool
     let edit: () -> Void
     let remove: () -> Void
 
     var body: some View {
-        NavigationLink(value: LibrarySelection.subscription(subscription.id)) { SubscriptionRow(subscription: subscription) }
+        LibraryScopeLink(selection: .subscription(subscription.id), landscape: landscape) { SubscriptionRow(subscription: subscription) }
             .contextMenu {
                 Button("改名", action: edit)
                 Button("移动到分组", action: edit)

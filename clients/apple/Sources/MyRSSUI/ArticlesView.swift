@@ -9,6 +9,7 @@ struct ArticleListView: View {
     let library: LibraryModel
     let scope: ArticleScope
     @Binding var selection: String?
+    var showsDetailBesideList = false
 
     private var listSelection: Binding<String?>? {
         #if os(macOS)
@@ -74,19 +75,17 @@ struct ArticleListView: View {
         }
         .refreshable { await model.reload() }
         .task(id: scope) {
-            selection = nil
-            await model.setFilter(ArticleFilter(scope: scope, unreadOnly: model.filter.unreadOnly))
+            guard !Task.isCancelled else { return }
+            if model.filter.scope != scope { selection = nil }
+            // The model owns this load across view swaps. A new filter or connection
+            // lifecycle change can still cancel it through the model.
+            let load = Task { await model.setFilter(ArticleFilter(scope: scope, unreadOnly: model.filter.unreadOnly)) }
+            await load.value
         }
         .task(id: PrewarmTrigger(selection: selection, first: rows.first?.id, last: rows.last?.id,
                                  filter: model.filter, revision: model.detailRevision), priority: .utility) {
             await model.prewarmCachedDetails(around: selection)
         }
-        .onDisappear { model.cancelLoading() }
-        #if os(iOS)
-        .navigationDestination(for: ArticleRoute.self) { route in
-            ArticleReaderView(id: route.id, articles: model, library: library)
-        }
-        #endif
     }
 
     private struct PrewarmTrigger: Equatable {
@@ -104,7 +103,18 @@ struct ArticleListView: View {
             .tag(article.id)
             .background(ArticleMouseDownTarget { selection = article.id })
         #else
-        NavigationLink(value: ArticleRoute(id: article.id)) { ArticleRow(article: article, source: source(article)) }
+        if showsDetailBesideList {
+            Button { selection = article.id } label: {
+                ArticleRow(article: article, source: source(article))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .listRowBackground(selection == article.id ? Color.accentColor.opacity(0.14) : nil)
+        } else {
+            NavigationLink(value: MobileRoute.article(article.id)) {
+                ArticleRow(article: article, source: source(article))
+            }
+        }
         #endif
     }
 
@@ -205,7 +215,6 @@ private struct ArticleMouseDownTarget: NSViewRepresentable {
 }
 #endif
 
-private struct ArticleRoute: Hashable { let id: String }
 
 private struct ArticleRow: View {
     let article: Article

@@ -3,6 +3,8 @@ import SwiftUI
 import WebKit
 #if os(macOS)
 import AppKit
+#elseif os(iOS)
+import UIKit
 #endif
 
 /// The article body in the shared web view, with a native header laid over the top of the document.
@@ -110,12 +112,61 @@ extension HTMLWebView: NSViewRepresentable {
 }
 #else
 extension HTMLWebView: UIViewRepresentable {
-    func makeUIView(context: Context) -> WKWebView {
-        host.beginPresentation()
-        return host.web
+    func makeUIView(context: Context) -> ReaderWebContainerView {
+        ReaderWebContainerView(host: host)
     }
-    func updateUIView(_ view: WKWebView, context: Context) { update(); host.viewportDidResize() }
-    static func dismantleUIView(_ view: WKWebView, coordinator: ()) {}
+
+    func updateUIView(_ view: ReaderWebContainerView, context: Context) {
+        view.updateContent = active ? { update() } : nil
+        view.presentIfActive()
+    }
+
+    static func dismantleUIView(_ view: ReaderWebContainerView, coordinator: ()) {
+        // Keep the old hierarchy untouched. Another container may own the web view already.
+        view.updateContent = nil
+    }
+}
+
+private final class ReaderWebContainerView: UIView {
+    private let host: ReaderWebHost
+    private var lastViewportSize: CGSize?
+    private var hasPresentedInWindow = false
+    var updateContent: (() -> Void)?
+
+    init(host: ReaderWebHost) {
+        self.host = host
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        hasPresentedInWindow = false
+        presentIfActive()
+    }
+
+    func presentIfActive() {
+        guard let updateContent, window != nil else { return }
+        if host.web.superview !== self {
+            // An outgoing container can still receive updates during a transition.
+            guard !hasPresentedInWindow else { return }
+            host.beginPresentation()
+            host.web.frame = bounds
+            host.web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            addSubview(host.web)
+        }
+        hasPresentedInWindow = true
+        updateContent()
+        host.viewportDidResize()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard host.web.superview === self, lastViewportSize != bounds.size else { return }
+        lastViewportSize = bounds.size
+        host.viewportDidResize()
+    }
 }
 #endif
 
