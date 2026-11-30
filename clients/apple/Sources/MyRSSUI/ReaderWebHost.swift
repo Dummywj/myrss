@@ -795,9 +795,12 @@ final class ReaderWebView: WKWebView {
     }
 
     private func updateScrollInsets() {
-        guard let window else { return }
-        let top = window.safeAreaInsets.top + navigationBarHeight
-        let bottom = window.safeAreaInsets.bottom
+        guard let window, bounds.width > 0, bounds.height > 0 else { return }
+        let viewport = convert(bounds, to: window)
+        let barBottom = window.bounds.minY + window.safeAreaInsets.top + navigationBarHeight
+        let safeBottom = window.bounds.maxY - window.safeAreaInsets.bottom
+        let top = max(0, barBottom - viewport.minY)
+        let bottom = max(0, viewport.maxY - safeBottom)
         let topChanged = top != appliedTopInset
         guard topChanged || bottom != scrollView.contentInset.bottom else { return }
         let atStart = scrollView.contentOffset.y <= -appliedTopInset

@@ -28,6 +28,23 @@ struct ArticleContentTests {
         #expect(!ArticlePresentation.isVideo(text))
     }
 
+    @Test func sourceURLPrefersArticleURLAndFallsBackOnlyForGitHubDigests() throws {
+        func sourceURL(_ url: String?, contentType: String? = nil) throws -> String? {
+            var payload = try #require(JSONSerialization.jsonObject(with: Data(articleJSON().utf8)) as? [String: Any])
+            payload["url"] = url
+            payload["content_type"] = contentType
+            let article = try JSONCoding.decoder().decode(Article.self, from: JSONSerialization.data(withJSONObject: payload))
+            return ArticlePresentation.sourceURL(for: article)?.absoluteString
+        }
+        #expect(try sourceURL("https://article.test/post", contentType: "github-digest") == "https://article.test/post")
+        #expect(try sourceURL("http://article.test/post?q=1") == "http://article.test/post?q=1")
+        #expect(try sourceURL(nil, contentType: "GITHUB-DIGEST") == "https://github.com/trending?since=weekly")
+        #expect(try sourceURL("about:blank", contentType: "github-digest") == "https://github.com/trending?since=weekly")
+        for url in [nil, "", "javascript:alert(1)", "file:///tmp/article", "/relative", "https:missing-host"] {
+            #expect(try sourceURL(url) == nil)
+        }
+    }
+
     @Test func serverImagePathsSurviveProxyingAndCovers() throws {
         let rewritten = ArticleHTML.proxyImages(in: #"<img src="/api/v1/images/ab12.webp"><img src="https://rss.test/api/v1/images/cd.png">"#, baseURL: URL(string: "https://news.test/post"))
         #expect(rewritten.contains("myrss-image://proxy?url=/api/v1/images/ab12.webp"))
@@ -96,6 +113,7 @@ struct ReaderTranslationTests {
     func completeHTMLIsExclusiveAndPreferenceCanSelectOriginal(status: String) throws {
         let detail = try chineseDetail(status: status)
         let chinese = try #require(detail.contentHtmlZh)
+        #expect(ArticlePresentation.hasDistinctTranslation(detail: detail))
         #expect(ArticlePresentation.readerHTML(detail: detail, showTranslation: true) == chinese)
         #expect(ArticlePresentation.readerHTML(detail: detail, showTranslation: false) == detail.contentHtml)
         #expect(detail.article.title == "A quieter way to read")
@@ -111,8 +129,25 @@ struct ReaderTranslationTests {
             payload["content_html_zh"] = value
             let detail = try JSONCoding.decoder().decode(ArticleDetail.self, from: JSONSerialization.data(withJSONObject: payload))
             #expect(detail.availableChineseHTML == nil)
+            #expect(!ArticlePresentation.hasDistinctTranslation(detail: detail))
             #expect(ArticlePresentation.readerHTML(detail: detail, showTranslation: true) == "<p>Original</p>")
         }
+    }
+
+    @Test func identicalChineseBodyNeedsADistinctTitleForAToggle() throws {
+        func digest(titleZh: String?) throws -> ArticleDetail {
+            var payload = try #require(JSONSerialization.jsonObject(with: Data(articleDetailJSON().utf8)) as? [String: Any])
+            payload["content_type"] = "github-digest"
+            payload["title"] = "GitHub 热门"
+            payload["title_zh"] = titleZh
+            payload["content_html"] = "<p>GitHub 热门</p>"
+            payload["content_html_zh"] = " \n<p>GitHub 热门</p>\n"
+            return try JSONCoding.decoder().decode(ArticleDetail.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+        for title in [nil, "", " GitHub 热门 "] {
+            #expect(try !ArticlePresentation.hasDistinctTranslation(detail: digest(titleZh: title)))
+        }
+        #expect(try ArticlePresentation.hasDistinctTranslation(detail: digest(titleZh: "GitHub 热门项目")))
     }
 }
 

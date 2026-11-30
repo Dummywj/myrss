@@ -32,8 +32,12 @@ struct ArticleReaderView: View {
     #endif
     @State private var hasWebBody = false
 
+    private var hasDistinctTranslation: Bool {
+        model.detail.map(ArticlePresentation.hasDistinctTranslation(detail:)) ?? false
+    }
+
     private var showingTranslation: Bool {
-        guard model.detail?.availableChineseHTML != nil else { return false }
+        guard hasDistinctTranslation else { return false }
         if let translationOverride, translationOverride.id == model.id { return translationOverride.show }
         return true
     }
@@ -272,15 +276,16 @@ struct ArticleReaderView: View {
     }
 
     private func nativeHeader(_ article: Article, layout: ReaderLayout) -> some View {
-        ReaderHeaderView(
+        let sourceURL = ArticlePresentation.sourceURL(for: article)
+        return ReaderHeaderView(
             model: .init(title: title(article), meta: metaLine(article), badge: ArticlePresentation.typeBadge(for: article),
                          isRead: article.isRead, isStarred: article.isStarred,
-                         canOpen: ArticleHTML.browserURL(article.url) != nil,
-                         translationLabel: model.detail?.availableChineseHTML != nil ? (showingTranslation ? "查看原文" : "查看译文") : nil),
+                         canOpen: sourceURL != nil,
+                         translationLabel: hasDistinctTranslation ? (showingTranslation ? "查看原文" : "查看译文") : nil),
             layout: layout, titleSize: titleSize,
             onRead: { Task { await model.articles.setRead(id: article.id, isRead: !article.isRead) } },
             onStar: { Task { await model.articles.setStarred(id: article.id, isStarred: !article.isStarred) } },
-            onOpen: { if let url = ArticleHTML.browserURL(article.url) { openURL(url) } },
+            onOpen: { if let sourceURL { openURL(sourceURL) } },
             onTranslate: { translationOverride = (model.id, !showingTranslation) })
     }
 
@@ -300,7 +305,7 @@ struct ArticleReaderView: View {
             // The full row lives under the meta line; the bar repeats it icon-only once that has scrolled away.
             if let article = model.article, chrome.showsTitle {
                 actions(article).labelStyle(.iconOnly)
-                if model.detail?.availableChineseHTML != nil { translationButton().font(.caption) }
+                if hasDistinctTranslation { translationButton().font(.caption) }
             }
         }
         .buttonStyle(.borderless).controlSize(.small)
@@ -322,7 +327,7 @@ struct ArticleReaderView: View {
         ToolbarItemGroup(placement: .topBarTrailing) {
             if let article = model.article, chrome.showsTitle {
                 actions(article).labelStyle(.iconOnly)
-                if model.detail?.availableChineseHTML != nil {
+                if hasDistinctTranslation {
                     Button { translationOverride = (model.id, !showingTranslation) } label: {
                         Label(showingTranslation ? "查看原文" : "查看译文", systemImage: "translate")
                     }
@@ -360,7 +365,7 @@ struct ArticleReaderView: View {
                 }
                 .buttonStyle(.borderless).controlSize(.small)
                 .font(.caption).foregroundStyle(.secondary)
-                if model.detail?.availableChineseHTML != nil {
+                if hasDistinctTranslation {
                     Button(showingTranslation ? "查看原文" : "查看译文") {
                         translationOverride = (model.id, !showingTranslation)
                     }
@@ -406,6 +411,7 @@ struct ArticleReaderView: View {
     }
 
     @ViewBuilder private func actions(_ article: Article) -> some View {
+        let sourceURL = ArticlePresentation.sourceURL(for: article)
         Button {
             Task { await model.articles.setRead(id: article.id, isRead: !article.isRead) }
         } label: { Label(article.isRead ? "标记未读" : "标记已读", systemImage: article.isRead ? "envelope" : "envelope.open") }
@@ -413,8 +419,8 @@ struct ArticleReaderView: View {
             Task { await model.articles.setStarred(id: article.id, isStarred: !article.isStarred) }
         } label: { Label(article.isStarred ? "取消收藏" : "收藏", systemImage: article.isStarred ? "star.fill" : "star") }
         Button {
-            if let url = ArticleHTML.browserURL(article.url) { openURL(url) }
+            if let sourceURL { openURL(sourceURL) }
         } label: { Label("打开原文", systemImage: "arrow.up.right.square") }
-        .disabled(ArticleHTML.browserURL(article.url) == nil)
+        .disabled(sourceURL == nil)
     }
 }

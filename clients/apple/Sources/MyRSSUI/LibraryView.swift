@@ -265,16 +265,10 @@ struct MainView: View {
             .frame(width: min(360, max(310, (viewportWidth * 0.32).rounded())))
             Divider()
             NavigationStack {
-                GeometryReader { viewport in
-                    Group {
-                        if let articleSelection = mobileNavigation.articleSelection {
-                            ArticleReaderView(id: articleSelection, articles: articles, library: library)
-                        } else {
-                            ContentUnavailableView("选择一篇文章", systemImage: "doc.text", description: Text("从文章列表中选择文章开始阅读。"))
-                        }
-                    }
-                    .frame(width: viewport.size.width, height: viewport.size.height)
-                    .clipped()
+                if let articleSelection = mobileNavigation.articleSelection {
+                    ArticleReaderView(id: articleSelection, articles: articles, library: library)
+                } else {
+                    ContentUnavailableView("选择一篇文章", systemImage: "doc.text", description: Text("从文章列表中选择文章开始阅读。"))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
