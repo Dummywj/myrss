@@ -413,6 +413,21 @@ public enum ArticlePresentation {
         return "动态"
     }
 
+    public static func sourceURL(for article: Article) -> URL? {
+        if let url = ArticleHTML.browserURL(article.url) { return url }
+        guard article.contentType?.lowercased() == "github-digest" else { return nil }
+        return URL(string: "https://github.com/trending?since=weekly")
+    }
+
+    public static func hasDistinctTranslation(detail: ArticleDetail) -> Bool {
+        guard let chinese = detail.availableChineseHTML else { return false }
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        let original = (detail.contentHtml ?? detail.article.contentHtml ?? "").trimmingCharacters(in: whitespace)
+        if chinese.trimmingCharacters(in: whitespace) != original { return true }
+        let title = detail.article.title.trimmingCharacters(in: whitespace)
+        return displayTitle(for: detail.article, showTranslation: true).trimmingCharacters(in: whitespace) != title
+    }
+
     public static func readerHTML(detail: ArticleDetail, showTranslation: Bool = false) -> String? {
         if showTranslation, let html = detail.availableChineseHTML { return html }
         if let html = detail.contentHtml, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return html }

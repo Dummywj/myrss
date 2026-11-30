@@ -59,6 +59,161 @@ final class PadAdaptiveLayoutUITests: XCTestCase {
         XCTAssertTrue(feed.isHittable)
     }
 
+    @MainActor func testReaderHeaderActionsInPortrait() throws {
+        continueAfterFailure = false
+        let app = openReader(orientation: .portrait)
+        exerciseHeaderActions(article: 1, in: app)
+        scrollHeaderPartway(article: 1, in: app)
+        exerciseHeaderActions(article: 1, in: app)
+        exerciseBodyAndToolbar(article: 1, in: app)
+    }
+
+    @MainActor func testReaderHeaderActionsInLandscapeAndAfterSwitchingArticles() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        continueAfterFailure = false
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = openReader(orientation: .landscapeLeft)
+        exerciseHeaderActions(article: 1, in: app)
+        row(2, in: app).tap()
+        exerciseHeaderActions(article: 2, in: app)
+        scrollHeaderPartway(article: 2, in: app)
+        exerciseHeaderActions(article: 2, in: app)
+        exerciseBodyAndToolbar(article: 2, in: app)
+    }
+
+    @MainActor func testDigestOpensTrendingWithoutTranslationToggle() throws {
+        continueAfterFailure = false
+        let app = openReader(orientation: .portrait, article: 3)
+        XCTAssertTrue(app.buttons["打开原文"].isEnabled)
+        XCTAssertFalse(app.buttons["查看原文"].exists)
+        XCTAssertFalse(app.buttons["查看译文"].exists)
+        assertOpens("https://github.com/trending?since=weekly", in: app)
+    }
+
+    @MainActor private func openReader(orientation: UIDeviceOrientation, article: Int = 1) -> XCUIApplication {
+        XCUIDevice.shared.orientation = orientation
+        let app = XCUIApplication()
+        app.launchEnvironment["MYRSS_PAD_LAYOUT_PROBE"] = "1"
+        if article == 3 { app.launchEnvironment["MYRSS_PAD_LAYOUT_DIGEST"] = "1" }
+        app.launch()
+        if orientation == .portrait {
+            let feed = app.buttons["Fixture Feed 1"]
+            XCTAssertTrue(feed.waitForExistence(timeout: 15), app.debugDescription)
+            feed.tap()
+        }
+        let articleRow = row(article, in: app)
+        XCTAssertTrue(articleRow.wait(for: \.isHittable, toEqual: true, timeout: 10), app.debugDescription)
+        articleRow.tap()
+        let body = app.webViews.firstMatch.staticTexts["Article \(article) body paragraph 1."]
+        XCTAssertTrue(body.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
+        return app
+    }
+
+    @MainActor private func exerciseHeaderActions(article: Int, in app: XCUIApplication) {
+        let web = app.webViews.firstMatch
+        let translated = web.staticTexts["Article \(article) body paragraph 1."]
+        let original = web.staticTexts["Article \(article) English paragraph 1."]
+        XCTAssertTrue(translated.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
+        XCTAssertEqual(web.frame.minY, app.frame.minY, accuracy: 2)
+        XCTAssertEqual(web.frame.maxY, app.frame.maxY, accuracy: 2)
+
+        let patched = app.staticTexts["lastPatchedState"]
+        for (label, changedLabel, isRead, isStarred) in [
+            ("标记未读", "标记已读", false, false),
+            ("收藏", "取消收藏", false, true),
+            ("标记已读", "标记未读", true, true),
+            ("取消收藏", "收藏", true, false),
+        ] {
+            tapVisualCenter(app.buttons[label], in: app)
+            XCTAssertTrue(app.buttons[changedLabel].waitForExistence(timeout: 5), app.debugDescription)
+            let state = "pad-fixture-article-\(article),\(isRead),\(isStarred)"
+            XCTAssertTrue(patched.wait(for: \.label, toEqual: state, timeout: 5), app.debugDescription)
+        }
+        tapVisualCenter(app.buttons["查看原文"], in: app)
+        XCTAssertTrue(original.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+        tapVisualCenter(app.buttons["查看译文"], in: app)
+        XCTAssertTrue(translated.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["查看原文"].exists)
+        assertOpens("https://pad-layout-fixture.invalid/document/\(article)", in: app)
+    }
+
+    @MainActor private func assertOpens(_ url: String, in app: XCUIApplication) {
+        assertOpenURL(url, in: app) { tapVisualCenter(app.buttons["打开原文"], in: app) }
+    }
+
+    @MainActor private func assertOpenURL(_ url: String, in app: XCUIApplication, after action: () -> Void) {
+        let opened = app.staticTexts["lastOpenedURL"]
+        let previous = (opened.value as? String).flatMap(Int.init) ?? 0
+        action()
+        XCTAssertTrue(opened.wait(for: \.label, toEqual: url, timeout: 5), app.debugDescription)
+        XCTAssertEqual(opened.value as? String, String(previous + 1))
+    }
+
+    @MainActor private func scrollHeaderPartway(article: Int, in app: XCUIApplication) {
+        let web = app.webViews.firstMatch
+        // The toolbar also exposes its hidden principal title, and the landscape list repeats it.
+        let title = "Fixture Article \(article) 中文标题"
+        let webFrame = web.frame
+        let barBottom = navigationBar(over: webFrame.midX, in: app).frame.maxY
+        let header = app.staticTexts.matching(identifier: title).allElementsBoundByIndex.first {
+            let frame = $0.frame
+            return frame.minX >= webFrame.minX && frame.minY >= barBottom
+        }
+        guard let header else { return XCTFail("Reader title is missing") }
+        let action = app.buttons["打开原文"]
+        let startY = action.frame.minY
+        let distance: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 60 : 34
+        dragUp(from: header.frame, distance: distance, in: app)
+        XCTAssertLessThan(action.frame.minY, startY - 4, "A drag starting over the title must scroll the web view")
+        XCTAssertGreaterThanOrEqual(action.frame.minY, barBottom)
+    }
+
+    @MainActor private func exerciseBodyAndToolbar(article: Int, in app: XCUIApplication) {
+        let web = app.webViews.firstMatch
+        let link = web.links["Fixture body link"]
+        assertOpenURL("https://pad-layout-fixture.invalid/related/\(article)", in: app) {
+            tapVisualCenter(link, in: app)
+        }
+        let body = web.staticTexts["Article \(article) body paragraph 1."]
+        let startY = body.frame.minY
+        let bodyStart = web.staticTexts["Article \(article) body paragraph 4."]
+        XCTAssertTrue(bodyStart.isHittable)
+        dragUp(from: bodyStart.frame, distance: 180, in: app)
+        XCTAssertLessThan(body.frame.minY, startY - 100, "A drag starting over the article body must scroll the web view")
+        let compactOpen = app.navigationBars.buttons["打开原文"]
+        XCTAssertTrue(compactOpen.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+        assertOpenURL("https://pad-layout-fixture.invalid/document/\(article)", in: app) {
+            let frame = compactOpen.frame
+            coordinate(at: CGPoint(x: frame.midX, y: frame.midY), in: app).tap()
+        }
+    }
+
+    @MainActor private func dragUp(from frame: CGRect, distance: CGFloat, in app: XCUIApplication) {
+        let start = CGPoint(x: frame.midX, y: frame.midY)
+        let end = CGPoint(x: start.x, y: start.y - distance)
+        coordinate(at: start, in: app).press(forDuration: 0.05, thenDragTo: coordinate(at: end, in: app),
+                                           withVelocity: .slow, thenHoldForDuration: 0.25)
+    }
+
+    @MainActor private func tapVisualCenter(_ element: XCUIElement, in app: XCUIApplication) {
+        XCTAssertTrue(element.waitForExistence(timeout: 5), app.debugDescription)
+        let frame = element.frame
+        XCTAssertGreaterThanOrEqual(frame.minY, navigationBar(over: frame.midX, in: app).frame.maxY)
+        coordinate(at: CGPoint(x: frame.midX, y: frame.midY), in: app).tap()
+    }
+
+    @MainActor private func navigationBar(over x: CGFloat, in app: XCUIApplication) -> XCUIElement {
+        // The first bar belongs to the feed column in landscape and can have a large title.
+        app.navigationBars.allElementsBoundByIndex.first { bar in
+            let frame = bar.frame
+            return x >= frame.minX && x < frame.maxX
+        } ?? app.navigationBars.firstMatch
+    }
+
+    @MainActor private func coordinate(at point: CGPoint, in app: XCUIApplication) -> XCUICoordinate {
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y))
+    }
+
     @MainActor private func row(_ index: Int, in app: XCUIApplication) -> XCUIElement {
         app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Fixture Article \(index)")).firstMatch
     }

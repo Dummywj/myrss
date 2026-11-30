@@ -11,7 +11,7 @@ struct ReaderHeaderView: View {
         var isRead: Bool
         var isStarred: Bool
         var canOpen: Bool
-        /// "查看原文" / "查看译文", nil when the article has no translation.
+        /// "查看原文" / "查看译文", nil when the article has no distinct translation.
         var translationLabel: String?
     }
 
@@ -62,14 +62,20 @@ struct ReaderHeaderView: View {
     @ViewBuilder private var buttons: some View {
         Button(action: onRead) {
             Label(model.isRead ? "标记未读" : "标记已读", systemImage: model.isRead ? "envelope" : "envelope.open")
+                .readerHeaderActionHitRegion()
         }
         Button(action: onStar) {
             Label(model.isStarred ? "取消收藏" : "收藏", systemImage: model.isStarred ? "star.fill" : "star")
+                .readerHeaderActionHitRegion()
         }
-        Button(action: onOpen) { Label("打开原文", systemImage: "arrow.up.right.square") }
-            .disabled(!model.canOpen)
+        Button(action: onOpen) {
+            Label("打开原文", systemImage: "arrow.up.right.square").readerHeaderActionHitRegion()
+        }
+        .disabled(!model.canOpen)
+        .opacity(model.canOpen ? 1 : 0.4)
         if let label = model.translationLabel {
-            Button(label, action: onTranslate).accessibilityHint("切换当前文章的正文语言")
+            Button(action: onTranslate) { Text(label).readerHeaderActionHitRegion() }
+                .accessibilityHint("切换当前文章的正文语言")
         }
     }
 }

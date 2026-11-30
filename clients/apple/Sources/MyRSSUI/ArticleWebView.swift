@@ -27,6 +27,11 @@ struct ArticleWebView<Header: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @ScaledMetric(relativeTo: .body) private var fontSize = 17.0
+    #if os(iOS)
+    @State private var actionFrames: [CGRect] = []
+    #else
+    private let actionFrames: [CGRect] = []
+    #endif
 
     var body: some View {
         let host = ReaderWebHost.shared
@@ -39,12 +44,18 @@ struct ArticleWebView<Header: View>: View {
                             onImage: onImage,
                             onImageFeedback: onImageFeedback,
                             paneWidth: layout.width, client: connection.client, open: { openURL($0) },
-                            onScroll: onScroll, active: active)
+                            onScroll: onScroll, active: active, actionFrames: actionFrames)
                     .frame(width: viewport.size.width, height: viewport.size.height)
                     .accessibilityLabel("文章正文")
                 HeaderOverlay(scroll: host.scroll, host: host, active: active) { header(layout) }
                     .frame(width: viewport.size.width, alignment: .topLeading)
+                    #if os(iOS)
+                    .zIndex(1)
+                    #endif
             }
+            #if os(iOS)
+            .onPreferenceChange(ReaderHeaderActionFrames.self) { actionFrames = $0 }
+            #endif
             .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
             .clipped()
         }
@@ -62,16 +73,46 @@ private struct HeaderOverlay<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
+        #if os(macOS)
+        // AppKit has no top reserve. Preserve the selectable header's native wheel-bridge geometry.
+        measuredHeader.offset(y: scroll.reserve - scroll.offset)
+        #else
+        HeaderPlacement(y: scroll.reserve - scroll.offset) { measuredHeader }
+        #endif
+    }
+
+    private var measuredHeader: some View {
         content()
             #if os(macOS)
             .background(ReaderHeaderWheelBridge(web: host.web))
+            #else
+            .coordinateSpace(name: ReaderHeaderActionFrames.coordinateSpace)
             #endif
-            .onGeometryChange(for: Double?.self) { active ? $0.size.height : nil } action: { height in
+            .onGeometryChange(for: Double?.self) { [active] geometry in
+                active ? geometry.size.height : nil
+            } action: { height in
                 if let height { host.setHeadHeight(height) }
             }
-            .offset(y: scroll.reserve - scroll.offset)
     }
 }
+
+#if os(iOS)
+/// Place the header in layout coordinates so the visible buttons stay in the overlay's hit-test bounds.
+private struct HeaderPlacement: Layout {
+    let y: Double
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let header = subviews.first else { return .zero }
+        let size = header.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: size.width, height: max(0, size.height + y))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: CGPoint(x: bounds.minX, y: bounds.minY + y), anchor: .topLeading,
+                              proposal: ProposedViewSize(width: proposal.width, height: nil))
+    }
+}
+#endif
 
 @MainActor
 private struct HTMLWebView {
@@ -84,6 +125,7 @@ private struct HTMLWebView {
     let open: (URL) -> Void
     let onScroll: (Double, Double?) -> Void
     let active: Bool
+    let actionFrames: [CGRect]
 
     func update() {
         guard active else { return }
@@ -118,12 +160,14 @@ extension HTMLWebView: UIViewRepresentable {
 
     func updateUIView(_ view: ReaderWebContainerView, context: Context) {
         view.updateContent = active ? { update() } : nil
+        view.actionFrames = active ? actionFrames : []
         view.presentIfActive()
     }
 
     static func dismantleUIView(_ view: ReaderWebContainerView, coordinator: ()) {
         // Keep the old hierarchy untouched. Another container may own the web view already.
         view.updateContent = nil
+        view.actionFrames = []
     }
 }
 
@@ -132,6 +176,7 @@ private final class ReaderWebContainerView: UIView {
     private var lastViewportSize: CGSize?
     private var hasPresentedInWindow = false
     var updateContent: (() -> Void)?
+    var actionFrames: [CGRect] = []
 
     init(host: ReaderWebHost) {
         self.host = host
@@ -139,6 +184,14 @@ private final class ReaderWebContainerView: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        // The native web view would otherwise win UIKit hit testing over the SwiftUI button.
+        // Only the button frames yield. Pan gestures and body links keep their native targets.
+        let headerPoint = CGPoint(x: point.x, y: point.y - host.scroll.reserve + host.scroll.offset)
+        if actionFrames.contains(where: { $0.contains(headerPoint) }) { return false }
+        return super.point(inside: point, with: event)
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -169,6 +222,32 @@ private final class ReaderWebContainerView: UIView {
     }
 }
 #endif
+
+#if os(iOS)
+private struct ReaderHeaderActionFrames: PreferenceKey {
+    static let coordinateSpace = "readerHeader"
+    static let defaultValue: [CGRect] = []
+
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        value += nextValue()
+    }
+}
+#endif
+
+extension View {
+    func readerHeaderActionHitRegion() -> some View {
+        contentShape(Rectangle())
+            #if os(iOS)
+            .background {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: ReaderHeaderActionFrames.self,
+                                           value: [geometry.frame(in: .named(ReaderHeaderActionFrames.coordinateSpace))])
+                }
+                .allowsHitTesting(false)
+            }
+            #endif
+    }
+}
 
 #if os(macOS)
 /// Selection makes the header an AppKit hit target above, rather than inside, the web view.
