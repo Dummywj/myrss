@@ -213,7 +213,7 @@ struct MainView: View {
             GeometryReader { viewport in
                 SwiftUI.Group {
                     if let articleSelection {
-                        ArticleReaderView(id: articleSelection, articles: articles, library: library)
+                        ArticleReaderView(id: articleSelection, articles: articles, library: library, preferences: preferences)
                     } else {
                         ContentUnavailableView("选择一篇文章", systemImage: "doc.text", description: Text("从文章列表中选择文章开始阅读。"))
                     }
@@ -231,8 +231,17 @@ struct MainView: View {
             isPad: UIDevice.current.userInterfaceIdiom == .pad,
             width: viewportSize.width, height: viewportSize.height
         )
+        let immersive = ReaderPagination.isImmersive(
+            isPad: UIDevice.current.userInterfaceIdiom == .pad,
+            width: viewportSize.width, height: viewportSize.height, hasArticle: mobileNavigation.articleSelection != nil
+        )
         Group {
-            if mobileNavigation.isLandscape {
+            if immersive, let articleID = mobileNavigation.articleSelection {
+                NavigationStack {
+                    ArticleReaderView(id: articleID, articles: articles, library: library, preferences: preferences,
+                                      closeImmersive: closeImmersiveReader)
+                }
+            } else if mobileNavigation.isLandscape {
                 landscapeNavigation(viewportWidth: viewportSize.width)
             } else {
                 portraitNavigation
@@ -256,6 +265,15 @@ struct MainView: View {
     }
 
     #if os(iOS)
+    private func closeImmersiveReader() {
+        ReaderWebHost.shared.flushPosition()
+        if mobileNavigation.isLandscape {
+            mobileNavigation.articleSelection = nil
+        } else {
+            mobileNavigation.updatePortraitPath(Array(mobileNavigation.portraitPath.dropLast()))
+        }
+    }
+
     private var portraitNavigation: some View {
         NavigationStack(path: Binding(get: { mobileNavigation.portraitPath }, set: { mobileNavigation.updatePortraitPath($0) })) {
             libraryList()
@@ -263,7 +281,8 @@ struct MainView: View {
                 .navigationDestination(for: MobileRoute.self) { route in
                     switch route {
                     case .scope(let selection): scope(selection, showsDetailBesideList: false)
-                    case .article(let id): ArticleReaderView(id: id, articles: articles, library: library)
+                    case .article(let id):
+                        ArticleReaderView(id: id, articles: articles, library: library, preferences: preferences)
                     }
                 }
         }
@@ -282,11 +301,7 @@ struct MainView: View {
             .frame(width: min(360, max(310, (viewportWidth * 0.32).rounded())))
             Divider()
             NavigationStack {
-                if let articleSelection = mobileNavigation.articleSelection {
-                    ArticleReaderView(id: articleSelection, articles: articles, library: library)
-                } else {
-                    ContentUnavailableView("选择一篇文章", systemImage: "doc.text", description: Text("从文章列表中选择文章开始阅读。"))
-                }
+                ContentUnavailableView("选择一篇文章", systemImage: "doc.text", description: Text("从文章列表中选择文章开始阅读。"))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
