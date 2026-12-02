@@ -1,4 +1,4 @@
-#if DEBUG && os(iOS)
+#if DEBUG
 import Combine
 import MyRSSKit
 import os

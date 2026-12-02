@@ -294,13 +294,15 @@ public enum ArticleHTML {
                     "accent": "#82b2ff", "accent-soft": "#82b2ff1a", "accent-border": "#82b2ff40",
                     "surface": "#23262d", "surface-subtle": "#202329", "hairline": "#ffffff1f", "tint": "#ffffff0d",
                     "background": readerBackground(dark: true), "code-bg": "#82b2ff16", "code-ink": "#a6c8ff",
-                    "quote-bg": "#212733", "quote-line": "#82b2ff", "link-line": "#82b2ff66", "mark": "#82b2ff33"]
+                    "quote-bg": "#212733", "quote-line": "#82b2ff", "link-line": "#82b2ff66", "mark": "#82b2ff33",
+                    "find-mark": "#765820", "find-active": "#ffbd64", "find-ink": "#fff4da", "find-active-ink": "#2a1600"]
         }
         return ["ink": "#25282e", "ink-strong": "#15181e", "muted": "#666c77",
                 "accent": "#2563c9", "accent-soft": "#2563c914", "accent-border": "#2563c938",
                 "surface": "#f3f0e8", "surface-subtle": "#f7f5ef", "hairline": "#00000018", "tint": "#0000000a",
                 "background": readerBackground(dark: false), "code-bg": "#2563c910", "code-ink": "#1d4f9f",
-                "quote-bg": "#f3f5fa", "quote-line": "#2563c9", "link-line": "#2563c966", "mark": "#2563c92b"]
+                "quote-bg": "#f3f5fa", "quote-line": "#2563c9", "link-line": "#2563c966", "mark": "#2563c92b",
+                "find-mark": "#ffe7a3", "find-active": "#ffb050", "find-ink": "#302100", "find-active-ink": "#2a1600"]
     }
 
     static func jsonString(_ text: String) -> String {
@@ -414,6 +416,8 @@ public enum ArticleHTML {
         dt { font-weight: 600; } dd { margin: 0 0 .5em 1.4em; }
         kbd { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .8em; padding: .1em .45em; border: 1px solid var(--hairline); border-bottom-width: 2px; border-radius: 5px; }
         mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 .15em; }
+        mark[data-myrss-find] { background: var(--find-mark); color: var(--find-ink); padding: 0; }
+        mark[data-myrss-find-active] { background: var(--find-active); color: var(--find-active-ink); }
         summary { cursor: default; font-weight: 600; } sup, sub { line-height: 0; } iframe { max-width: 100%; }
         p.lead { font-size: .98em; line-height: 1.72; color: var(--muted); background: var(--surface-subtle); border: 1px solid var(--hairline); border-left: 3px solid var(--accent-border); border-radius: 10px; padding: .9em 1.15em; margin: 0 0 1.8em; }
         .hn-meta { font-size: .8em; color: var(--muted); border-top: 1px solid var(--hairline); padding-top: 1em; margin-top: 2.4em; }

@@ -12,29 +12,21 @@ struct MyRSSApp: App {
 
     var body: some Scene {
         WindowGroup {
-            #if DEBUG && os(iOS)
+            #if DEBUG
             if ProcessInfo.processInfo.environment["MYRSS_PAD_LAYOUT_PROBE"] == "1" {
                 PadAdaptiveLayoutProbe()
-            } else if ProcessInfo.processInfo.environment["MYRSS_IMAGE_ACTIONS_PROBE"] == "1" {
-                ReaderImageActionsProbe()
-            } else if ProcessInfo.processInfo.environment["MYRSS_BODY_PROBE"] == "1" {
-                ReaderBodyProbe()
-            } else if ProcessInfo.processInfo.environment["MYRSS_NAVIGATION_PROBE"] == "1" {
-                ReaderNavigationProbe()
-            } else if ProcessInfo.processInfo.environment["MYRSS_RESTORE_PROBE"] == "1" {
-                ReaderRestoreProbe()
             } else {
-                RootView().environment(connection).task { await connection.load() }
+                mainContent
             }
             #else
-            RootView()
-                .environment(connection)
-                .task { await connection.load() }
+            mainContent
             #endif
         }
+
         #if os(macOS)
         .defaultSize(width: 1100, height: 720)
         .commands {
+            ReaderFindCommands()
             CommandGroup(after: .appInfo) {
                 Button("检查更新…") { openWindow(id: "myrss-update") }
             }
@@ -58,6 +50,28 @@ struct MyRSSApp: App {
         }
         .windowResizability(.contentMinSize)
         #endif
+    }
+
+    @ViewBuilder private var mainContent: some View {
+        #if DEBUG && os(iOS)
+        if ProcessInfo.processInfo.environment["MYRSS_IMAGE_ACTIONS_PROBE"] == "1" {
+            ReaderImageActionsProbe()
+        } else if ProcessInfo.processInfo.environment["MYRSS_BODY_PROBE"] == "1" {
+            ReaderBodyProbe()
+        } else if ProcessInfo.processInfo.environment["MYRSS_NAVIGATION_PROBE"] == "1" {
+            ReaderNavigationProbe()
+        } else if ProcessInfo.processInfo.environment["MYRSS_RESTORE_PROBE"] == "1" {
+            ReaderRestoreProbe()
+        } else {
+            rootView
+        }
+        #else
+        rootView
+        #endif
+    }
+
+    private var rootView: some View {
+        RootView().environment(connection).task { await connection.load() }
     }
 }
 

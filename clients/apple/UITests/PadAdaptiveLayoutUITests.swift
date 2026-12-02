@@ -59,6 +59,42 @@ final class PadAdaptiveLayoutUITests: XCTestCase {
         XCTAssertTrue(feed.isHittable)
     }
 
+    @MainActor func testFindInArticleInPortraitAndLandscape() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        continueAfterFailure = false
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = openReader(orientation: .portrait)
+        let field = app.textFields["在文章中查找"]
+        let find = app.buttons["查找"]
+        let close = app.buttons["关闭查找"]
+        let next = app.buttons["下一处"]
+        let previous = app.buttons["上一处"]
+
+        find.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertGreaterThanOrEqual(field.frame.minY, navigationBar(over: field.frame.midX, in: app).frame.maxY)
+        field.typeText("paragraph")
+        XCTAssertTrue(app.staticTexts["第 1/85 处"].waitForExistence(timeout: 5), app.debugDescription)
+        next.tap()
+        XCTAssertTrue(app.staticTexts["第 2/85 处"].waitForExistence(timeout: 5), app.debugDescription)
+        previous.tap()
+        XCTAssertTrue(app.staticTexts["第 1/85 处"].waitForExistence(timeout: 5), app.debugDescription)
+        close.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.webViews.firstMatch.staticTexts["Article 1 body paragraph 1."].exists)
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(row(2, in: app).wait(for: \.isHittable, toEqual: true, timeout: 10), app.debugDescription)
+        find.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertGreaterThanOrEqual(field.frame.minY, navigationBar(over: field.frame.midX, in: app).frame.maxY)
+        field.typeText("body paragraph 3")
+        XCTAssertTrue(app.staticTexts["第 1/11 处"].waitForExistence(timeout: 5), app.debugDescription)
+        row(2, in: app).tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.webViews.firstMatch.staticTexts["Article 2 body paragraph 1."].waitForExistence(timeout: 5))
+    }
+
     @MainActor func testReaderHeaderActionsInPortrait() throws {
         continueAfterFailure = false
         let app = openReader(orientation: .portrait)
@@ -84,7 +120,7 @@ final class PadAdaptiveLayoutUITests: XCTestCase {
     @MainActor func testDigestOpensTrendingWithoutTranslationToggle() throws {
         continueAfterFailure = false
         let app = openReader(orientation: .portrait, article: 3)
-        XCTAssertTrue(app.buttons["打开原文"].isEnabled)
+        XCTAssertTrue(app.buttons["readerHeaderOpenSource"].isEnabled)
         XCTAssertFalse(app.buttons["查看原文"].exists)
         XCTAssertFalse(app.buttons["查看译文"].exists)
         assertOpens("https://github.com/trending?since=weekly", in: app)
@@ -138,7 +174,7 @@ final class PadAdaptiveLayoutUITests: XCTestCase {
     }
 
     @MainActor private func assertOpens(_ url: String, in app: XCUIApplication) {
-        assertOpenURL(url, in: app) { tapVisualCenter(app.buttons["打开原文"], in: app) }
+        assertOpenURL(url, in: app) { tapVisualCenter(app.buttons["readerHeaderOpenSource"], in: app) }
     }
 
     @MainActor private func assertOpenURL(_ url: String, in app: XCUIApplication, after action: () -> Void) {
@@ -160,11 +196,18 @@ final class PadAdaptiveLayoutUITests: XCTestCase {
             return frame.minX >= webFrame.minX && frame.minY >= barBottom
         }
         guard let header else { return XCTFail("Reader title is missing") }
-        let action = app.buttons["打开原文"]
+        let action = app.buttons["readerHeaderOpenSource"]
         let startY = action.frame.minY
         let distance: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 60 : 34
         dragUp(from: header.frame, distance: distance, in: app)
-        XCTAssertLessThan(action.frame.minY, startY - 4, "A drag starting over the title must scroll the web view")
+        let scrolledY = action.frame.minY
+        XCTAssertLessThan(scrolledY, startY - 4, "A drag starting over the title must scroll the web view")
+        if scrolledY < barBottom {
+            // A simulator drag can carry the full header past the bar. Bring the native actions
+            // back into view before the next set of taps.
+            let safeMidpoint = CGRect(x: webFrame.midX, y: webFrame.midY, width: 0, height: 0)
+            dragUp(from: safeMidpoint, distance: -(barBottom - scrolledY + 45), in: app)
+        }
         XCTAssertGreaterThanOrEqual(action.frame.minY, barBottom)
     }
 

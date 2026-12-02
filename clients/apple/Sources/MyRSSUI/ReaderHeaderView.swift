@@ -83,6 +83,7 @@ struct ReaderHeaderView: View {
         button(model.readAction, perform: onRead)
         button(model.starAction, perform: onStar)
         button(model.openAction, perform: onOpen)
+            .accessibilityIdentifier("readerHeaderOpenSource")
         if let label = model.translationLabel {
             Button(action: onTranslate) { Text(label).readerHeaderActionHitRegion() }
                 .accessibilityHint("切换当前文章的正文语言")
