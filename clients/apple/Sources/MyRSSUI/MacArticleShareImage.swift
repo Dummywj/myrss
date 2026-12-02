@@ -10,18 +10,16 @@ struct MacArticleShareDocument {
     let title: String
     let html: String
 
-    static func hasContent(_ detail: ArticleDetail) -> Bool {
-        if ArticlePresentation.readerHTML(detail: detail, showTranslation: true) != nil { return true }
-        return [detail.contentText, detail.article.summary, detail.article.summaryZh].contains {
-            $0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        }
+    static func hasContent(_ detail: ArticleDetail, showingTranslation: Bool, showingTranslatedTitle: Bool) -> Bool {
+        ArticlePresentation.readerHTML(detail: detail, showTranslation: showingTranslation) != nil
+            || !plainText(for: detail).isEmpty
+            || !summary(for: detail.article, showingTranslatedTitle: showingTranslatedTitle).isEmpty
     }
 
     init?(detail: ArticleDetail, showingTranslation: Bool, showingTranslatedTitle: Bool,
           attribution: String, fontSize: Double, titleSize: Double, dark: Bool, locale: Locale) {
         let article = detail.article
-        let summary = ArticlePresentation.displaySummary(for: article, showTranslation: showingTranslatedTitle)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let summary = Self.summary(for: article, showingTranslatedTitle: showingTranslatedTitle)
         let body: String
         let lead: String?
         if let webHTML = ArticlePresentation.readerHTML(detail: detail, showTranslation: showingTranslation) {
@@ -29,10 +27,7 @@ struct MacArticleShareDocument {
                                            baseURL: ArticleHTML.browserURL(article.url), loadEagerly: true)
             lead = ArticleContent.lead(detail, summary: summary)
         } else {
-            let rawText = detail.contentText ?? ""
-            let plainText = (ArticlePresentation.isVideo(article) && ArticleContent.introduction(for: article.url) != nil
-                             && !rawText.isEmpty ? ArticleContent.introductionText(detail) : rawText)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let plainText = Self.plainText(for: detail)
             let text = plainText.isEmpty ? summary : plainText
             guard !text.isEmpty else { return nil }
             body = Self.paragraphs(text)
@@ -59,6 +54,20 @@ struct MacArticleShareDocument {
         """
         html = document.replacingOccurrences(of: "</style></head><body>", with: "</style>" + header,
                                              range: document.range(of: "</style></head><body>"))
+    }
+
+    private static func summary(for article: Article, showingTranslatedTitle: Bool) -> String {
+        ArticlePresentation.displaySummary(for: article, showTranslation: showingTranslatedTitle)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func plainText(for detail: ArticleDetail) -> String {
+        guard let text = detail.contentText else { return "" }
+        let article = detail.article
+        if ArticlePresentation.isVideo(article), ArticleContent.introduction(for: article.url) != nil {
+            return ArticleContent.introductionText(detail)
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func paragraphs(_ text: String) -> String {

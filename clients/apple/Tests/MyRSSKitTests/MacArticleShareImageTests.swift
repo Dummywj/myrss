@@ -97,8 +97,17 @@ struct MacArticleShareImageTests {
         #expect(try decode(short.png).height < 1000)
 
         let empty = try detail(summary: " \t ")
-        #expect(!MacArticleShareDocument.hasContent(empty))
+        #expect(!MacArticleShareDocument.hasContent(empty, showingTranslation: false, showingTranslatedTitle: false))
         #expect(makeDocument(empty, translated: false) == nil)
+    }
+
+    @Test func sharesOnlyWhenTheSelectedLanguageHasContent() throws {
+        let translated = try detail(summary: "", chineseHTML: "<p>中文正文</p>")
+        #expect(ArticlePresentation.hasDistinctTranslation(detail: translated))
+        #expect(MacArticleShareDocument.hasContent(translated, showingTranslation: true, showingTranslatedTitle: true))
+        #expect(makeDocument(translated, translated: true) != nil)
+        #expect(!MacArticleShareDocument.hasContent(translated, showingTranslation: false, showingTranslatedTitle: false))
+        #expect(makeDocument(translated, translated: false) == nil)
     }
 
     @Test func copiesPNGAndProvidesShareableFile() throws {

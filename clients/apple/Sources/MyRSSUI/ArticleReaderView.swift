@@ -326,14 +326,18 @@ struct ArticleReaderView: View {
     private enum ShareAction { case copy, save, share }
 
     private var shareMenu: some View {
-        Menu {
+        let hasContent = model.detail.map {
+            MacArticleShareDocument.hasContent($0, showingTranslation: showingTranslation,
+                                               showingTranslatedTitle: showingTranslatedTitle)
+        } ?? false
+        return Menu {
             Button { exportArticle(.copy) } label: { Label("拷贝长图", systemImage: "doc.on.doc") }
             Button { exportArticle(.save) } label: { Label("存储长图…", systemImage: "square.and.arrow.down") }
             Button { exportArticle(.share) } label: { Label("系统分享…", systemImage: "square.and.arrow.up") }
         } label: {
             Label("分享图片", systemImage: "square.and.arrow.up")
         }
-        .disabled(shareTask != nil || model.detail.map(MacArticleShareDocument.hasContent) != true)
+        .disabled(shareTask != nil || !hasContent)
     }
 
     @ViewBuilder private var shareStatus: some View {
