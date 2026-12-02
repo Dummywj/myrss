@@ -106,7 +106,7 @@ class HTMLImages(HTMLParser):
         self.parts.append(escape(data))
 
 
-def sanitize_html(value, base):
+def sanitize_html(value, base, *, strip_promotional_links=True):
     if not value:
         return None
     parser = HTMLImages(base)
@@ -150,11 +150,11 @@ def sanitize_html(value, base):
             "section",
             "hr",
         },
-        attributes={"a": ["href", "title"], "img": ["src", "alt", "title"]},
+        attributes={"a": ["href", "title"], "img": ["src", "alt", "title"], "ol": ["start"]},
         protocols={"http", "https", "mailto"},
         strip=True,
     )
-    return strip_related_links(cleaned).content_html
+    return strip_related_links(cleaned).content_html if strip_promotional_links else cleaned
 
 
 def first_image(html):

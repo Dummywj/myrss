@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from myrss.article_identity import canonical_url
 from myrss.db import engine
 from myrss.models import (
+    COLUMN_LESSON_CONTENT_TYPE,
     Annotation,
     Article,
     ArticleFeed,
@@ -22,7 +23,10 @@ from myrss.models import (
 
 
 def _canonicalize(db):
-    rows = list(db.scalars(select(Article).where(Article.url.is_not(None))))
+    rows = db.scalars(select(Article).where(
+        Article.url.is_not(None),
+        Article.content_type.is_distinct_from(COLUMN_LESSON_CONTENT_TYPE),
+    ))
     groups = {}
     for article in rows:
         value = canonical_url(article.url)
@@ -172,7 +176,10 @@ def add_article(*, subscription_id, url, title, body_html, summary="", published
         if sub is None:
             raise ValueError("subscription not found")
         candidates = list(
-            db.scalars(select(Article).where(Article.url.is_not(None)).with_for_update())
+            db.scalars(select(Article).where(
+                Article.url.is_not(None),
+                Article.content_type.is_distinct_from(COLUMN_LESSON_CONTENT_TYPE),
+            ).with_for_update())
         )
         article = next((candidate for candidate in candidates if canonical_url(candidate.url) == value), None)
         if article is None:

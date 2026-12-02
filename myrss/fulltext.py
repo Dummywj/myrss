@@ -14,6 +14,7 @@ from trafilatura import extract
 from myrss.aggregator import article_url, footer, hn_item, self_post_body, stub
 from myrss.collector import FetchError, fetch, plain
 from myrss.display import first_image, sanitize_html
+from myrss.models import COLUMN_LESSON_CONTENT_TYPE
 
 USER_AGENT = "myrss"
 MIN_DELAY = 2.0
@@ -23,6 +24,8 @@ LEGACY_SUMMARY_LIMIT = 2000
 
 def summary_candidate(entry):
     """Include old feed summaries whose display columns were never backfilled."""
+    if entry.get("content_type") == COLUMN_LESSON_CONTENT_TYPE:
+        return False
     if entry.get("media_kind") not in (None, "text"):
         return False
     if entry.get("content_source") == "feed" and stub(entry.get("content_html")):
@@ -44,6 +47,7 @@ def summary_candidate(entry):
 def summary_candidate_filter(article):
     """SQL prefilter; link-density candidates are checked in Python before LIMIT."""
     return and_(
+        article.content_type.is_distinct_from(COLUMN_LESSON_CONTENT_TYPE),
         or_(article.media_kind == "text", article.media_kind.is_(None)),
         or_(
             article.content_extent == "summary",

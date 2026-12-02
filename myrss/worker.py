@@ -158,8 +158,13 @@ def claim_task():
         expired = list(
             db.scalars(
                 select(FeedTask)
-                .where(FeedTask.status == "running", FeedTask.lease_until < now())
-                .with_for_update()
+                .join(Feed)
+                .where(
+                    FeedTask.status == "running",
+                    FeedTask.lease_until < now(),
+                    Feed.collection_mode == "rss",
+                )
+                .with_for_update(of=FeedTask)
             )
         )
         for task in expired:
@@ -381,7 +386,7 @@ def store_entries(db, feed_id, entries):
     from sqlalchemy import update
 
     from myrss.article_identity import canonical_url
-    from myrss.models import Article, ArticleFeed, uid
+    from myrss.models import COLUMN_LESSON_CONTENT_TYPE, Article, ArticleFeed, uid
 
     # Collection workers lock individual feeds; this lock serializes the
     # cross-feed identity check so two feeds cannot create the same URL at once.
@@ -394,7 +399,10 @@ def store_entries(db, feed_id, entries):
     # legacy primary feed column.
     known_articles = {
         canonical_url(a.url): a
-        for a in db.scalars(select(Article).where(Article.url.is_not(None)))
+        for a in db.scalars(select(Article).where(
+            Article.url.is_not(None),
+            Article.content_type.is_distinct_from(COLUMN_LESSON_CONTENT_TYPE),
+        ))
         if canonical_url(a.url)
     }
 

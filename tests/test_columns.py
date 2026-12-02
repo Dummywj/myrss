@@ -1,0 +1,383 @@
+import json
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from lxml import html
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from myrss import fulltext_backfill, pipeline, translation, worker, zh_typography_backfill
+from myrss.article_dedupe import dedupe
+from myrss.columns import (
+    COLUMN_CATALOG,
+    COLUMN_GROUP_NAME,
+    ColumnLesson,
+    ColumnSeries,
+    list_columns,
+    publish_lesson,
+    setup_column,
+)
+from myrss.db import engine
+from myrss.models import (
+    Article,
+    ArticleFeed,
+    ArticleReadingPosition,
+    ArticleState,
+    Feed,
+    FeedTask,
+    Group,
+    Job,
+    Subscription,
+    User,
+    now,
+)
+
+SLUG = "modern-networking"
+SCRIPT = "   [A]  <-->  [B]  &  [C]\n\n\tprintf '%s\\n' 'x < y && y > z'  \n"
+MARKDOWN = (
+    "# 课程 **标题**\n\n"
+    "## 起点\n\n这里是 **重点**、*斜体* 和 `a < b & c`。\n\n"
+    "### 拓扑\n\n"
+    "```sh\n" + SCRIPT + "```\n\n"
+    "#### 注意事项\n\n"
+    "> 保留缩进。\n> \n> - 记下变更\n\n"
+    "- 条目一\n  - 子项\n- 条目二\n\n"
+    "3. 第一项\n4. 第二项\n\n"
+    "| 协议 | 说明 |\n| :--- | ---: |\n| DNS | `a\\|b` |\n\n"
+    "---\n\n"
+    "[文档](https://example.org/path) 与 [无效链接](javascript:alert(1))\n"
+)
+
+
+def test_setup_idempotent_and_multiple_series(db, monkeypatch):
+    first = COLUMN_CATALOG[SLUG]
+    assert [lesson.number for lesson in first.lessons] == list(range(1, 17))
+    assert list_columns(db)[0]["setup"] is False
+    assert db.scalar(select(func.count()).select_from(User)) == 0
+
+    sub, group, feed = setup_column(db, SLUG)
+    assert group.name == COLUMN_GROUP_NAME and group.parent_id is None
+    assert feed.collection_mode == "column"
+    assert feed.feed_url == "myrss://column/modern-networking"
+    assert sub.group_id == group.id
+    assert sub.display_title == feed.title == first.title
+    sub.display_title = "old"
+    sub.group_id = None
+    sub.paused = True
+    db.commit()
+
+    assert setup_column(db, SLUG) == (sub, group, feed)
+    assert sub.display_title == first.title and sub.group_id == group.id
+    assert sub.paused is True
+
+    second = ColumnSeries("test-series", "示例", COLUMN_GROUP_NAME, (ColumnLesson(1, "起点"),))
+    monkeypatch.setitem(COLUMN_CATALOG, second.slug, second)
+    second_sub, second_group, second_feed = setup_column(db, second.slug)
+    assert second_group.id == group.id and second_sub.group_id == group.id
+    assert second_feed.id != feed.id
+    db.commit()
+    for model, count in ((Group, 1), (Feed, 2), (Subscription, 2)):
+        assert db.scalar(select(func.count()).select_from(model)) == count
+
+
+@pytest.mark.pipeline
+def test_markdown_publication_and_apple_api(db, client, auth):
+    result = publish_lesson(db, SLUG, 1, markdown=MARKDOWN, owner_name="test", title="DNS完整课程")
+    db.commit()
+    assert result == {
+        "action": "created", "article_id": result["article_id"], "slug": SLUG,
+        "lesson": 1, "title": "DNS完整课程", "dedupe_key": "column:modern-networking:lesson-01",
+    }
+    article = db.get(Article, result["article_id"])
+    assert article.title == article.title_zh == result["title"]
+    assert article.summary == article.summary_zh == "这里是 重点、斜体 和 a < b & c。"
+    assert article.content_html == article.content_html_zh
+    assert article.canonical_url == "myrss://column/modern-networking/lesson-01"
+    assert article.url is None and article.author == COLUMN_GROUP_NAME
+    assert article.platform == "column" and article.content_type == "column-lesson"
+    assert (article.content_source, article.content_extent, article.stage) == ("feed", "full", "published")
+    assert article.published_to_clients_at and article.published_at
+    edge = db.scalar(select(ArticleFeed).where(ArticleFeed.article_id == article.id))
+    assert edge.feed_id == article.feed_id
+    body = html.fragment_fromstring(article.content_html, create_parent="div")
+    assert body.xpath("./pre/code/text()") == [SCRIPT]
+    assert SCRIPT in article.content_text
+    assert "&lt;--&gt;" in article.content_html and "&amp;" in article.content_html
+    assert not body.xpath(".//h1")
+    assert body.xpath("./h2/text()|./h3/text()|./h4/text()") == ["起点", "拓扑", "注意事项"]
+    assert body.xpath("./p/strong/text()|./p/em/text()|./p/code/text()") == ["重点", "斜体", "a < b & c"]
+    assert body.xpath("./blockquote/ul/li/text()") == ["记下变更"]
+    assert body.xpath("./ul/li/ul/li/text()") == ["子项"]
+    assert body.xpath("./ol/@start") == ["3"]
+    assert body.xpath("./table/thead/tr/th/text()") == ["协议", "说明"]
+    assert body.xpath("./table/tbody/tr/td/code/text()") == ["a|b"]
+    assert len(body.xpath("./hr")) == 1
+    assert body.xpath("./p/a/@href") == ["https://example.org/path"]
+
+    group = client.get("/api/v1/groups", headers=auth).json()["items"][0]
+    assert group["name"] == COLUMN_GROUP_NAME
+    subscription = client.get("/api/v1/subscriptions", headers=auth).json()["items"][0]
+    assert subscription["group_id"] == group["id"]
+    assert subscription["feed_url"] == "myrss://column/modern-networking"
+    assert subscription["unread_count"] == 1
+    page = client.get("/api/v1/articles", params={"group_id": group["id"]}, headers=auth)
+    assert page.status_code == 200
+    item, = page.json()["items"]
+    assert item["id"] == article.id and item["title"] == item["title_zh"] == "DNS完整课程"
+    detail = client.get(f"/api/v1/articles/{article.id}", headers=auth)
+    assert detail.status_code == 200
+    detail = detail.json()
+    assert detail["title"] == detail["title_zh"] == result["title"]
+    assert detail["summary"] == detail["summary_zh"] == article.summary
+    assert detail["content_html"] == detail["content_html_zh"] == article.content_html
+    assert detail["translation"] is None and detail["url"] is None
+
+
+def test_nested_fence_preserves_blank_lines_and_escaped_text(db):
+    result = publish_lesson(
+        db, SLUG, 1, markdown=(
+            "- 拓扑\n\n"
+            "  ````text\n"
+            "    <A>\t&  <B>  \n"
+            "   \n"
+            "\n"
+            "  ```\n"
+            "  ````\n"
+        ),
+    )
+    body = html.fragment_fromstring(db.get(Article, result["article_id"]).content_html)
+    assert body.xpath("./li/pre/code/text()") == ["  <A>\t&  <B>  \n \n\n```\n"]
+
+
+def test_html_publication_and_duplicate_replacement_preserves_reader_state(db, auth, client):
+    first = publish_lesson(
+        db, SLUG, 2, owner_name="test",
+        body_html=(
+            '<h2 onclick="unsafe()">递归</h2><p>DNS课程</p>'
+            '<script>unsafe()</script><style>p{color:red}</style>'
+            '<a href="guide#dns" target="_blank">站点</a>'
+            '<img src="https://example.org/plot.png" onerror="unsafe()">'
+            '<a href="javascript:unsafe()">链接</a>'
+        ),
+        url="https://example.org/series/",
+    )
+    db.commit()
+    article = db.get(Article, first["article_id"])
+    assert first["title"] == f"第 2 讲｜{COLUMN_CATALOG[SLUG].lessons[1].title}"
+    body = article.content_html
+    assert body == article.content_html_zh
+    assert '<a href="https://example.org/series/guide#dns">站点</a>' in body
+    assert "<h2>递归</h2>" in body
+    assert '<img src="https://example.org/plot.png" alt="">' in body
+    for unsafe in ("unsafe()", "onclick", "onerror", "javascript", "<style", "<script", "target="):
+        assert unsafe not in body
+
+    stamp = article.published_at
+    first_seen = article.first_seen_at
+    owner = db.scalar(select(User).where(User.name == "test"))
+    state = ArticleState(owner_id=owner.id, article_id=article.id, is_read=True, is_starred=True)
+    position = ArticleReadingPosition(
+        owner_id=owner.id, article_id=article.id, fraction=0.6, block_index=2, block_offset=0.25,
+        block_count=6, content_length=len(article.content_text), saved_at=now(),
+    )
+    db.add_all([state, position])
+    db.commit()
+    with pytest.raises(ValueError, match="already exists.*--replace"):
+        publish_lesson(db, SLUG, 2, markdown="重复", owner_name="other")
+    db.commit()
+    assert db.scalar(select(User).where(User.name == "other")) is None
+    db.refresh(article)
+    assert article.content_html == body
+
+    updated = publish_lesson(
+        db, SLUG, 2, markdown="# 新标题\n\n修改后的正文", summary="新摘要", replace=True, owner_name="test",
+    )
+    db.commit()
+    assert updated["article_id"] == article.id and updated["action"] == "updated"
+    db.refresh(article)
+    assert article.title == article.title_zh == "新标题"
+    assert article.summary == article.summary_zh == "新摘要"
+    assert article.content_html == article.content_html_zh == "<p>修改后的正文</p>"
+    assert article.content_text == "修改后的正文"
+    assert article.published_at == stamp
+    assert article.first_seen_at == first_seen
+    assert article.url == "https://example.org/series/"
+    assert db.scalar(select(func.count()).select_from(Article)) == 1
+    assert db.scalar(select(func.count()).select_from(ArticleFeed)) == 1
+    detail = client.get(f"/api/v1/articles/{article.id}", headers=auth).json()
+    assert detail["is_read"] and detail["is_starred"]
+    assert detail["reading_position"]["fraction"] == 0.6
+    assert detail["reading_position"]["block_index"] == 2
+    assert detail["reading_position"]["block_offset"] == 0.25
+
+    corrected_stamp = datetime(2025, 1, 2, 3, tzinfo=UTC)
+    publish_lesson(
+        db, SLUG, 2, body_html="<p>新发布时间</p>", published_at=corrected_stamp,
+        replace=True, owner_name="test",
+    )
+    db.commit()
+    db.refresh(article)
+    assert article.published_at == corrected_stamp
+
+
+def test_concurrent_publication_uses_one_shared_article(db):
+    def publish(owner_name):
+        with Session(engine()) as session:
+            try:
+                result = publish_lesson(session, SLUG, 1, markdown="手工发布", owner_name=owner_name)
+            except ValueError as exc:
+                assert "already exists" in str(exc)
+                return "duplicate"
+            session.commit()
+            return result["action"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(publish, ("first", "second"))) == ["created", "duplicate"]
+    assert db.scalar(select(func.count()).select_from(Feed)) == 1
+    assert db.scalar(select(func.count()).select_from(Article)) == 1
+    assert db.scalar(select(func.count()).select_from(Subscription)) == 1
+
+
+def test_column_refresh_is_a_noop(db, client, auth):
+    sub, _, feed = setup_column(db, SLUG, "test")
+    db.commit()
+    worker.schedule()
+    assert db.scalar(select(func.count()).select_from(Job)) == 0
+    response = client.post("/api/v1/refresh-jobs", json={"subscription_ids": [sub.id]}, headers=auth)
+    assert response.status_code == 202
+    worker.summarize()
+    path = f"/api/v1/jobs/{response.json()['id']}"
+    assert client.get(path, headers=auth).json()["status"] == "succeeded"
+    item, = client.get(f"{path}/items", headers=auth).json()["items"]
+    assert item["outcome"] == "unchanged"
+    assert db.scalar(select(func.count()).select_from(FeedTask)) == 0
+    # Even if a queued or an expired task is present, a column cannot be claimed as RSS.
+    task = FeedTask(feed_id=feed.id, available_at=now())
+    db.add(task)
+    db.commit()
+    assert worker.claim_task() is None
+    task.status = "running"
+    task.attempts = 3
+    task.lease_until = now() - timedelta(minutes=1)
+    db.commit()
+    assert worker.claim_task() is None
+    db.refresh(feed)
+    assert feed.last_error is None and feed.last_attempt_at is None
+    assert feed.refresh_status == "ok"
+
+
+@pytest.mark.pipeline
+def test_column_bypasses_body_translation_and_typography(db, monkeypatch, tmp_path):
+    result = publish_lesson(
+        db, SLUG, 1,
+        markdown="[Article URL: An English body that otherwise qualifies for translation.](https://example.org)",
+        title="DNS教程", summary="DNS摘要", url="https://example.org",
+    )
+    db.commit()
+    article = db.get(Article, result["article_id"])
+    body = article.content_html
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Published lesson reached fulltext extraction or a translation provider")
+
+    monkeypatch.setattr(fulltext_backfill.extractor, "enrich", unexpected)
+    monkeypatch.setattr(pipeline, "enrich", unexpected)
+    monkeypatch.setattr(translation, "translate_document", unexpected)
+    monkeypatch.setattr(translation, "credentials", lambda: "offline-test")
+    assert pipeline.claim(10) == []
+    pipeline.advance(article.id)
+    assert fulltext_backfill.backfill() == {"succeeded": 0, "failed": 0}
+    assert translation.run_translation("column-test", 0, key="offline-test") == {
+        "done": 0, "partial": 0, "failed": 0, "pending": 0,
+    }
+    assert translation.translate_one(article.id, "offline-test") == "skipped"
+    assert translation.redo([article.id], tmp_path) == {article.id: "skipped"}
+    assert list(tmp_path.iterdir()) == []
+    assert zh_typography_backfill.backfill()["scanned"] == 0
+    db.refresh(article)
+    assert article.content_html_zh == article.content_html == body
+    assert article.title_zh == article.title == "DNS教程"
+    assert article.summary_zh == article.summary == "DNS摘要"
+    assert article.translation is None and article.fulltext_error is None
+    assert article.stage == "published" and article.stage_lease_until is None
+
+
+def test_lesson_source_url_does_not_participate_in_rss_deduplication(db):
+    url = "https://example.org/story"
+    result = publish_lesson(db, SLUG, 1, markdown="发布的正文", url=url)
+    lesson = db.get(Article, result["article_id"])
+    feed = Feed(feed_url="https://example.org/rss")
+    db.add(feed)
+    db.flush()
+    assert worker.store_entries(db, feed.id, [{
+        "dedupe_key": "rss-story", "url": url, "title": "RSS story", "summary": "",
+    }]) == 1
+    db.commit()
+    assert dedupe(dry_run=False)["merged"] == 0
+    db.refresh(lesson)
+    assert lesson.canonical_url == "myrss://column/modern-networking/lesson-01"
+    assert lesson.content_html == lesson.content_html_zh == "<p>发布的正文</p>"
+    assert db.scalars(select(ArticleFeed.feed_id).where(ArticleFeed.article_id == lesson.id)).all() == [
+        lesson.feed_id,
+    ]
+
+
+def test_cli_column_commands(tmp_path):
+    executable = Path(sys.executable).with_name("myrss")
+
+    def command(*args, source=None, status=0):
+        result = subprocess.run(
+            [str(executable), "column", *args],
+            input=source, capture_output=True, text=True, check=False,
+        )
+        assert result.returncode == status, result.stderr
+        return json.loads(result.stdout) if status == 0 else result.stderr
+
+    series, = command("list", "--owner", "cli")
+    assert series["next_lesson"] == {"number": 1, "title": COLUMN_CATALOG[SLUG].lessons[0].title}
+    assert series["total_lessons"] == 16 and series["published_lessons"] == []
+    assert not series["setup"]
+
+    setup = command("setup", SLUG, "--owner", "cli")
+    assert setup["title"] == "现代网络实战" and setup["slug"] == SLUG
+    assert all(setup[key] for key in ("group_id", "feed_id", "subscription_id"))
+    assert command("setup", SLUG, "--owner", "cli") == setup
+
+    result = command(
+        "publish", SLUG, "--owner", "cli", "--lesson", "1", "--markdown-file", "-",
+        "--published-at", "2025-01-02T03:04:05+08:00", source="# 标题\n\n内容。\n",
+    )
+    assert result["action"] == "created" and result["title"] == "标题"
+    args = ("publish", SLUG, "--owner", "cli", "--lesson", "1", "--markdown-file", "-")
+    assert "already exists" in command(*args, source="重复", status=2)
+    assert "outside the syllabus" in command(
+        "publish", SLUG, "--lesson", "17", "--markdown-file", "-", source="无效", status=2,
+    )
+    assert "Unknown teaching column" in command("setup", "missing", status=2)
+    assert "required" in command("publish", SLUG, "--lesson", "1", status=2)
+
+    file = tmp_path / "lesson.html"
+    file.write_text("<p>更新后的内容。</p>", encoding="utf-8")
+    updated = command(
+        "publish", SLUG, "--owner", "cli", "--lesson", "1", "--html-file", str(file),
+        "--title", "已更新", "--replace",
+    )
+    assert updated["article_id"] == result["article_id"] and updated["action"] == "updated"
+    series, = command("list", "--owner", "cli")
+    assert series["setup"] is True and series["subscription_id"] == setup["subscription_id"]
+    assert series["published_lessons"] == [
+        {"number": 1, "title": "已更新", "article_id": updated["article_id"]},
+    ]
+    assert series["next_lesson"]["number"] == 2
+    with Session(engine()) as db:
+        assert db.get(Article, updated["article_id"]).published_at == datetime(
+            2025, 1, 1, 19, 4, 5, tzinfo=UTC,
+        )
+    markdown = tmp_path / "lesson.md"
+    markdown.write_text("## 主题\n\n正文。", encoding="utf-8")
+    second = command("publish", SLUG, "--owner", "cli", "--lesson", "2", "--markdown-file", str(markdown))
+    assert second["title"] == f"第 2 讲｜{COLUMN_CATALOG[SLUG].lessons[1].title}"
