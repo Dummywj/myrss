@@ -24,22 +24,38 @@ CONTENT_LABELS = {
 
 
 ENCODED_ORIGIN = re.compile(r"/(https?%3A%2F%2F[^/?#]+)", re.I)
+LOCAL_IMAGE_PREFIX = "/api/v1/images/"
+
+
+def is_local_image_url(value: str) -> bool:
+    if not value.startswith(LOCAL_IMAGE_PREFIX):
+        return False
+    # imagestore imports image_referer from this module.
+    from myrss.imagestore import NAME
+
+    return NAME.fullmatch(value.removeprefix(LOCAL_IMAGE_PREFIX)) is not None
 
 
 def image_url(value, base=""):
     if not value:
         return None
-    # Image CDNs such as Substack's wrap the real origin URL, percent-encoded, in the path.
-    # An older srcset split cut these URLs at their commas and left only the tail fragment.
-    if (wrapped := ENCODED_ORIGIN.search(value)) and not value.lower().startswith(("http%3a", "data:")):
-        value = unquote(value[wrapped.start(1):])
-    value = urljoin(base, value)
     try:
+        original = urlsplit(value)
+        if original.scheme not in {"", "http", "https"} or original.username is not None:
+            return None
+        if not original.scheme and not original.netloc and original.path.startswith(LOCAL_IMAGE_PREFIX):
+            return value if is_local_image_url(value) else None
+        # Image CDNs such as Substack's wrap the real origin URL, percent-encoded, in the path.
+        # An older srcset split cut these URLs at their commas and left only the tail fragment.
+        if (wrapped := ENCODED_ORIGIN.search(value)) and not value.lower().startswith("http%3a"):
+            value = unquote(value[wrapped.start(1):])
+        value = urljoin(base, value)
         parts = urlsplit(value)
         if (
             parts.scheme in {"http", "https"}
             and parts.hostname
-            and not (parts.username or parts.password or any(ord(c) < 33 for c in value))
+            and parts.username is None
+            and not any(ord(c) < 33 for c in value)
         ):
             return value
     except ValueError:
@@ -73,7 +89,10 @@ class HTMLImages(HTMLParser):
             )
             if not src:
                 return
-            attrs = {"src": src, "alt": attrs.get("alt", "")}
+            image_attrs = {"src": src, "alt": attrs.get("alt", "")}
+            if "title" in attrs:
+                image_attrs["title"] = attrs["title"]
+            attrs = image_attrs
             self.images.append(src)
         elif tag == "a" and attrs.get("href"):
             attrs["href"] = urljoin(self.base, attrs["href"])

@@ -28,17 +28,19 @@ def run_column(args):
             }
         else:
             published_at = datetime.fromisoformat(args.published_at) if args.published_at else None
-            markdown = body_html = None
-            if args.markdown_file == "-":
-                markdown = sys.stdin.read()
-            elif args.markdown_file is not None:
-                markdown = Path(args.markdown_file).read_text(encoding="utf-8")
+            source_file = args.html_file if args.markdown_file is None else args.markdown_file
+            asset_dir = args.assets_dir
+            if source_file == "-":
+                source = sys.stdin.read()
             else:
-                body_html = args.html_file.read_text(encoding="utf-8")
+                path = Path(source_file)
+                source = path.read_text(encoding="utf-8")
+                asset_dir = asset_dir or path.resolve().parent
+            markdown, body_html = (None, source) if args.markdown_file is None else (source, None)
             result = publish_lesson(
                 db, args.slug, args.lesson, markdown=markdown, body_html=body_html,
                 title=args.title, summary=args.summary, published_at=published_at,
-                url=args.url, replace=args.replace, owner_name=args.owner,
+                url=args.url, replace=args.replace, owner_name=args.owner, asset_dir=asset_dir,
             )
         db.commit()
         return result
@@ -115,8 +117,10 @@ def main():
     publish.add_argument("slug")
     publish.add_argument("--lesson", type=int, required=True)
     source = publish.add_mutually_exclusive_group(required=True)
-    source.add_argument("--markdown-file", help="Path to Markdown, or - to read stdin")
+    source.add_argument("--file", "--markdown-file", dest="markdown_file",
+                        help="Path to Markdown, or - to read stdin")
     source.add_argument("--html-file", type=Path)
+    publish.add_argument("--assets-dir", type=Path, help="Directory for local lesson images")
     publish.add_argument("--title")
     publish.add_argument("--summary")
     publish.add_argument("--published-at", help="ISO 8601 timestamp, defaulting to UTC without an offset")

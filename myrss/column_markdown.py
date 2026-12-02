@@ -10,12 +10,15 @@ LIST_ITEM = re.compile(r"^ {0,3}(?P<marker>[-+*]|[0-9]{1,9}[.)])[ \t]+(?P<text>.
 RULE = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
 TABLE_DIVIDER = re.compile(r":?-+:?")
 TABLE_TOKEN = re.compile(r"\\.|[|]|[^\\|]+|\\")
+DESTINATION = r"<[^<>\n]*>|(?:\\.|[^\s()\\]|\([^()\s]*\))*"
+TITLE = r"""(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')"""
 INLINE = re.compile(
     r"(?P<escaped>\\[!-/:-@[-`{-~])"
     r"|(?P<code>(?<!`)(?P<ticks>`+)(?!`)(?P<code_body>.+?)(?<!`)(?P=ticks)(?!`))"
-    r"|(?P<link>\[(?P<label>(?:\\.|[^\[\]\\])+)\]\(\s*"
-    r"(?P<href><[^<>\n]*>|(?:\\.|[^\s()\\]|\([^()\s]*\))*)"
-    r"""(?:[ \t]+(?P<title>"[^"\n]*"|'[^'\n]*'))?[ \t]*\))"""
+    rf"|(?P<image>!\[(?P<alt>(?:\\.|[^\[\]\\])*)\]\(\s*"
+    rf"(?P<src>{DESTINATION})(?:[ \t]+(?P<image_title>{TITLE}))?[ \t]*\))"
+    rf"|(?P<link>\[(?P<label>(?:\\.|[^\[\]\\])+)\]\(\s*"
+    rf"(?P<href>{DESTINATION})(?:[ \t]+(?P<title>{TITLE}))?[ \t]*\))"
     r"|(?P<emphasis>(?P<delimiter>\*{1,3}|(?<!\w)_{1,3})(?![\s*_])"
     r"(?P<emphasis_body>.+?)(?<!\s)(?P=delimiter)(?![*_]))"
     r"|(?P<break> {2,}\n|\\\n)",
@@ -23,6 +26,30 @@ INLINE = re.compile(
 )
 PUNCTUATION_ESCAPE = re.compile(r"\\([!-/:-@[-`{-~])")
 MAX_NESTING = 24
+
+
+def _destination(value: str) -> str:
+    if value.startswith("<"):
+        value = value[1:-1]
+    return escape(unescape(PUNCTUATION_ESCAPE.sub(r"\1", value)))
+
+
+def _title_attribute(value: str | None) -> str:
+    if not value:
+        return ""
+    title = unescape(PUNCTUATION_ESCAPE.sub(r"\1", value[1:-1]))
+    return f' title="{escape(title)}"'
+
+
+def _image(token: re.Match[str], *, standalone: bool = False) -> str:
+    alt = unescape(PUNCTUATION_ESCAPE.sub(r"\1", token["alt"]))
+    src = _destination(token["src"])
+    title = _title_attribute(token["image_title"])
+    image = f'<img src="{src}" alt="{escape(alt)}"{title}>'
+    if not standalone:
+        return image
+    caption = f"<figcaption>{escape(alt, quote=False)}</figcaption>" if alt else ""
+    return f"<figure>{image}{caption}</figure>"
 
 
 def _inline(text: str, depth: int = 0) -> str:
@@ -39,12 +66,11 @@ def _inline(text: str, depth: int = 0) -> str:
             if code.startswith(" ") and code.endswith(" ") and code.strip(" "):
                 code = code[1:-1]
             parts.append(f"<code>{escape(code, quote=False)}</code>")
+        elif token["image"]:
+            parts.append(_image(token))
         elif token["link"]:
-            href = token["href"]
-            if href.startswith("<"):
-                href = href[1:-1]
-            href = escape(unescape(PUNCTUATION_ESCAPE.sub(r"\1", href)))
-            title = f' title="{escape(unescape(token["title"][1:-1]))}"' if token["title"] else ""
+            href = _destination(token["href"])
+            title = _title_attribute(token["title"])
             parts.append(f'<a href="{href}"{title}>{_inline(token["label"], depth + 1)}</a>')
         elif token["emphasis"]:
             body = _inline(token["emphasis_body"], depth + 1)
@@ -205,7 +231,11 @@ def _blocks(lines: list[str], depth: int = 0) -> str:
                     break
                 paragraph.append(line.lstrip())
                 index += 1
-            blocks.append("<p>" + _inline("\n".join(paragraph)) + "</p>")
+            text = "\n".join(paragraph)
+            if (image := INLINE.fullmatch(text.strip())) and image["image"]:
+                blocks.append(_image(image, standalone=True))
+            else:
+                blocks.append("<p>" + _inline(text) + "</p>")
     return "\n".join(blocks)
 
 

@@ -3,15 +3,18 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 from lxml import html
+from PIL import Image
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from myrss import fulltext_backfill, pipeline, translation, worker, zh_typography_backfill
 from myrss.article_dedupe import dedupe
+from myrss.column_markdown import render_markdown
 from myrss.columns import (
     COLUMN_CATALOG,
     COLUMN_GROUP_NAME,
@@ -22,6 +25,8 @@ from myrss.columns import (
     setup_column,
 )
 from myrss.db import engine
+from myrss.display import sanitize_html
+from myrss.imagestore import read
 from myrss.models import (
     Article,
     ArticleFeed,
@@ -153,6 +158,135 @@ def test_nested_fence_preserves_blank_lines_and_escaped_text(db):
     assert body.xpath("./li/pre/code/text()") == ["  <A>\t&  <B>  \n \n\n```\n"]
 
 
+def test_markdown_figures_and_inline_images():
+    markup, _ = render_markdown(
+        '  ![A &amp; B < "C"](<diagram & notes.png> "A \\"quote\\"")  \n\n'
+        "See ![detail](detail(1).png 'A &quot;quote&quot;') here.\n\n"
+        "![](decorative.png)"
+    )
+    assert markup.splitlines() == [
+        '<figure><img src="diagram &amp; notes.png" alt="A &amp; B &lt; &quot;C&quot;"'
+        ' title="A &quot;quote&quot;"><figcaption>A &amp; B &lt; "C"</figcaption></figure>',
+        '<p>See <img src="detail(1).png" alt="detail" title="A &quot;quote&quot;"> here.</p>',
+        '<figure><img src="decorative.png" alt=""></figure>',
+    ]
+
+
+@pytest.mark.parametrize("base", ["", "https://example.org/lesson"])
+def test_sanitizer_preserves_only_valid_stored_image_paths(base):
+    url = f"/api/v1/images/{'a' * 64}.png"
+    figure = (
+        f'<figure><img src="{url}" alt="A &amp; B" title="Diagram">'
+        '<figcaption>A &amp; B</figcaption></figure>'
+    )
+    invalid = (
+        "/api/v1/images/bad.png",
+        "/api/v1/images/../secret.png",
+        " /api/v1/images/../secret.png",
+        f"{url}?query=1",
+        "javascript:alert(1)",
+        "data:image/png;base64,AAAA",
+        "file:///tmp/diagram.png",
+        "javascript:/https%3a%2f%2fexample.org/image.png",
+        "https://user:secret@example.org/image.png",
+        "https://@example.org/image.png",
+    )
+    body = figure + "".join(f'<img src="{src}">' for src in invalid)
+    assert sanitize_html(body, base) == figure
+    assert sanitize_html('<img src="diagram.png">', "") == ""
+
+
+def test_publish_lesson_stores_local_images_and_updates_cover(db, tmp_path, client, auth):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    png, webp, jpeg, gif, avif, svg = (
+        assets / name for name in (
+            "diagram space.png", "webp.asset", "diagram.jpg", "diagram.gif", "diagram.avif",
+            "diagram.svg",
+        )
+    )
+    image = Image.new("RGB", (4, 3), "blue")
+    image.save(png)
+    image.save(webp, "WEBP")
+    image.save(jpeg)
+    image.save(gif)
+    image.save(avif)
+    svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="3"/></svg>',
+        encoding="utf-8",
+    )
+
+    result = publish_lesson(
+        db, SLUG, 1, owner_name="test", asset_dir=assets,
+        markdown=(
+            '![Diagram](<diagram space.png> "Diagram title")\n\n'
+            "Compare ![WebP](webp.asset), ![JPEG](diagram.jpg), ![GIF](diagram.gif), "
+            "![AVIF](diagram.avif), and ![SVG](diagram.svg)."
+        ),
+    )
+    db.commit()
+    article = db.get(Article, result["article_id"])
+    body = html.fragment_fromstring(article.content_html, create_parent="div")
+    urls = []
+    files = ((png, "png"), (webp, "webp"), (jpeg, "jpg"), (gif, "gif"), (avif, "avif"), (svg, "svg"))
+    for file, ext in files:
+        data = file.read_bytes()
+        name = f"{sha256(data).hexdigest()}.{ext}"
+        assert read(name) == data
+        urls.append(f"/api/v1/images/{name}")
+    assert body.xpath(".//img/@src") == urls
+    assert body.xpath(".//figure/img/@title") == ["Diagram title"]
+    assert body.xpath(".//figcaption/text()") == ["Diagram"]
+    assert article.cover_image_url == urls[0]
+    assert article.content_html_zh == article.content_html
+    response = client.get(urls[0], headers=auth)
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    assert response.content == png.read_bytes()
+    listed, = client.get("/api/v1/articles", headers=auth).json()["items"]
+    assert listed["cover_image_url"] == urls[0]
+
+    png.unlink()
+    updated = publish_lesson(db, SLUG, 1, markdown=f"![Updated]({urls[0]})", replace=True)
+    assert updated["article_id"] == article.id and updated["action"] == "updated"
+    assert article.cover_image_url == urls[0] and urls[0] in article.content_html
+
+    publish_lesson(db, SLUG, 1, markdown="Text only.", replace=True)
+    assert article.cover_image_url is None
+
+
+@pytest.mark.parametrize(("src", "error"), [
+    ("../../etc/passwd", "outside the assets directory"),
+    ("%2e%2e/sibling.png", "outside the assets directory"),
+    ("outside.png", "outside the assets directory"),
+    ("/tmp/image.png", "relative file path"),
+    ("/api/v1/images/bad.png", "relative file path"),
+    ("file:///tmp/image.png", "relative file path"),
+    ("missing.png", "missing or is not a regular file"),
+    ("directory.png", "missing or is not a regular file"),
+    ("fake.png", "unsupported file type"),
+    ("large.png", "size limit"),
+])
+def test_publish_lesson_rejects_invalid_local_images(db, tmp_path, monkeypatch, src, error):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    outside = tmp_path / "sibling.png"
+    Image.new("RGB", (1, 1)).save(outside)
+    (assets / "outside.png").symlink_to(outside)
+    (assets / "directory.png").mkdir()
+    (assets / "fake.png").write_text("This is plain text.")
+    (assets / "large.png").write_bytes(b"x" * 1025)
+    monkeypatch.setenv("MYRSS_IMAGE_MAX_BYTES", "1024")
+    with pytest.raises(ValueError, match=error):
+        publish_lesson(db, SLUG, 1, markdown=f"![Diagram]({src})", asset_dir=assets)
+    assert db.scalar(select(func.count()).select_from(Article)) == 0
+
+
+def test_publish_lesson_requires_an_asset_directory(db):
+    with pytest.raises(ValueError, match="require --file or --assets-dir"):
+        publish_lesson(db, SLUG, 1, markdown="![Diagram](diagram.png)")
+
+
 def test_html_publication_and_duplicate_replacement_preserves_reader_state(db, auth, client):
     first = publish_lesson(
         db, SLUG, 2, owner_name="test",
@@ -173,6 +307,7 @@ def test_html_publication_and_duplicate_replacement_preserves_reader_state(db, a
     assert '<a href="https://example.org/series/guide#dns">站点</a>' in body
     assert "<h2>递归</h2>" in body
     assert '<img src="https://example.org/plot.png" alt="">' in body
+    assert article.cover_image_url == "https://example.org/plot.png"
     for unsafe in ("unsafe()", "onclick", "onerror", "javascript", "<style", "<script", "target="):
         assert unsafe not in body
 
@@ -203,6 +338,7 @@ def test_html_publication_and_duplicate_replacement_preserves_reader_state(db, a
     assert article.summary == article.summary_zh == "新摘要"
     assert article.content_html == article.content_html_zh == "<p>修改后的正文</p>"
     assert article.content_text == "修改后的正文"
+    assert article.cover_image_url is None
     assert article.published_at == stamp
     assert article.first_seen_at == first_seen
     assert article.url == "https://example.org/series/"
@@ -378,6 +514,28 @@ def test_cli_column_commands(tmp_path):
             2025, 1, 1, 19, 4, 5, tzinfo=UTC,
         )
     markdown = tmp_path / "lesson.md"
-    markdown.write_text("## 主题\n\n正文。", encoding="utf-8")
-    second = command("publish", SLUG, "--owner", "cli", "--lesson", "2", "--markdown-file", str(markdown))
+    markdown.write_text("## 主题\n\n![Diagram](diagram.png)\n", encoding="utf-8")
+    image = tmp_path / "diagram.png"
+    Image.new("RGB", (4, 3), "blue").save(image)
+    second = command("publish", SLUG, "--owner", "cli", "--lesson", "2", "--file", str(markdown))
     assert second["title"] == f"第 2 讲｜{COLUMN_CATALOG[SLUG].lessons[1].title}"
+    with Session(engine()) as db:
+        article = db.get(Article, second["article_id"])
+        assert article.cover_image_url == f"/api/v1/images/{sha256(image.read_bytes()).hexdigest()}.png"
+
+    override = tmp_path / "override"
+    override.mkdir()
+    overridden_image = override / image.name
+    Image.new("RGB", (4, 3), "red").save(overridden_image)
+    stdin_result = command(
+        "publish", SLUG, "--owner", "cli", "--lesson", "3", "--file", "-",
+        "--assets-dir", str(override), source=markdown.read_text(encoding="utf-8"),
+    )
+    command(
+        "publish", SLUG, "--owner", "cli", "--lesson", "2", "--file", str(markdown),
+        "--assets-dir", str(override), "--replace",
+    )
+    with Session(engine()) as db:
+        overridden_url = f"/api/v1/images/{sha256(overridden_image.read_bytes()).hexdigest()}.png"
+        assert db.get(Article, stdin_result["article_id"]).cover_image_url == overridden_url
+        assert db.get(Article, second["article_id"]).cover_image_url == overridden_url
