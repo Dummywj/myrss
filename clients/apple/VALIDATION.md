@@ -715,7 +715,7 @@ Orca 辅助功能和截图权限均为 granted；新包启动后 `get-app-state`
 
 当前没有需要用户完成的一次性钥匙串授权 / 迁移步骤。待活动桌面自然恢复后由代理继续验证以上未通过项，重点依次为最终包跨重编译冷启动、`991 × 541` 的 HN / Python viewport 和摘要、最小高度长标题可达性、设置 / 各 sheet 拖动与滚动、真实分页、HN 刷新成功和浏览器源现阶段的实际结果；保留非破坏性边界，不新增 / 导入 / 删除订阅、不保存调度、不操作用户浏览器，任何测试读 / 收藏状态均恢复。
 
-完整工作区变更清单以协调者审阅时的 `git status --short` 为准；本轮实现 / 测试 / 文档只在 `clients/apple/`、`docs/apple-client-running.md`、`docs/apple-client-task.md`，没有更改后端、HTTP 契约或生产配置。`git diff --check` 通过；未暂存或创建实现提交，不将「review-ready」等同完整 UI 验收成功。
+完整工作区变更清单以协调者审阅时的 `git status --short` 为准；本轮实现 / 测试 / 文档只在 `clients/apple/`、`docs/apple-client-running.md`，没有更改后端、HTTP 契约或生产配置。`git diff --check` 通过；未暂存或创建实现提交，不将「review-ready」等同完整 UI 验收成功。
 
 ## 部署后生产数据链路验收（协调端补充）
 

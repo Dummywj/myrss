@@ -8,7 +8,6 @@
 - [HTTP API 设计](docs/http-api.md)
 - [运行与验证](docs/running.md)
 - [开发、分支与部署约定](docs/development.md)
-- [Apple 客户端任务书](docs/apple-client-task.md)
 - [客户端 HTTP OpenAPI 快照](contracts/http-api.openapi.json)
 
 第一版按个人使用、多端同步设计；保留用户数据边界，暂不提供公开注册。采用 Python + FastAPI + PostgreSQL，API 和采集进程分别运行，共用代码和数据库。
