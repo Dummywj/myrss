@@ -2,6 +2,7 @@
 import AppKit
 import ImageIO
 import MyRSSKit
+import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
 
@@ -17,7 +18,7 @@ struct MacArticleShareDocument {
     }
 
     init?(detail: ArticleDetail, showingTranslation: Bool, showingTranslatedTitle: Bool,
-          attribution: String, fontSize: Double, titleSize: Double, dark: Bool, locale: Locale) {
+          header: ReaderHeaderView.Model, fontSize: Double, titleSize: Double, dark: Bool, locale: Locale) {
         let article = detail.article
         let summary = Self.summary(for: article, showingTranslatedTitle: showingTranslatedTitle)
         let body: String
@@ -34,26 +35,50 @@ struct MacArticleShareDocument {
             lead = plainText.isEmpty ? nil : ArticleContent.lead(detail, summary: summary)
         }
 
-        let displayTitle = ArticlePresentation.displayTitle(for: article, showTranslation: showingTranslatedTitle)
-        title = displayTitle.isEmpty ? "无标题" : displayTitle
+        title = header.title.isEmpty ? "无标题" : header.title
         let date = article.publishedAt?.formatted(ArticleDate.fullFormat.locale(locale))
-        let meta = [attribution, ArticlePresentation.typeBadge(for: article), date]
+        let meta = [header.meta, header.badge, date]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         let document = ArticleHTML.document(body: body, fontSize: fontSize, dark: dark, lead: lead)
-        let header = """
+        let markup = """
         <style>
         ::-webkit-scrollbar { display: none; }
         html { overflow-anchor: none; scroll-behavior: auto !important; }
         .share-header { padding: 14px 0 26px; text-align: left; }
         .share-header h1 { font-size: \(titleSize * 1.04)px; font-weight: 700; margin: 0; }
         .share-meta { color: var(--muted); font-size: calc(var(--fs) * .76); margin: 10px 0 0; }
+        .share-actions { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 10px;
+            color: var(--muted); font-size: 12px; line-height: 1.5; }
+        .share-action { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+        .share-action img { width: 1.3em; height: 1em !important; object-fit: contain;
+            margin: 0; border-radius: 0; }
         </style></head><body>
         <header class="share-header"><h1>\(ArticleHTML.escape(title))</h1>\(
             meta.isEmpty ? "" : "<p class=\"share-meta\">\(ArticleHTML.escape(meta))</p>"
-        )</header>
+        )\(Self.actionRow(header, dark: dark))</header>
         """
-        html = document.replacingOccurrences(of: "</style></head><body>", with: "</style>" + header,
+        html = document.replacingOccurrences(of: "</style></head><body>", with: "</style>" + markup,
                                              range: document.range(of: "</style></head><body>"))
+    }
+
+    private static func actionRow(_ header: ReaderHeaderView.Model, dark: Bool) -> String {
+        var items = [header.readAction, header.starAction, header.openAction].map { action in
+            let renderer = ImageRenderer(content: Image(systemName: action.symbol)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .environment(\.colorScheme, dark ? .dark : .light))
+            renderer.scale = 2
+            let icon = renderer.cgImage.flatMap {
+                NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:])
+            }.map { #"<img alt="" src="data:image/png;base64,\#($0.base64EncodedString())">"# } ?? ""
+            return """
+            <span class="share-action" style="opacity: \(action.opacity)">\(icon)\(ArticleHTML.escape(action.title))</span>
+            """
+        }
+        if let label = header.translationLabel {
+            items.append(#"<span class="share-action">\#(ArticleHTML.escape(label))</span>"#)
+        }
+        return #"<div class="share-actions">\#(items.joined())</div>"#
     }
 
     private static func summary(for article: Article, showingTranslatedTitle: Bool) -> String {

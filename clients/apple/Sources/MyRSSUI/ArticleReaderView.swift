@@ -303,17 +303,20 @@ struct ArticleReaderView: View {
         }
     }
 
+    private func headerModel(_ article: Article) -> ReaderHeaderView.Model {
+        .init(title: title(article), meta: metaLine(article), badge: ArticlePresentation.typeBadge(for: article),
+              isRead: article.isRead, isStarred: article.isStarred,
+              canOpen: ArticlePresentation.sourceURL(for: article) != nil,
+              translationLabel: hasDistinctTranslation ? (showingTranslation ? "查看原文" : "查看译文") : nil)
+    }
+
     private func nativeHeader(_ article: Article, layout: ReaderLayout) -> some View {
-        let sourceURL = ArticlePresentation.sourceURL(for: article)
-        return ReaderHeaderView(
-            model: .init(title: title(article), meta: metaLine(article), badge: ArticlePresentation.typeBadge(for: article),
-                         isRead: article.isRead, isStarred: article.isStarred,
-                         canOpen: sourceURL != nil,
-                         translationLabel: hasDistinctTranslation ? (showingTranslation ? "查看原文" : "查看译文") : nil),
+        ReaderHeaderView(
+            model: headerModel(article),
             layout: layout, titleSize: titleSize,
             onRead: { Task { await model.articles.setRead(id: article.id, isRead: !article.isRead) } },
             onStar: { Task { await model.articles.setStarred(id: article.id, isStarred: !article.isStarred) } },
-            onOpen: { if let sourceURL { openURL(sourceURL) } },
+            onOpen: { if let sourceURL = ArticlePresentation.sourceURL(for: article) { openURL(sourceURL) } },
             onTranslate: { translationOverride = (model.id, !showingTranslation) })
     }
 
@@ -359,9 +362,9 @@ struct ArticleReaderView: View {
     }
 
     private func exportArticle(_ action: ShareAction) {
-        guard shareTask == nil, let detail = model.detail,
+        guard shareTask == nil, let detail = model.detail, let article = model.article,
               let document = MacArticleShareDocument(detail: detail, showingTranslation: showingTranslation,
-                  showingTranslatedTitle: showingTranslatedTitle, attribution: metaLine(detail.article),
+                  showingTranslatedTitle: showingTranslatedTitle, header: headerModel(article),
                   fontSize: shareFontSize, titleSize: titleSize, dark: colorScheme == .dark, locale: locale)
         else { return }
         shareFeedback = nil

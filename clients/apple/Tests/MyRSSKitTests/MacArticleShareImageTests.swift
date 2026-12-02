@@ -2,6 +2,7 @@
 import AppKit
 import ImageIO
 import Testing
+import Vision
 import WebKit
 @testable import MyRSSKit
 @testable import MyRSSUI
@@ -42,7 +43,7 @@ struct MacArticleShareImageTests {
             #expect(document.html.contains(#"<p class="lead">中文导语"#))
             #expect(document.html.contains("Haiku 总结"))
             #expect(document.html.contains("myrss-image://"))
-            for excluded in ["标记已读", "取消收藏", "打开原文", "查看原文", "loading=", "data-full"] {
+            for excluded in ["<button", "myrss-action:", "loading=", "data-full"] {
                 #expect(!document.html.contains(excluded))
             }
 
@@ -80,12 +81,74 @@ struct MacArticleShareImageTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func rendersStaticReaderActionsInPNG(dark: Bool) async throws {
+        let detail = try detail(summary: "Fixture article body.")
+        let header = ReaderHeaderView.Model(
+            title: "Article share fixture", meta: dark ? "" : "Ali Breland · The Atlantic · Ideas",
+            badge: nil, isRead: dark, isStarred: dark, canOpen: !dark, translationLabel: dark ? nil : "查看原文")
+        let document = try #require(MacArticleShareDocument(
+            detail: detail, showingTranslation: !dark, showingTranslatedTitle: !dark, header: header,
+            fontSize: 17, titleSize: 24, dark: dark, locale: Locale(identifier: "en_GB")))
+        let rendered = try await MacArticleShareImage.render(document, client: nil)
+        if let path = ProcessInfo.processInfo.environment["MYRSS_SHARE_SNAPSHOTS"] {
+            let name = dark ? "share-actions-dark.png" : "share-actions-light.png"
+            try rendered.png.write(to: URL(fileURLWithPath: path).appendingPathComponent(name))
+        }
+
+        let image = try decode(rendered.png)
+        let crop = try #require(image.cropping(to: CGRect(x: 0, y: 0, width: image.width, height: 340)))
+        let request = VNRecognizeTextRequest()
+        request.recognitionLanguages = ["zh-Hans", "en-GB"]
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: crop).perform([request])
+        let observations = try #require(request.results)
+        let text = observations.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        let compactText = text.filter { !$0.isWhitespace }
+        for label in [header.readAction.title, header.starAction.title, header.openAction.title] {
+            #expect(compactText.contains(label), "OCR: \(text)")
+        }
+        if dark {
+            #expect(!compactText.contains("查看原文"))
+            #expect(!text.contains("Ali Breland"))
+        } else {
+            #expect(compactText.contains("查看原文"), "OCR: \(text)")
+            #expect(text.contains("Ali Breland"))
+            #expect(text.contains("The Atlantic"))
+            #expect(text.contains("Ideas"))
+        }
+
+        // Check that each symbol is actually painted to the left of its label in the exported PNG.
+        let bitmap = NSBitmapImageRep(cgImage: crop)
+        let background = try #require(bitmap.colorAt(x: 4, y: 4)?.usingColorSpace(.sRGB)).redComponent
+        for action in [header.readAction, header.starAction, header.openAction] {
+            let (recognized, range) = try #require(observations.lazy.compactMap { observation in
+                guard let candidate = observation.topCandidates(1).first,
+                      let range = candidate.string.range(of: action.title) else { return nil as (VNRecognizedText, Range<String.Index>)? }
+                return (candidate, range)
+            }.first)
+            let box = try #require(try recognized.boundingBox(for: range)).boundingBox
+            let left = Int(box.minX * Double(crop.width))
+            let centerY = Int((1 - box.midY) * Double(crop.height))
+            let contrast = ((centerY - 10)...(centerY + 10)).flatMap { y in
+                ((left - 33)...(left - 7)).compactMap { x -> CGFloat? in
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return nil }
+                    return abs(color.redComponent - background)
+                }
+            }.max() ?? 0
+            #expect(contrast > 0.12, "No visible \(action.symbol) pixels")
+            if !action.isEnabled { #expect(contrast < 0.3, "Disabled symbol is not muted") }
+        }
+    }
+
     @Test func exportsOriginalPlainTextAndSummaryOnly() async throws {
         let original = try #require(makeDocument(tallDetail(), translated: false))
         #expect(original.html.contains("Original headline"))
         #expect(original.html.contains(#"<p class="lead">Original lead"#))
         #expect(original.html.contains("Original article body"))
         #expect(!original.html.contains("中文导语"))
+        #expect(original.html.contains("查看译文"))
+        #expect(!original.html.contains("查看原文"))
 
         let plain = try detail(summary: "Short summary", text: "First <paragraph>\r\n\r\nSecond & final")
         let plainDocument = try #require(makeDocument(plain, translated: false))
@@ -136,9 +199,16 @@ struct MacArticleShareImageTests {
     }
 
     private func makeDocument(_ detail: ArticleDetail, translated: Bool, dark: Bool = false) -> MacArticleShareDocument? {
-        MacArticleShareDocument(detail: detail, showingTranslation: translated, showingTranslatedTitle: translated,
-                                attribution: "张三 · 知乎", fontSize: 17, titleSize: 24, dark: dark,
-                                locale: Locale(identifier: "en_GB"))
+        let article = detail.article
+        let header = ReaderHeaderView.Model(
+            title: ArticlePresentation.displayTitle(for: article, showTranslation: translated),
+            meta: "张三 · 知乎", badge: ArticlePresentation.typeBadge(for: article),
+            isRead: article.isRead, isStarred: article.isStarred, canOpen: true,
+            translationLabel: ArticlePresentation.hasDistinctTranslation(detail: detail)
+                ? (translated ? "查看原文" : "查看译文") : nil)
+        return MacArticleShareDocument(detail: detail, showingTranslation: translated, showingTranslatedTitle: translated,
+                                       header: header, fontSize: 17, titleSize: 24, dark: dark,
+                                       locale: Locale(identifier: "en_GB"))
     }
 
     private func tallDetail() throws -> ArticleDetail {

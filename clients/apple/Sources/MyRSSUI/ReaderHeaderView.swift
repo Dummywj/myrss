@@ -4,6 +4,14 @@ import SwiftUI
 /// Title, meta line and action row of the reader, laid out in the reading column. Native, so it is never
 /// re-laid-out when the article body loads into the web view below it.
 struct ReaderHeaderView: View {
+    struct Action {
+        let title: String
+        let symbol: String
+        var isEnabled = true
+
+        var opacity: Double { isEnabled ? 1 : 0.4 }
+    }
+
     struct Model: Equatable {
         var title: String
         var meta: String
@@ -13,6 +21,18 @@ struct ReaderHeaderView: View {
         var canOpen: Bool
         /// "查看原文" / "查看译文", nil when the article has no distinct translation.
         var translationLabel: String?
+
+        var readAction: Action {
+            Action(title: isRead ? "标记未读" : "标记已读", symbol: isRead ? "envelope" : "envelope.open")
+        }
+
+        var starAction: Action {
+            Action(title: isStarred ? "取消收藏" : "收藏", symbol: isStarred ? "star.fill" : "star")
+        }
+
+        var openAction: Action {
+            Action(title: "打开原文", symbol: "arrow.up.right.square", isEnabled: canOpen)
+        }
     }
 
     let model: Model
@@ -60,22 +80,20 @@ struct ReaderHeaderView: View {
     }
 
     @ViewBuilder private var buttons: some View {
-        Button(action: onRead) {
-            Label(model.isRead ? "标记未读" : "标记已读", systemImage: model.isRead ? "envelope" : "envelope.open")
-                .readerHeaderActionHitRegion()
-        }
-        Button(action: onStar) {
-            Label(model.isStarred ? "取消收藏" : "收藏", systemImage: model.isStarred ? "star.fill" : "star")
-                .readerHeaderActionHitRegion()
-        }
-        Button(action: onOpen) {
-            Label("打开原文", systemImage: "arrow.up.right.square").readerHeaderActionHitRegion()
-        }
-        .disabled(!model.canOpen)
-        .opacity(model.canOpen ? 1 : 0.4)
+        button(model.readAction, perform: onRead)
+        button(model.starAction, perform: onStar)
+        button(model.openAction, perform: onOpen)
         if let label = model.translationLabel {
             Button(action: onTranslate) { Text(label).readerHeaderActionHitRegion() }
                 .accessibilityHint("切换当前文章的正文语言")
         }
+    }
+
+    private func button(_ action: Action, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Label(action.title, systemImage: action.symbol).readerHeaderActionHitRegion()
+        }
+        .disabled(!action.isEnabled)
+        .opacity(action.opacity)
     }
 }
