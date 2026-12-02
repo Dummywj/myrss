@@ -22,11 +22,6 @@ struct ArticleWebView<Header: View>: View {
     let baseURL: URL?
     /// A cold detail can keep the mounted host idle while the loading UI is shown.
     var active = true
-    var readingMode: ReaderReadingMode = .scroll
-    var columnsPerSpread = 1
-    var pagedTitle = ""
-    var pagedMeta = ""
-    var onCenterTap: () -> Void = {}
     var findSession: UUID?
     var findQuery = ""
     var onFindResult: (ReaderFindResult) -> Void = { _ in }
@@ -59,51 +54,30 @@ struct ArticleWebView<Header: View>: View {
             ZStack(alignment: .topLeading) {
                 HTMLWebView(host: host,
                             content: ReaderWebContent(id: id, html: html, lead: lead, embed: embed, baseURL: baseURL,
-                                                      fontSize: fontSize, dark: colorScheme == .dark, readingMode: readingMode,
-                                                      columnsPerSpread: columnsPerSpread, pagedTitle: pagedTitle, pagedMeta: pagedMeta),
+                                                      fontSize: fontSize, dark: colorScheme == .dark),
                             onImage: onImage,
                             onImageFeedback: onImageFeedback,
                             findSession: findSession, findQuery: findQuery, onFindResult: onFindResult,
                             paneWidth: layout.width, client: connection.client, open: { openURL($0) },
-                            onScroll: onScroll, onCenterTap: onCenterTap, active: active,
-                            actionFrames: readingMode == .scroll ? actionFrames : [],
+                            onScroll: onScroll, active: active, actionFrames: actionFrames,
                             findBarHitRegion: findBarHitRegion)
                     .frame(width: viewport.size.width, height: viewport.size.height)
                     .accessibilityLabel("文章正文")
-                if readingMode == .scroll {
-                    HeaderOverlay(scroll: host.scroll, host: host, active: active) { header(layout) }
-                        .frame(width: viewport.size.width, alignment: .topLeading)
-                        #if os(iOS)
-                        .zIndex(1)
-                        #endif
-                }
+                HeaderOverlay(scroll: host.scroll, host: host, active: active) { header(layout) }
+                    .frame(width: viewport.size.width, alignment: .topLeading)
+                    #if os(iOS)
+                    .zIndex(1)
+                    #endif
             }
             #if os(iOS)
             .onPreferenceChange(ReaderHeaderActionFrames.self) { actionFrames = $0 }
             #endif
             .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
             .clipped()
-            .overlay(alignment: .bottom) {
-                if readingMode == .paged { ReaderPageIndicator(state: host.pages) }
-            }
         }
         #if os(iOS)
-        .ignoresSafeArea(.container, edges: readingMode == .scroll ? [.top, .bottom] : [])
+        .ignoresSafeArea(.container, edges: [.top, .bottom])
         #endif
-    }
-}
-
-private struct ReaderPageIndicator: View {
-    let state: ReaderPageState
-
-    var body: some View {
-        if let pagination = state.pagination {
-            Text(pagination.pageLabel)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .padding(.bottom, 9)
-                .allowsHitTesting(false)
-        }
     }
 }
 
@@ -169,7 +143,6 @@ private struct HTMLWebView {
     let client: APIClient?
     let open: (URL) -> Void
     let onScroll: (Double, Double?) -> Void
-    let onCenterTap: () -> Void
     let active: Bool
     let actionFrames: [CGRect]
     let findBarHitRegion: CGRect?
@@ -179,7 +152,6 @@ private struct HTMLWebView {
         host.client = client
         host.open = open
         host.onScroll = onScroll
-        host.onCenterTap = onCenterTap
         host.onImage = onImage
         #if os(iOS)
         host.onImageFeedback = onImageFeedback
@@ -258,7 +230,7 @@ private final class ReaderWebContainerView: UIView {
         if host.web.superview !== self {
             // An outgoing container can still receive updates during a transition.
             guard !hasPresentedInWindow else { return }
-            host.beginPresentation(preserveProgress: UIDevice.current.userInterfaceIdiom == .pad)
+            host.beginPresentation()
             host.web.frame = bounds
             host.web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             addSubview(host.web)

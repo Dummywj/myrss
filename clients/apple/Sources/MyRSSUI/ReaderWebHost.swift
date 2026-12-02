@@ -2,9 +2,6 @@ import MyRSSKit
 import Observation
 import SwiftUI
 import WebKit
-#if os(macOS)
-import AppKit
-#endif
 
 /// Scroll position of the reader's web content, read by the native header overlay only.
 @MainActor @Observable
@@ -15,11 +12,6 @@ final class ReaderScrollState {
     var reserve = 0.0
 }
 
-@MainActor @Observable
-final class ReaderPageState {
-    var pagination: ReaderPagination?
-}
-
 struct ReaderWebContent: Equatable {
     var id: String
     var html: String
@@ -28,10 +20,6 @@ struct ReaderWebContent: Equatable {
     var baseURL: URL?
     var fontSize: Double
     var dark: Bool
-    var readingMode: ReaderReadingMode = .scroll
-    var columnsPerSpread = 1
-    var pagedTitle = ""
-    var pagedMeta = ""
 }
 
 /// Serves `myrss-image://proxy?url=<source>` through the authenticated client.
@@ -74,8 +62,6 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     let web: WKWebView
     let scroll = ReaderScrollState()
-    let pages = ReaderPageState()
-    var onCenterTap: () -> Void = {}
     var client: APIClient? { didSet { imageHandler.client = client } }
     /// Registered on the configuration before the web view exists: WebKit copies the configuration at creation.
     private let imageHandler = ImageSchemeHandler()
@@ -117,18 +103,6 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var pendingRestore: (position: ReadingPosition, generation: Int, interaction: Int)?
     private var restoreRetryCount = 0
     private var restoreRetrying = false
-    private var readingMode: ReaderReadingMode = .scroll
-    private var pageColumns = 1
-    private var progress = 0.0
-    private var presentationProgress: (id: String, fraction: Double)?
-    private var forcedScrollRestore = false
-    private var pagePositionDirty = false
-    private var pageTurnTask: Task<Void, Never>?
-    private var pageTurn: ReaderPageTurn?
-    private var viewportSize: CGSize = .zero
-    #if os(macOS)
-    private var pageKeyMonitor: Any?
-    #endif
     #if os(iOS)
     private var contextImageSource: String?
     private let imageContextMenu = ReaderImageContextMenu()
@@ -167,7 +141,6 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         #endif
         observeScrolling()
         configuration.userContentController.add(self, contentWorld: .defaultClient, name: "readerImage")
-        configuration.userContentController.add(self, contentWorld: .defaultClient, name: "readerPages")
         #if os(iOS)
         view.scrollView.panGestureRecognizer.addTarget(self, action: #selector(readerPanChanged(_:)))
         view.onInsetChange = { [weak self] in self?.scroll.reserve = $0 }
@@ -189,11 +162,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     /// A new representable can adopt the same document after returning from the list.
     /// UIKit may clamp its retained offset during reparenting, so matching HTML is
     /// not evidence that this presentation has restored its reading position.
-    func beginPresentation(preserveProgress: Bool = false) {
-        if preserveProgress || readingMode == .paged, let articleID, canSave {
-            presentationProgress = (articleID, progress)
-        }
-        cancelPageTurn()
+    func beginPresentation() {
         trace("begin-presentation")
         flushPosition()
         canSave = false
@@ -206,7 +175,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     func setHeadHeight(_ height: Double) {
         guard height.isFinite, abs(height - headHeight) >= 0.5 else { return }
         headHeight = height
-        if templateReady, readingMode == .scroll { run(ArticleHTML.headHeightScript(height)) }
+        if templateReady { run(ArticleHTML.headHeightScript(height)) }
         viewportDidResize()
     }
 
@@ -228,68 +197,35 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         embedding = content.embed != nil
         let key = [content.id, String(content.html.count), String(content.html.hashValue),
                    content.lead ?? "", content.embed?.url.absoluteString ?? "", content.baseURL?.absoluteString ?? "",
-                   String(content.fontSize), content.readingMode.rawValue, content.pagedTitle, content.pagedMeta].joined(separator: "|")
+                   String(content.fontSize)].joined(separator: "|")
         if sceneActive, templateReady, appearanceDark != content.dark {
             run(ArticleHTML.appearanceScript(dark: content.dark))
             appearanceDark = content.dark
-            cancelPageTurn()
-            if readingMode == .paged { run("globalThis.myrssPages?.layout(); true") }
-        }
-        if content.readingMode == .paged, pageColumns != content.columnsPerSpread {
-            pageColumns = content.columnsPerSpread
-            cancelPageTurn()
-            run("globalThis.myrssPages?.configure(\(pageColumns)); true")
         }
         guard key != documentKey else { return }
         trace("apply-before")
         flushPosition()
-        cancelPageTurn()
-        let sameArticle = articleID == content.id
-        let wasPaged = readingMode == .paged
-        let startsPaged = content.readingMode == .paged
-        let liveFraction = sameArticle && canSave ? progress : nil
-        let carriedFraction = presentationProgress.flatMap { $0.id == content.id ? $0.fraction : nil }
-        presentationProgress = nil
-        let transfer = carriedFraction ?? ((wasPaged || startsPaged) ? liveFraction : nil)
-        let waitingPosition = sameArticle && (wasPaged || startsPaged) ? pendingSaved : nil
-        pendingSaved = nil
         // Keep the scroll offset only when the reader already owns it. If the previous apply of this article has not
         // finished restoring yet (cached body, then the revalidated body), a "refresh" would mark the offset 0 as the
         // reader's own and overwrite the saved position, so that case is a fresh open that restores again.
-        let refresh = !wasPaged && !startsPaged && carriedFraction == nil
-            && sameArticle && templateReady && (canSave || readerOwnsPosition)
-        forcedScrollRestore = !startsPaged && transfer != nil
-        readingMode = content.readingMode
-        pagePositionDirty = false
-        pages.pagination = nil
+        let refresh = articleID == content.id && templateReady && (canSave || readerOwnsPosition)
         readerOwnsPosition = false
         documentKey = key
         findReady = false
         findGeneration += 1
         articleID = content.id
         canSave = false
-        if !refresh { progress = transfer ?? 0 }
         restoreGeneration += 1
         pendingRestore = nil
         restoreRetryCount = 0
         restoreRetrying = false
         documentOwner = UUID().uuidString
-        #if os(iOS)
-        (web as? ReaderWebView)?.paged = startsPaged
-        #else
-        if startsPaged { installPageKeys() } else { removePageKeys() }
-        #endif
         let final = ImageVariants.finalWidth(paneWidth: paneWidth)
         let body = ArticleHTML.proxyImages(in: ArticleHTML.readerBody(html: content.html), baseURL: content.baseURL,
-                                           placeholderWidth: ImageVariants.placeholderWidth, finalWidth: final,
-                                           loadEagerly: startsPaged)
-        let wanted = template(fontSize: content.fontSize, dark: content.dark, embed: content.embed) + (startsPaged ? "|paged" : "")
-        let saved: SavedPosition = if let transfer {
-            .known(Self.fractionPosition(transfer))
-        } else {
-            refresh ? .known(nil) : waitingPosition ?? savedPosition(for: content.id)
-        }
-        let canSwap = !startsPaged && templateReady && loadedTemplate == wanted && content.embed == nil
+                                           placeholderWidth: ImageVariants.placeholderWidth, finalWidth: final)
+        let wanted = template(fontSize: content.fontSize, dark: content.dark, embed: content.embed)
+        let saved = refresh ? .known(nil) : savedPosition(for: content.id)
+        let canSwap = templateReady && loadedTemplate == wanted && content.embed == nil
         #if os(macOS)
         if !refresh, !(canSwap && saved.canStartAtTop) { web.isHidden = true }
         #else
@@ -312,7 +248,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             let interaction = interactionGeneration
             #if os(macOS)
             let inlineRestore: Bool
-            if case .known(let position?) = saved, position.isWorthRestoring || forcedScrollRestore {
+            if case .known(let position?) = saved, position.isWorthRestoring {
                 let interaction = interactionGeneration
                 if hasUsableNativeViewport {
                     inlineRestore = true
@@ -343,8 +279,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             pendingSaved = saved
             appearanceDark = content.dark
             load(template: wanted, document: ArticleHTML.document(body: body, fontSize: content.fontSize, dark: content.dark,
-                lead: content.lead, embed: content.embed, topInset: headHeight, readingMode: content.readingMode,
-                columnsPerSpread: content.columnsPerSpread, pagedTitle: content.pagedTitle, pagedMeta: content.pagedMeta))
+                                                                    lead: content.lead, embed: content.embed, topInset: headHeight))
         }
     }
 
@@ -395,19 +330,6 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     private func contentReady(generation: Int, saved: SavedPosition, keepScroll: Bool = false) {
         guard generation == restoreGeneration else { return }
-        if readingMode == .paged {
-            Task { [weak self] in
-                let position: ReadingPosition?
-                switch saved {
-                case .known(let value): position = value
-                case .loading(let task): position = await task.value
-                }
-                guard let self, generation == self.restoreGeneration else { return }
-                self.progress = position?.fraction ?? 0
-                self.restorePages(generation: generation)
-            }
-            return
-        }
         defer { findContentReady() }
         if keepScroll || readerOwnsPosition { canSave = true; return }
         scroll.offset = 0
@@ -434,101 +356,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     #endif
 
     func viewportDidResize() {
-        if viewportSize != web.bounds.size {
-            viewportSize = web.bounds.size
-            cancelPageTurn()
-        }
         attemptPendingRestore(resetRetries: !restoreRetrying)
     }
-
-    private func restorePages(generation: Int) {
-        let fraction = progress.isFinite ? min(1, max(0, progress)) : 0
-        web.evaluateJavaScript("myrssPages.configure(\(pageColumns)); myrssPages.restore(\(fraction))",
-                               in: nil, in: .defaultClient) { [weak self] result in
-            MainActor.assumeIsolated {
-                guard let self, generation == self.restoreGeneration else { return }
-                self.receivePages(try? result.get())
-                self.web.isHidden = false
-                self.findContentReady()
-            }
-        }
-    }
-
-    private func receivePages(_ value: Any?, moved: Bool = false) {
-        guard let values = value as? [Int], values.count == 3, values[1] == pageColumns else { return }
-        let pagination = ReaderPagination(totalPages: values[0], columnsPerSpread: values[1], spreadIndex: values[2])
-        if pages.pagination != pagination { pages.pagination = pagination }
-        canSave = true
-        if moved {
-            progress = pagination.progress
-            pagePositionDirty = true
-            scheduleSave()
-        }
-    }
-
-    private func cancelPageTurn() {
-        pageTurnTask?.cancel()
-        pageTurnTask = nil
-        pageTurn?.remove()
-        pageTurn = nil
-    }
-
-    func turnPage(_ direction: Int) {
-        guard readingMode == .paged, findReady, let pagination = pages.pagination, direction != 0 else { return }
-        let target = pagination.spreadIndex + (direction > 0 ? 1 : -1)
-        guard (0..<pagination.totalSpreads).contains(target) else { return }
-        cancelPageTurn()
-        pageTurnTask = Task { [weak self] in
-            guard let self else { return }
-            let old = await ReaderPageTurn.snapshot(web)
-            guard !Task.isCancelled else { return }
-            if let old { pageTurn = ReaderPageTurn(web: web, previous: old) }
-            _ = try? await web.callAsyncJavaScript(
-                "myrssPages.go(target); await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); return true",
-                arguments: ["target": target], in: nil, contentWorld: .defaultClient
-            )
-            guard !Task.isCancelled else { return }
-            if let old, let pageTurn {
-                let destination = ReaderPageTurn.reduceMotion ? nil : await ReaderPageTurn.snapshot(web)
-                guard !Task.isCancelled else { return }
-                let duration = pageTurn.animate(previous: old, destination: destination,
-                                                forward: direction > 0, spread: pagination.columnsPerSpread == 2)
-                try? await Task.sleep(for: duration)
-                guard !Task.isCancelled else { return }
-            }
-            pageTurn?.remove()
-            pageTurn = nil
-            pageTurnTask = nil
-        }
-    }
-
-    #if os(macOS)
-    private func installPageKeys() {
-        guard pageKeyMonitor == nil else { return }
-        pageKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            let consumed = MainActor.assumeIsolated {
-                guard let self, self.readingMode == .paged, self.findReady, !self.web.isHidden,
-                      let window = self.web.window, window.isKeyWindow, event.window === window,
-                      event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
-                if let input = window.firstResponder as? NSView, input is any NSTextInputClient,
-                   !input.isDescendant(of: self.web) { return false }
-                switch event.keyCode {
-                case 123, 116: self.turnPage(-1)
-                case 124, 121: self.turnPage(1)
-                case 49: self.turnPage(event.modifierFlags.contains(.shift) ? -1 : 1)
-                default: return false
-                }
-                return true
-            }
-            return consumed ? nil : event
-        }
-    }
-
-    private func removePageKeys() {
-        if let pageKeyMonitor { NSEvent.removeMonitor(pageKeyMonitor) }
-        pageKeyMonitor = nil
-    }
-    #endif
 
     private func attemptPendingRestore(resetRetries: Bool) {
         guard hasUsableNativeViewport, let pending = pendingRestore,
@@ -618,21 +447,10 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
                         blockIndex: s.first, blockOffset: s.offset, blockCount: s.tops.count, contentLength: s.length)
     }
 
-    private static func fractionPosition(_ fraction: Double) -> ReadingPosition {
-        ReadingPosition(fraction: fraction, blockIndex: 0, blockOffset: 0, blockCount: 0, contentLength: 0)
-    }
-
     /// Save where the reader is now. The script is queued before any later body swap, so it sees this article.
     func flushPosition(immediateSync: Bool = false, completion: (@MainActor () -> Void)? = nil) {
         trace("flush-request")
         saveTask?.cancel()
-        if readingMode == .paged {
-            guard pagePositionDirty, let id = articleID, let store = positions else { completion?(); return }
-            pagePositionDirty = false
-            persist(Self.fractionPosition(progress), id: id, store: store,
-                    immediateSync: immediateSync, completion: completion)
-            return
-        }
         guard canSave, hasUsableNativeViewport, let id = articleID, let store = positions else { completion?(); return }
         let owner = documentOwner
         // The result may arrive after apply advances the host. Match the DOM's owner at
@@ -644,24 +462,21 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             guard MainActor.assumeIsolated({ self.hasUsableNativeViewport }),
                   case .success(let value) = result, let snapshot = Self.parse(value),
                   snapshot.length > 0, snapshot.height > 0, snapshot.viewport > 0, snapshot.width > 0, snapshot.owner == owner else { MainActor.assumeIsolated { completion?() }; return }
-            MainActor.assumeIsolated {
-                self.trace("save", snapshot: snapshot, id: id)
-                self.persist(self.position(from: snapshot), id: id, store: store,
-                             immediateSync: immediateSync, completion: completion)
+            let position = MainActor.assumeIsolated { self.trace("save", snapshot: snapshot, id: id); return self.position(from: snapshot) }
+            Task {
+                await store.save(position, for: id)
+                await MainActor.run {
+                    if immediateSync {
+                        Task { @MainActor in
+                            await self.onPositionFlush?(id, position)
+                            completion?()
+                        }
+                    } else {
+                        self.onPositionSaved?(id, position)
+                        completion?()
+                    }
+                }
             }
-        }
-    }
-
-    private func persist(_ position: ReadingPosition, id: String, store: ReadingPositionStore,
-                         immediateSync: Bool, completion: (@MainActor () -> Void)?) {
-        Task {
-            await store.save(position, for: id)
-            if immediateSync {
-                await onPositionFlush?(id, position)
-            } else {
-                onPositionSaved?(id, position)
-            }
-            completion?()
         }
     }
 
@@ -677,7 +492,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     private func restore(_ saved: ReadingPosition?, generation: Int) {
         guard generation == restoreGeneration, !readerOwnsPosition else { return }
-        guard let saved, saved.isWorthRestoring || forcedScrollRestore else {
+        guard let saved, saved.isWorthRestoring else {
             #if os(iOS)
             // DOM scrollTo(0,0) on a body swap leaves UIKit at native offset zero,
             // underneath the reserved navigation/header overlay. An unread article starts at -inset.
@@ -828,12 +643,6 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         performFind("return myrssFind.search(query)", arguments: ["query": findRequest.query])
     }
 
-    private func revealPagedMatch(generation: Int) {
-        guard generation == findGeneration else { return }
-        cancelPageTurn()
-        run("myrssFind.reveal(0, 0)")
-    }
-
     private func performFind(_ script: String, arguments: [String: Any]) {
         let generation = findGeneration
         web.callAsyncJavaScript(
@@ -846,10 +655,6 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
                       case .success(let value) = result, let counts = value as? [Int], counts.count == 2 else { return }
                 self.findResult?(ReaderFindResult(current: counts[0], total: counts[1]))
                 if counts[1] > 0 {
-                    if self.readingMode == .paged {
-                        self.revealPagedMatch(generation: generation)
-                        return
-                    }
                     self.readerBeganScrolling()
                     let findClearance = ReaderFindBar.height + 8
                     #if os(macOS)
@@ -884,7 +689,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     #if os(iOS)
     @objc private func readerPanChanged(_ pan: UIPanGestureRecognizer) {
-        if readingMode == .scroll, pan.state == .began { readerBeganScrolling() }
+        if pan.state == .began { readerBeganScrolling() }
     }
     #endif
 
@@ -905,26 +710,12 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     }
 
     private func scrolled(_ offset: Double, _ maxOffset: Double?) {
-        guard readingMode == .scroll else { return }
-        if let maxOffset, maxOffset > 0, offset.isFinite { progress = min(1, max(0, offset / maxOffset)) }
         scroll.offset = offset
         onScroll(offset, maxOffset)
         scheduleSave()
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        if message.name == "readerPages" {
-            guard readingMode == .paged, let event = message.body as? [String: Any],
-                  event["owner"] as? String == documentOwner else { return }
-            switch event["action"] as? String {
-            case "layout": receivePages(event["value"])
-            case "moved": receivePages(event["value"], moved: true)
-            case "turn": if let direction = event["value"] as? Int { turnPage(direction) }
-            case "chrome": onCenterTap()
-            default: break
-            }
-            return
-        }
         if message.name == "readerImage", let source = message.body as? String {
             onImage(source)
             return
@@ -972,7 +763,6 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         if active, let content = lastContent, templateReady, appearanceDark != content.dark {
             run(ArticleHTML.appearanceScript(dark: content.dark))
             appearanceDark = content.dark
-            if readingMode == .paged { run("globalThis.myrssPages?.layout(); true") }
         }
     }
 
@@ -1007,11 +797,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             run(ArticleHTML.headHeightScript(headHeight))
             return
         }
-        if readingMode == .paged {
-            run(Self.installContentScripts + ";" + ReaderPaginationScript.install)
-        } else {
-            run(ArticleHTML.headHeightScript(headHeight) + ";" + Self.installContentScripts)
-        }
+        run(ArticleHTML.headHeightScript(headHeight) + ";" + Self.installContentScripts)
         contentReady(generation: restoreGeneration, saved: pendingSaved ?? .known(nil))
         pendingSaved = nil
     }
@@ -1048,15 +834,6 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 final class ReaderWebView: WKWebView {
     private var appliedTopInset = 0.0
     var onInsetChange: ((Double) -> Void)?
-    var paged = false {
-        didSet {
-            scrollView.isScrollEnabled = !paged
-            scrollView.bounces = !paged
-            scrollView.showsVerticalScrollIndicator = !paged
-            scrollView.showsHorizontalScrollIndicator = !paged
-            updateScrollInsets()
-        }
-    }
 
     override init(frame: CGRect, configuration: WKWebViewConfiguration) {
         super.init(frame: frame, configuration: configuration)
@@ -1096,8 +873,8 @@ final class ReaderWebView: WKWebView {
         let viewport = convert(bounds, to: window)
         let barBottom = window.bounds.minY + window.safeAreaInsets.top + navigationBarHeight
         let safeBottom = window.bounds.maxY - window.safeAreaInsets.bottom
-        let top = paged ? 0 : max(0, barBottom - viewport.minY)
-        let bottom = paged ? 0 : max(0, viewport.maxY - safeBottom)
+        let top = max(0, barBottom - viewport.minY)
+        let bottom = max(0, viewport.maxY - safeBottom)
         let topChanged = top != appliedTopInset
         guard topChanged || bottom != scrollView.contentInset.bottom else { return }
         let atStart = scrollView.contentOffset.y <= -appliedTopInset
