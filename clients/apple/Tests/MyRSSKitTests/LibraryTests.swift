@@ -97,6 +97,70 @@ struct LibraryTests {
         #expect(model.subscriptions.map(\.groupId) == [nil, "system"])
     }
 
+    @Test func batchMoveFiltersIDsPreservesOrderAndPersistsSnapshot() async {
+        let groups = #"{"items":[{"id":"system","name":"GitHub 热门","managed":true},{"id":"user","name":"技术"}]}"#
+        let subscriptions = [
+            subscriptionJSON(id: "first", group: nil),
+            subscriptionJSON(id: "second", group: nil),
+            subscriptionJSON(id: "already", group: "user"),
+            subscriptionJSON(id: "managed", group: "system", managed: true),
+        ].joined(separator: ",")
+        let fixture = HTTPFixture { request in
+            if request.httpMethod == "PATCH", let id = request.url?.lastPathComponent {
+                let body = request.httpBody.flatMap { String(data: $0, encoding: .utf8) }
+                return json(200, subscriptionJSON(id: id, group: body == #"{"group_id":"user"}"# ? "user" : nil))
+            }
+            if request.url?.path == "/api/v1/groups" { return json(200, groups) }
+            return json(200, "{\"items\":[\(subscriptions)]}")
+        }
+        defer { fixture.close() }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let model = LibraryModel(client: fixture.client, offlineStore: store)
+        await model.load()
+
+        #expect(!(await model.moveSubscriptions(ids: ["first", "second"], toGroupId: "system")))
+        fixture.client.requests.isOnline = false
+        #expect(!(await model.moveSubscriptions(ids: ["first"], toGroupId: "user")))
+        fixture.client.requests.isOnline = true
+        #expect(await model.moveSubscriptions(ids: ["second", "managed", "first", "second", "missing", "already"],
+                                             toGroupId: "user"))
+        #expect(model.subscriptions.map(\.groupId) == ["user", "user", "user", "system"])
+        #expect(await model.moveSubscriptions(ids: ["first", "second"], toGroupId: nil))
+        #expect(model.subscriptions.map(\.groupId) == [nil, nil, "user", "system"])
+        #expect(await store.loadLibrarySnapshot()?.subscriptions == model.subscriptions)
+
+        let patches = fixture.requests.filter { $0.httpMethod == "PATCH" }
+        #expect(patches.compactMap { $0.url?.lastPathComponent } == ["second", "first", "first", "second"])
+        #expect(patches.compactMap { $0.httpBody.flatMap { String(data: $0, encoding: .utf8) } }
+                == [#"{"group_id":"user"}"#, #"{"group_id":"user"}"#, #"{"group_id":null}"#, #"{"group_id":null}"#])
+    }
+
+    @Test func batchMovePersistsSuccessfulPatchesAndSurfacesFailure() async {
+        let fixture = HTTPFixture { request in
+            if request.httpMethod == "PATCH", let id = request.url?.lastPathComponent {
+                if id == "fails" { return json(409, problem(409, code: "conflict", detail: "Move failed")) }
+                return json(200, subscriptionJSON(id: id, group: "group-1"))
+            }
+            if request.url?.path == "/api/v1/groups" { return json(200, testGroupsJSON) }
+            let subs = ["first", "fails", "last"].map { subscriptionJSON(id: $0, group: nil) }.joined(separator: ",")
+            return json(200, "{\"items\":[\(subs)]}")
+        }
+        defer { fixture.close() }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let model = LibraryModel(client: fixture.client, offlineStore: store)
+        await model.load()
+
+        #expect(!(await model.moveSubscriptions(ids: ["first", "fails", "last"], toGroupId: "group-1")))
+        #expect(model.message?.contains("Move failed") == true)
+        #expect(model.subscriptions.map(\.groupId) == ["group-1", nil, "group-1"])
+        #expect(await store.loadLibrarySnapshot()?.subscriptions == model.subscriptions)
+        #expect(!model.isMutating)
+    }
+
     @Test func createdGroupCanBeUsedToRetryAFailedMove() async throws {
         let attempts = RequestCounter()
         let fixture = HTTPFixture { request in
@@ -132,7 +196,99 @@ struct LibraryTests {
         #expect(SubscriptionDragPayload.subscriptionId(from: "sub-1") == nil)
         #expect(SubscriptionDragPayload.subscriptionId(from: "text myrss-subscription:sub-1") == nil)
     }
+
+    @Test func subscriptionDragPayloadRoundTripsSingleAndMultipleOpaqueIDs() {
+        let ids = ["sub-2", "中文,:\"sub\""]
+        #expect(SubscriptionDragPayload.encode(ids: ["sub-1"]) == SubscriptionDragPayload.encode(id: "sub-1"))
+        #expect(SubscriptionDragPayload.subscriptionIDs(from: SubscriptionDragPayload.encode(id: "sub-1")) == ["sub-1"])
+        #expect(SubscriptionDragPayload.subscriptionIDs(from: SubscriptionDragPayload.encode(ids: ids)) == ids)
+        #expect(SubscriptionDragPayload.subscriptionIDs(from: #"myrss-subscriptions:[""]"#) == nil)
+        #expect(SubscriptionDragPayload.subscriptionIDs(from: "myrss-subscriptions:[]") == nil)
+    }
     #endif
+
+    @Test func flatSidebarRowsFollowExpandedTreeAndChangeIdentityWhenMoved() throws {
+        let groups = [
+            FeedGroup(id: "closed", name: "Zebra", parentId: nil),
+            FeedGroup(id: "root", name: "Apple", parentId: nil),
+            FeedGroup(id: "nested", name: "Books", parentId: "root"),
+            FeedGroup(id: "hidden", name: "Hidden", parentId: "closed"),
+        ]
+        let grouped = try makeSubscription(id: "grouped", group: "root")
+        let nested = try makeSubscription(id: "nested", group: "nested")
+        let hidden = try makeSubscription(id: "invisible", group: "closed")
+        let ungrouped = try makeSubscription(id: "moving", group: nil)
+        let subscriptions = [grouped, nested, hidden, ungrouped]
+        let expanded: Set<String> = ["root", "nested"]
+        let rows = SidebarRowBuilder.rows(groups: groups, subscriptions: subscriptions, expandedGroupIDs: expanded)
+        #expect(rows.map(\.id) == [
+            .group("root"), .group("nested"), .subscription(parentID: "nested", id: "nested"),
+            .subscription(parentID: "root", id: "grouped"), .group("closed"), .subscription(parentID: nil, id: "moving"),
+        ])
+        #expect(rows.map(\.depth) == [0, 1, 2, 1, 0, 0])
+        #expect(Set(rows.map(\.id)).count == rows.count)
+
+        let moved = try makeSubscription(id: ungrouped.id, group: "root")
+        let after = SidebarRowBuilder.rows(groups: groups, subscriptions: [grouped, nested, hidden, moved],
+                                           expandedGroupIDs: expanded)
+        #expect(after.map(\.id) == [
+            .group("root"), .group("nested"), .subscription(parentID: "nested", id: "nested"),
+            .subscription(parentID: "root", id: "grouped"), .subscription(parentID: "root", id: "moving"), .group("closed"),
+        ])
+        #expect(Set(after.map(\.id)).count == after.count)
+        #expect(!after.contains { $0.id == rows.last?.id })
+    }
+
+    @Test func shiftSelectionUsesVisibleOrdinaryOrderInBothDirections() throws {
+        let subscriptions = try [
+            makeSubscription(id: "first", group: nil),
+            makeSubscription(id: "managed", group: nil, managed: true),
+            makeSubscription(id: "second", group: nil),
+            makeSubscription(id: "third", group: nil),
+        ]
+        let rows = SidebarRowBuilder.rows(groups: [], subscriptions: subscriptions, expandedGroupIDs: [])
+        let ordinary = SidebarRow.ordinarySubscriptionIDs(in: rows)
+        var selection = SidebarMultiSelection()
+
+        selection.shiftClick(subscriptionID: "third", visibleOrdinaryIDs: ordinary, currentSubscriptionID: "first")
+        #expect(selection.selectedSubscriptionIDs == ["first", "second", "third"])
+        #expect(selection.anchorSubscriptionID == "first")
+
+        selection.normalClick(subscriptionID: "third")
+        selection.shiftClick(subscriptionID: "second", visibleOrdinaryIDs: ordinary, currentSubscriptionID: nil)
+        #expect(selection.selectedSubscriptionIDs == ["second", "third"])
+        #expect(selection.anchorSubscriptionID == "third")
+
+        selection.clear()
+        selection.shiftClick(subscriptionID: "second", visibleOrdinaryIDs: ordinary, currentSubscriptionID: "managed")
+        #expect(selection.selectedSubscriptionIDs == ["second"])
+        #expect(selection.anchorSubscriptionID == "second")
+    }
+
+    @Test func commandSelectionSeedsActiveSubscriptionAndTracksToggleAnchor() {
+        let ordinary = ["first", "second", "third"]
+        var selection = SidebarMultiSelection()
+        selection.normalClick(subscriptionID: "first")
+        selection.commandClick(subscriptionID: "second", visibleOrdinaryIDs: ordinary, currentSubscriptionID: "first")
+        #expect(selection.selectedSubscriptionIDs == ["first", "second"])
+        #expect(selection.anchorSubscriptionID == "second")
+        selection.commandClick(subscriptionID: "first", visibleOrdinaryIDs: ordinary, currentSubscriptionID: "first")
+        #expect(selection.selectedSubscriptionIDs == ["second"])
+        #expect(selection.anchorSubscriptionID == "first")
+        selection.commandClick(subscriptionID: "second", visibleOrdinaryIDs: ordinary, currentSubscriptionID: "first")
+        selection.commandClick(subscriptionID: "third", visibleOrdinaryIDs: ordinary, currentSubscriptionID: "first")
+        #expect(selection.selectedSubscriptionIDs == ["third"])
+        #expect(selection.anchorSubscriptionID == "third")
+        selection.commandClick(subscriptionID: "managed", visibleOrdinaryIDs: ordinary, currentSubscriptionID: "first")
+        #expect(selection.selectedSubscriptionIDs == ["third"])
+        selection.retainVisibleSubscriptions(["second"])
+        #expect(selection.selectedSubscriptionIDs.isEmpty)
+        #expect(selection.anchorSubscriptionID == nil)
+    }
+
+    private func makeSubscription(id: String, group: String?, managed: Bool = false) throws -> Subscription {
+        try JSONCoding.decoder().decode(Subscription.self, from: Data(subscriptionJSON(id: id, group: group, managed: managed).utf8))
+    }
 
     @Test func subscriptionsFollowEveryCursorAndKeepFilters() async throws {
         let fixture = HTTPFixture { request in

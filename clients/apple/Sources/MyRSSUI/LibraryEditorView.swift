@@ -7,6 +7,7 @@ struct LibraryEditorView: View {
     let request: LibraryEditor
     let library: LibraryModel
     let jobs: JobsModel
+    let onMove: () -> Void
     @State private var name = ""
     @State private var feedURL = ""
     @State private var groupId: String?
@@ -120,15 +121,20 @@ struct LibraryEditorView: View {
             } else { success = false }
         case .subscription(let subscription):
             success = await library.updateSubscription(id: subscription.id, title: name, groupId: groupId, paused: paused)
-        case .newGroup(_, let subscriptionId?):
+        case .newGroup(_, let ids) where !ids.isEmpty:
             if createdGroupId == nil {
                 guard let group = await library.createGroup(name: name, parentId: groupId) else { return }
                 createdGroupId = group.id
             }
             // The group is already on the server if the move fails. Retry the move alone.
             guard let createdGroupId else { return }
-            success = await library.moveSubscription(id: subscriptionId, toGroupId: createdGroupId)
-        case .newGroup(_, nil):
+            if ids.count == 1, let id = ids.first {
+                success = await library.moveSubscription(id: id, toGroupId: createdGroupId)
+            } else {
+                success = await library.moveSubscriptions(ids: ids, toGroupId: createdGroupId)
+            }
+            if success { onMove() }
+        case .newGroup:
             success = await library.addGroup(name: name, parentId: groupId)
         case .group(let group):
             success = await library.updateGroup(id: group.id, name: name, parentId: groupId)

@@ -2,22 +2,24 @@ import MyRSSKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-#if os(iOS)
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
 import UIKit
 #endif
 
 enum LibraryEditor: Identifiable {
     case newSubscription
     case subscription(Subscription)
-    case newGroup(parentId: String? = nil, movingSubscriptionId: String? = nil)
+    case newGroup(parentId: String? = nil, movingSubscriptionIds: [String] = [])
     case group(FeedGroup)
 
     var id: String {
         switch self {
         case .newSubscription: return "new-subscription"
         case .subscription(let item): return "subscription-" + item.id
-        case .newGroup(_, let subscriptionId?): return "new-group-for-" + subscriptionId
-        case .newGroup(let parent, nil): return "new-group-" + (parent ?? "root")
+        case .newGroup(let parent, let ids):
+            return "new-group-" + (ids.first ?? parent ?? "root")
         case .group(let group): return "group-" + group.id
         }
     }
@@ -45,6 +47,7 @@ struct MainView: View {
     #if os(macOS)
     @State private var articleSelection: String?
     @State private var selection: LibrarySelection?
+    @State private var sidebarSelection = SidebarMultiSelection()
     @State private var navigationHistory = NavigationHistory<MacNavigationEntry>()
     @State private var isReplayingHistory = false
     #else
@@ -108,7 +111,11 @@ struct MainView: View {
         navigation
             .safeAreaInset(edge: .bottom, spacing: 0) { messages }
             .sheet(item: $editor) { request in
-                LibraryEditorView(request: request, library: library, jobs: jobs)
+                LibraryEditorView(request: request, library: library, jobs: jobs, onMove: {
+                    #if os(macOS)
+                    sidebarSelection.clear()
+                    #endif
+                })
             }
             .sheet(isPresented: $showJobs) { JobsView(jobs: jobs, library: library) }
             .fileImporter(isPresented: $showImport, allowedContentTypes: importTypes) { result in
@@ -133,6 +140,7 @@ struct MainView: View {
                             : await library.deleteSubscription(id: item.id)
                         if success {
                             #if os(macOS)
+                            sidebarSelection.clear()
                             selection = .all
                             #else
                             if UIDevice.current.userInterfaceIdiom == .pad { validateSelectionAfterLibraryLoad() }
@@ -308,16 +316,135 @@ struct MainView: View {
     }
     #endif
 
-    private var listSelection: Binding<LibrarySelection?>? {
-        #if os(macOS)
-        $selection
-        #else
-        nil
-        #endif
+    #if os(macOS)
+    private func libraryList() -> some View {
+        let rows = SidebarRowBuilder.rows(groups: library.groups, subscriptions: library.subscriptions,
+                                          expandedGroupIDs: Set(library.groups.map(\.id)).subtracting(preferences.collapsedGroupIDs))
+        let ordinaryIDs = SidebarRow.ordinarySubscriptionIDs(in: rows)
+        let selectedIDs = ordinaryIDs.filter(sidebarSelection.selectedSubscriptionIDs.contains)
+
+        return List {
+            macScopeRow(.all) {
+                Label { HStack { Text("全部订阅"); Spacer(); UnreadCount(count: library.unreadCount) } }
+                    icon: { Image(systemName: "tray.full") }
+            }
+            .listRowBackground(sidebarBackground(active: (selection ?? .all) == .all))
+            macScopeRow(.starred) { Label("收藏", systemImage: "star") }
+                .listRowBackground(sidebarBackground(active: selection == .starred))
+            Section {
+                // Every visible row is a sibling. A moved subscription gets a
+                // new identity from its destination instead of changing outline levels.
+                ForEach(rows) { row in
+                    switch row.kind {
+                    case .group(let group):
+                        macGroupRow(group, depth: row.depth)
+                    case .subscription(let subscription):
+                        let isBatchSelected = selectedIDs.contains(subscription.id)
+                        let active = selection == .subscription(subscription.id)
+                        SubscriptionLink(subscription: subscription, library: library, landscape: false,
+                                         edit: { editor = $0 },
+                                         remove: { deletion = LibraryDeletion(id: subscription.id, name: subscription.displayTitle, isGroup: false) },
+                                         depth: row.depth, isSelected: isBatchSelected || (selectedIDs.isEmpty && active),
+                                         batchIDs: isBatchSelected ? selectedIDs : [],
+                                         activate: { selectSubscription(subscription, visibleOrdinaryIDs: ordinaryIDs) },
+                                         clearBatch: { sidebarSelection.clear() })
+                            .listRowBackground(sidebarBackground(active: active, batch: isBatchSelected))
+                    }
+                }
+            } header: {
+                groupsHeader
+            }
+            libraryStatus
+        }
+        .navigationTitle("myrss")
+        .refreshable { await sync() }
+        .onChange(of: ordinaryIDs) { _, ids in sidebarSelection.retainVisibleSubscriptions(ids) }
+        .background {
+            if !sidebarSelection.selectedSubscriptionIDs.isEmpty {
+                SidebarEscapeHandler { sidebarSelection.clear() }
+            }
+        }
     }
 
+    private func sidebarBackground(active: Bool, batch: Bool = false) -> Color {
+        if batch { return .accentColor.opacity(0.24) }
+        if active && sidebarSelection.selectedSubscriptionIDs.isEmpty { return .accentColor.opacity(0.14) }
+        return .clear
+    }
+
+    private func macScopeRow<Content: View>(_ scope: LibrarySelection, @ViewBuilder label: () -> Content) -> some View {
+        Button {
+            sidebarSelection.clear()
+            selection = scope
+        } label: {
+            label()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(((selection ?? .all) == scope && sidebarSelection.selectedSubscriptionIDs.isEmpty) ? .isSelected : [])
+    }
+
+    private func macGroupRow(_ group: FeedGroup, depth: Int) -> some View {
+        let isExpanded = preferences.isGroupExpanded(group.id)
+        let canOrganize = connection.requests.isOnline && !library.isMutating && !group.managed
+        return HStack(spacing: 4) {
+            Button {
+                withAnimation { preferences.setGroupExpanded(group.id, !isExpanded) }
+            } label: {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(group.name)
+            .accessibilityValue(isExpanded ? Text("展开") : Text("折叠"))
+            macScopeRow(.group(group.id)) {
+                Label(group.name, systemImage: "folder").lineLimit(1)
+            }
+        }
+        .padding(.leading, CGFloat(depth) * 16)
+        .modifier(SubscriptionDropTarget(library: library, groupId: group.id, isEnabled: canOrganize,
+                                         acceptsSubscriptions: !group.managed,
+                                         onDrop: {
+            sidebarSelection.clear()
+            if !isExpanded { preferences.setGroupExpanded(group.id, true) }
+        }))
+        .contextMenu {
+            if !group.managed {
+                Button("新建子分组") { editor = .newGroup(parentId: group.id) }
+                    .disabled(!canOrganize)
+                Button("编辑") { editor = .group(group) }
+                    .disabled(!canOrganize)
+                Button("删除", role: .destructive) {
+                    deletion = LibraryDeletion(id: group.id, name: group.name, isGroup: true)
+                }
+                .disabled(!canOrganize)
+            }
+        }
+        .listRowBackground(sidebarBackground(active: selection == .group(group.id)))
+    }
+
+    private func selectSubscription(_ subscription: Subscription, visibleOrdinaryIDs: [String]) {
+        let modifiers = NSApp.currentEvent?.modifierFlags ?? []
+        let currentID: String?
+        if case .subscription(let id) = selection { currentID = id } else { currentID = nil }
+        if !subscription.managed && modifiers.contains(.shift) {
+            sidebarSelection.shiftClick(subscriptionID: subscription.id, visibleOrdinaryIDs: visibleOrdinaryIDs,
+                                        currentSubscriptionID: currentID)
+        } else if !subscription.managed && modifiers.contains(.command) {
+            sidebarSelection.commandClick(subscriptionID: subscription.id, visibleOrdinaryIDs: visibleOrdinaryIDs,
+                                          currentSubscriptionID: currentID)
+        } else {
+            sidebarSelection.normalClick(subscriptionID: subscription.managed ? nil : subscription.id)
+            selection = .subscription(subscription.id)
+        }
+    }
+    #else
     private func libraryList(landscape: Bool = false) -> some View {
-        List(selection: listSelection) {
+        List {
             LibraryScopeLink(selection: .all, landscape: landscape) {
                 Label { HStack { Text("全部订阅"); Spacer(); UnreadCount(count: library.unreadCount) } }
                     icon: { Image(systemName: "tray.full") }
@@ -328,22 +455,42 @@ struct MainView: View {
                     LibraryGroupBranch(node: node, library: library, preferences: preferences, landscape: landscape,
                                        edit: { editor = $0 }, remove: { deletion = $0 })
                 }
-                ForEach(library.subscriptions(in: nil)) { subscription in subscriptionLink(subscription, landscape: landscape) }
+                ForEach(library.subscriptions(in: nil)) { subscription in
+                    SubscriptionLink(subscription: subscription, library: library, landscape: landscape,
+                                     edit: { editor = $0 },
+                                     remove: { deletion = LibraryDeletion(id: subscription.id, name: subscription.displayTitle, isGroup: false) })
+                }
             } header: {
                 groupsHeader
             }
-            if library.subscriptions.isEmpty && library.groups.isEmpty && !library.isLoading {
-                Text(library.isIncomplete ? "订阅加载失败，请重试。" : "暂无订阅，请添加订阅或导入 OPML。")
-                    .foregroundStyle(.secondary)
-            }
-            if library.isLoading { ProgressView("正在加载订阅…") }
+            libraryStatus
         }
         .navigationTitle("myrss")
         .refreshable { await sync() }
     }
+    #endif
+
+    @ViewBuilder private var libraryStatus: some View {
+        if library.subscriptions.isEmpty && library.groups.isEmpty && !library.isLoading {
+            Text(library.isIncomplete ? "订阅加载失败，请重试。" : "暂无订阅，请添加订阅或导入 OPML。")
+                .foregroundStyle(.secondary)
+        }
+        if library.isLoading { ProgressView("正在加载订阅…") }
+    }
 
     private var groupsHeader: some View {
         let canOrganize = connection.requests.isOnline && !library.isMutating
+        #if os(macOS)
+        return Text("分组与订阅")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .contextMenu {
+                Button("新建分组", systemImage: "folder.badge.plus") { editor = .newGroup() }
+                    .disabled(!canOrganize)
+            }
+            .modifier(SubscriptionDropTarget(library: library, groupId: nil, isEnabled: canOrganize,
+                                             onDrop: { sidebarSelection.clear() }))
+        #else
         return HStack {
             Text("分组与订阅")
             Spacer()
@@ -356,8 +503,6 @@ struct MainView: View {
             .help("新建分组")
             .disabled(!canOrganize)
         }
-        #if os(macOS)
-        .modifier(SubscriptionDropTarget(library: library, groupId: nil, isEnabled: canOrganize))
         #endif
     }
 
@@ -372,12 +517,6 @@ struct MainView: View {
             #if os(iOS)
             .toolbar { mainToolbar }
             #endif
-    }
-
-    private func subscriptionLink(_ subscription: Subscription, landscape: Bool) -> some View {
-        SubscriptionLink(subscription: subscription, library: library, landscape: landscape,
-                         edit: { editor = $0 },
-                         remove: { deletion = LibraryDeletion(id: subscription.id, name: subscription.displayTitle, isGroup: false) })
     }
 
     private func sync() async {
@@ -439,6 +578,7 @@ struct MainView: View {
         let resolvedEntry = MacNavigationEntry(selection: resolvedSelection,
                                                articleId: resolvedSelection == entry.selection ? entry.articleId : nil)
         isReplayingHistory = true
+        sidebarSelection.clear()
         selection = resolvedEntry.selection
         articleSelection = resolvedEntry.articleId
         if resolvedEntry != entry { navigationHistory.replaceCurrent(with: resolvedEntry) }
@@ -470,6 +610,7 @@ struct MainView: View {
             if library.subscriptions.contains(where: { $0.id == id }) { return }
         }
         #if os(macOS)
+        sidebarSelection.clear()
         selection = .all
         #else
         mobileNavigation.fallBackToAll()
@@ -546,6 +687,7 @@ struct MainView: View {
                     if let id = library.duplicateSubscriptionId {
                         Button("查看已有订阅") {
                             #if os(macOS)
+                            sidebarSelection.clear()
                             selection = .subscription(id)
                             #else
                             mobileNavigation.showScope(.subscription(id))
@@ -573,21 +715,18 @@ struct MainView: View {
     }
 }
 
+#if os(iOS)
 private struct LibraryScopeLink<Label: View>: View {
     let selection: LibrarySelection
     let landscape: Bool
     @ViewBuilder let label: () -> Label
 
     var body: some View {
-        #if os(iOS)
         if landscape {
             NavigationLink(value: selection, label: label)
         } else {
             NavigationLink(value: MobileRoute.scope(selection), label: label)
         }
-        #else
-        NavigationLink(value: selection, label: label)
-        #endif
     }
 }
 
@@ -622,9 +761,6 @@ private struct LibraryGroupBranch: View {
                 Label(node.group.name, systemImage: "folder")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-                #if os(macOS)
-                .modifier(SubscriptionDropTarget(library: library, groupId: node.id, isEnabled: canOrganize && !node.group.managed))
-                #endif
                 .contextMenu {
                     if !node.group.managed {
                         Button("新建子分组") { edit(.newGroup(parentId: node.id)) }
@@ -651,6 +787,8 @@ private struct LibraryGroupBranch: View {
     }
 }
 
+#endif
+
 struct SubscriptionLink: View {
     @Environment(ConnectionModel.self) private var connection
     let subscription: Subscription
@@ -658,6 +796,13 @@ struct SubscriptionLink: View {
     let landscape: Bool
     let edit: (LibraryEditor) -> Void
     let remove: () -> Void
+    #if os(macOS)
+    let depth: Int
+    let isSelected: Bool
+    let batchIDs: [String]
+    let activate: () -> Void
+    let clearBatch: () -> Void
+    #endif
 
     var body: some View {
         link
@@ -677,38 +822,68 @@ struct SubscriptionLink: View {
     }
 
     @ViewBuilder private var link: some View {
-        let row = LibraryScopeLink(selection: .subscription(subscription.id), landscape: landscape) {
-            SubscriptionRow(subscription: subscription)
-        }
         #if os(macOS)
+        let row = Button(action: activate) {
+            SubscriptionRow(subscription: subscription)
+                .padding(.leading, CGFloat(depth) * 16)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         if !subscription.managed && connection.requests.isOnline {
-            row.draggable(SubscriptionDragPayload.encode(id: subscription.id))
+            if isBatchMove {
+                row.draggable(SubscriptionDragPayload.encode(ids: batchIDs)) {
+                    Label("移动 \(batchIDs.count) 个订阅", systemImage: "folder")
+                        .padding(8)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                }
+            } else {
+                row.draggable(SubscriptionDragPayload.encode(id: subscription.id))
+            }
         } else {
             row
         }
         #else
+        let row = LibraryScopeLink(selection: .subscription(subscription.id), landscape: landscape) {
+            SubscriptionRow(subscription: subscription)
+        }
         row
         #endif
     }
 
+    private var isBatchMove: Bool { moveIDs.count > 1 }
+
+    private var moveIDs: [String] {
+        #if os(macOS)
+        if batchIDs.count > 1 { return batchIDs }
+        #endif
+        return [subscription.id]
+    }
+
     private var moveMenu: some View {
-        Menu("移动到分组", systemImage: "folder") {
+        Menu {
             ForEach(moveDestinations, id: \.group.id) { destination in
                 Button { move(to: destination.group.id) } label: {
-                    if destination.group.id == subscription.groupId {
+                    if !isBatchMove && destination.group.id == subscription.groupId {
                         Label(destination.path, systemImage: "checkmark")
                     } else {
                         Text(destination.path)
                     }
                 }
             }
-            if subscription.groupId != nil {
+            if isBatchMove || subscription.groupId != nil {
                 Divider()
                 Button("移出分组（未分组）", systemImage: "tray") { move(to: nil) }
             }
             Divider()
             Button("新建分组…", systemImage: "folder.badge.plus") {
-                edit(.newGroup(movingSubscriptionId: subscription.id))
+                edit(.newGroup(movingSubscriptionIds: moveIDs))
+            }
+        } label: {
+            if isBatchMove {
+                Label("移动已选 \(moveIDs.count) 个订阅到分组", systemImage: "folder")
+            } else {
+                Label("移动到分组", systemImage: "folder")
             }
         }
         .disabled(!connection.requests.isOnline || library.isMutating)
@@ -729,6 +904,14 @@ struct SubscriptionLink: View {
     }
 
     private func move(to groupId: String?) {
+        #if os(macOS)
+        if isBatchMove {
+            let ids = moveIDs
+            clearBatch()
+            Task { await library.moveSubscriptions(ids: ids, toGroupId: groupId) }
+            return
+        }
+        #endif
         Task { await library.moveSubscription(id: subscription.id, toGroupId: groupId) }
     }
 
@@ -741,13 +924,56 @@ struct SubscriptionLink: View {
 #if os(macOS)
 enum SubscriptionDragPayload {
     private static let prefix = "myrss-subscription:"
+    private static let batchPrefix = "myrss-subscriptions:"
 
     static func encode(id: String) -> String { prefix + id }
+
+    static func encode(ids: [String]) -> String {
+        if ids.count == 1, let id = ids.first { return encode(id: id) }
+        let data = (try? JSONEncoder().encode(ids)) ?? Data()
+        return batchPrefix + String(decoding: data, as: UTF8.self)
+    }
 
     static func subscriptionId(from payload: String) -> String? {
         guard payload.hasPrefix(prefix) else { return nil }
         let id = payload.dropFirst(prefix.count)
         return id.isEmpty ? nil : String(id)
+    }
+
+    static func subscriptionIDs(from payload: String) -> [String]? {
+        if let id = subscriptionId(from: payload) { return [id] }
+        guard payload.hasPrefix(batchPrefix),
+              let ids = try? JSONDecoder().decode([String].self, from: Data(payload.dropFirst(batchPrefix.count).utf8)),
+              !ids.isEmpty, ids.allSatisfy({ !$0.isEmpty }) else { return nil }
+        return ids
+    }
+}
+
+private struct SidebarEscapeHandler: NSViewRepresentable {
+    let clear: () -> Void
+
+    func makeNSView(context: Context) -> Monitor { Monitor() }
+    func updateNSView(_ view: Monitor, context: Context) { view.clear = clear }
+
+    final class Monitor: NSView {
+        var clear: (() -> Void)?
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard newWindow != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                if let self, let window = self.window, event.window === window,
+                   event.keyCode == 53, event.modifierFlags.intersection([.shift, .command, .control, .option]).isEmpty {
+                    self.clear?()
+                }
+                return event
+            }
+        }
     }
 }
 
@@ -755,21 +981,26 @@ private struct SubscriptionDropTarget: ViewModifier {
     let library: LibraryModel
     let groupId: String?
     let isEnabled: Bool
+    var acceptsSubscriptions = true
+    let onDrop: () -> Void
     @State private var isTargeted = false
 
     func body(content: Content) -> some View {
-        if isEnabled {
+        if acceptsSubscriptions {
             content
                 .contentShape(Rectangle())
-                .background(isTargeted ? Color.accentColor.opacity(0.14) : .clear,
+                .background(isEnabled && isTargeted ? Color.accentColor.opacity(0.14) : .clear,
                             in: RoundedRectangle(cornerRadius: 5))
                 .dropDestination(for: String.self) { items, _ in
-                    guard items.count == 1, let item = items.first,
-                          let id = SubscriptionDragPayload.subscriptionId(from: item),
-                          let subscription = library.subscriptions.first(where: { $0.id == id }),
-                          !subscription.managed, subscription.groupId != groupId else { return false }
                     isTargeted = false
-                    Task { await library.moveSubscription(id: id, toGroupId: groupId) }
+                    guard isEnabled, !library.isMutating, items.count == 1, let item = items.first,
+                          let ids = SubscriptionDragPayload.subscriptionIDs(from: item) else { return false }
+                    let dragged = Set(ids)
+                    guard library.subscriptions.contains(where: {
+                        dragged.contains($0.id) && !$0.managed && $0.groupId != groupId
+                    }) else { return false }
+                    onDrop()
+                    Task { await library.moveSubscriptions(ids: ids, toGroupId: groupId) }
                     return true
                 } isTargeted: { isTargeted = $0 }
         } else {
