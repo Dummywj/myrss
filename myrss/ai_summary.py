@@ -7,7 +7,7 @@ from lxml import html
 from sqlalchemy.orm import Session
 
 from myrss.db import engine
-from myrss.models import Article
+from myrss.models import COLUMN_LESSON_CONTENT_TYPE, Article
 from myrss.translation import BudgetExceeded, budgeted_request, request_batch_haiku
 from myrss.zh_spacing import space_zh_html
 
@@ -33,7 +33,7 @@ def validate_summary(value, source):
 def ensure_ai_summary(ident, force=False):
     with Session(engine()) as db:
         article = db.get(Article, ident)
-        if article is None or not article.content_html_zh:
+        if article is None or article.content_type == COLUMN_LESSON_CONTENT_TYPE or not article.content_html_zh:
             return "unavailable"
         if article.ai_summary_html and not force:
             return "done"

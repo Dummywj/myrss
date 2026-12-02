@@ -22,7 +22,15 @@ from sqlalchemy.orm import Session
 
 from myrss.config import settings
 from myrss.db import engine
-from myrss.models import Article, FeedTask, Job, JobItem, TranslationBudget, TranslationRun
+from myrss.models import (
+    COLUMN_LESSON_CONTENT_TYPE,
+    Article,
+    FeedTask,
+    Job,
+    JobItem,
+    TranslationBudget,
+    TranslationRun,
+)
 from myrss.schedule import latest_slot
 from myrss.translation_dom import MARKER, prepare, render, validate_markers
 from myrss.translation_dom import fingerprint as dom_fingerprint
@@ -205,7 +213,7 @@ def ensure_title(ident, key, sender=None):
     with Session(engine()) as db:
         article = db.get(Article, ident)
         title = article.title
-        if not english_title(title) or article.title_zh:
+        if article.content_type == COLUMN_LESSON_CONTENT_TYPE or not english_title(title) or article.title_zh:
             return "done"
     try:
         translated = translate_titles([title], key, sender)[0]
@@ -241,6 +249,8 @@ def summary_source(article):
 
 def needs_summary(article):
     """Use article prose (falling back to summary), never its headline, for language."""
+    if getattr(article, "content_type", None) == COLUMN_LESSON_CONTENT_TYPE:
+        return False
     source = summary_source(article)
     if not source:
         return False
@@ -708,6 +718,12 @@ def translate_document(blocks, key, title, sender=None):
 
 
 def detail_translation(article):
+    if article.content_type == COLUMN_LESSON_CONTENT_TYPE:
+        return {
+            "translation": None,
+            "content_html_zh": article.content_html_zh,
+            "title_zh": article.title_zh,
+        }
     cached = article.translation
     if not cached or cached.get("fingerprint") != dom_fingerprint(article.content_html):
         return {"translation": None, "content_html_zh": None,
@@ -735,7 +751,9 @@ def run_translation(run_id, limit, feed_id=None, key=None):
         lock.commit()
         try:
             with Session(engine()) as db:
-                query = select(Article.id).order_by(Article.first_seen_at.desc(), Article.id)
+                query = select(Article.id).where(
+                    Article.content_type.is_distinct_from(COLUMN_LESSON_CONTENT_TYPE)
+                ).order_by(Article.first_seen_at.desc(), Article.id)
                 if feed_id:
                     from myrss.models import ArticleFeed
 
@@ -863,6 +881,8 @@ def translate_one(ident, key, sender=None):
         return title_state
     with Session(engine()) as db:
         article = db.get(Article, ident)
+        if article.content_type == COLUMN_LESSON_CONTENT_TYPE:
+            return "skipped"
         _, blocks, _ = prepare(article.content_html)
         content, title = article.content_html, article.title
         fingerprint = dom_fingerprint(content)
@@ -908,6 +928,9 @@ def redo(idents, backup_dir):
     for ident in idents:
         with Session(engine()) as db:
             article = db.get(Article, ident)
+            if article.content_type == COLUMN_LESSON_CONTENT_TYPE:
+                results[ident] = "skipped"
+                continue
             (folder / f"{ident}.json").write_text(json.dumps(
                 {"content_html_zh": article.content_html_zh, "title_zh": article.title_zh,
                  "translation": article.translation}, ensure_ascii=False))
@@ -938,7 +961,9 @@ def title_backfill(limit=0):
         try:
             with Session(engine()) as db:
                 rows = db.execute(select(Article.id, Article.title).where(
-                    Article.title_zh.is_(None)).order_by(Article.first_seen_at.desc(), Article.id))
+                    Article.title_zh.is_(None),
+                    Article.content_type.is_distinct_from(COLUMN_LESSON_CONTENT_TYPE),
+                ).order_by(Article.first_seen_at.desc(), Article.id))
                 candidates = []
                 for ident, title in rows:
                     if english_title(title):

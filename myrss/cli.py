@@ -2,7 +2,9 @@ import argparse
 import json
 import logging
 import secrets
+import sys
 from datetime import datetime
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -10,6 +12,36 @@ from sqlalchemy.orm import Session
 from myrss.auth import digest
 from myrss.db import engine
 from myrss.models import ApiToken, User, now
+
+
+def run_column(args):
+    from myrss.columns import list_columns, publish_lesson, setup_column
+
+    with Session(engine()) as db:
+        if args.column_command == "list":
+            return list_columns(db, args.owner)
+        if args.column_command == "setup":
+            sub, group, feed = setup_column(db, args.slug, args.owner)
+            result = {
+                "group_id": group.id, "feed_id": feed.id, "subscription_id": sub.id,
+                "slug": args.slug, "title": feed.title,
+            }
+        else:
+            published_at = datetime.fromisoformat(args.published_at) if args.published_at else None
+            markdown = body_html = None
+            if args.markdown_file == "-":
+                markdown = sys.stdin.read()
+            elif args.markdown_file is not None:
+                markdown = Path(args.markdown_file).read_text(encoding="utf-8")
+            else:
+                body_html = args.html_file.read_text(encoding="utf-8")
+            result = publish_lesson(
+                db, args.slug, args.lesson, markdown=markdown, body_html=body_html,
+                title=args.title, summary=args.summary, published_at=published_at,
+                url=args.url, replace=args.replace, owner_name=args.owner,
+            )
+        db.commit()
+        return result
 
 
 def main():
@@ -72,7 +104,32 @@ def main():
     github_digest_parser.add_argument("--output", help="Write rendered HTML to this path")
     setup = commands.add_parser("github-digest-setup", help="Create the GitHub 热门 feed and group idempotently")
     setup.add_argument("--user", default="owner")
+    column = commands.add_parser("column", help="Manage manually published teaching columns")
+    subcommands = column.add_subparsers(dest="column_command", required=True)
+    column_list = subcommands.add_parser("list", help="Show the catalog and publication progress")
+    column_setup = subcommands.add_parser("setup", help="Create a column subscription")
+    publish = subcommands.add_parser("publish", help="Publish one lesson")
+    for command in (column_list, column_setup, publish):
+        command.add_argument("--owner", default="owner")
+    column_setup.add_argument("slug")
+    publish.add_argument("slug")
+    publish.add_argument("--lesson", type=int, required=True)
+    source = publish.add_mutually_exclusive_group(required=True)
+    source.add_argument("--markdown-file", help="Path to Markdown, or - to read stdin")
+    source.add_argument("--html-file", type=Path)
+    publish.add_argument("--title")
+    publish.add_argument("--summary")
+    publish.add_argument("--published-at", help="ISO 8601 timestamp, defaulting to UTC without an offset")
+    publish.add_argument("--url")
+    publish.add_argument("--replace", action="store_true")
     args = parser.parse_args()
+    if args.command == "column":
+        try:
+            result = run_column(args)
+        except (OSError, ValueError) as exc:
+            column.error(str(exc))
+        print(json.dumps(result, ensure_ascii=False))
+        return
     if args.command == "article-dedupe":
         from myrss.article_dedupe import dedupe
 

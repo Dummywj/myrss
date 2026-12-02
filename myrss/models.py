@@ -16,6 +16,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+COLUMN_LESSON_CONTENT_TYPE = "column-lesson"
+
 
 def uid():
     return uuid.uuid4().hex
@@ -85,7 +87,7 @@ class Feed(Base):
     __tablename__ = "feeds"
     __table_args__ = (
         CheckConstraint(
-            "collection_mode IN ('rss', 'digest')", name="feeds_collection_mode_valid"
+            "collection_mode IN ('rss', 'digest', 'column')", name="feeds_collection_mode_valid"
         ),
     )
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)

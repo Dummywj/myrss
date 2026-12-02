@@ -9,6 +9,7 @@ from myrss.auth import DB, Owner
 from myrss.display import CONTENT_LABELS
 from myrss.errors import Problem
 from myrss.models import (
+    COLUMN_LESSON_CONTENT_TYPE,
     Article,
     ArticleFeed,
     ArticleReadingPosition,
@@ -128,9 +129,9 @@ def article_json(row, detail=False):
     }
     from myrss.zh_spacing import space_zh_text
 
-    value["title_zh"] = space_zh_text(value["title_zh"])
-
-    value["summary_zh"] = space_zh_text(value["summary_zh"])
+    if article.content_type != COLUMN_LESSON_CONTENT_TYPE:
+        value["title_zh"] = space_zh_text(value["title_zh"])
+        value["summary_zh"] = space_zh_text(value["summary_zh"])
     value["summary"] = list_summary(article)
     value.update(
         content_type_label=CONTENT_LABELS.get(article.content_type, article.content_type),

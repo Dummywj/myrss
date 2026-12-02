@@ -136,9 +136,8 @@ def refresh_job(db, owner, subscriptions, trigger="manual"):
     for sub in subscriptions:
         # Serialize shared feed task creation, including different owners.
         feed = db.scalar(select(Feed).where(Feed.id == sub.feed_id).with_for_update())
-        if feed.collection_mode == "digest":
-            # Digest feeds are written by the digest scheduler and never collected as RSS.
-            # Keep manual refreshes harmless and report the existing feed contents.
+        if feed.collection_mode != "rss":
+            # Published feeds already have their contents. Complete refreshes without a fetch.
             db.add(
                 JobItem(
                     job_id=job.id,
