@@ -31,7 +31,7 @@ enum ReaderFindScript {
             if (!query) return [0, 0];
             // Escape the entire query. The regex only supplies Unicode case folding and UTF-16 offsets.
             const literal = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
-            for (const root of document.querySelectorAll('body > p.lead, body > #content, #reader-page-flow > p.lead, #reader-page-flow > #content')) {
+            for (const root of document.querySelectorAll('body > p.lead, body > #content')) {
                 const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, node =>
                     node.parentElement.closest('script, style, noscript') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT);
                 // Collect before editing so the walker cannot revisit the newly wrapped text.
@@ -61,7 +61,6 @@ enum ReaderFindScript {
         function reveal(top, bottomInset) {
             const mark = matches[current];
             if (!mark) return false;
-            if (globalThis.myrssPages) return globalThis.myrssPages.reveal(mark);
             const rects = mark.getClientRects();
             const first = rects[0];
             const last = rects[rects.length - 1];

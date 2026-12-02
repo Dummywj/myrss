@@ -10,10 +10,6 @@ struct ArticleReaderView: View {
     let id: String
     @State private var model: ArticleDetailModel
     let library: LibraryModel
-    @State private var preferences: ClientPreferences
-    let closeImmersive: (() -> Void)?
-    @State private var typographyPresented = false
-    @State private var pageChromeVisible = true
     #if os(iOS)
     @State private var zoomImage: ZoomImage?
     #elseif os(macOS)
@@ -73,16 +69,11 @@ struct ArticleReaderView: View {
         return title.isEmpty ? "无标题" : title
     }
 
-    init(id: String, articles: ArticlesModel, library: LibraryModel,
-         preferences: ClientPreferences = ClientPreferences(), closeImmersive: (() -> Void)? = nil) {
+    init(id: String, articles: ArticlesModel, library: LibraryModel) {
         self.id = id
         _model = State(initialValue: ArticleDetailModel(id: id, articles: articles))
-        _preferences = State(initialValue: preferences)
         self.library = library
-        self.closeImmersive = closeImmersive
     }
-
-    private var paged: Bool { preferences.readingMode == .paged }
 
     var body: some View {
         Group {
@@ -123,63 +114,19 @@ struct ArticleReaderView: View {
         ) : nil)
         #endif
         .toolbar {
-            #if os(iOS)
-            if let closeImmersive {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(action: closeImmersive) { Label("返回", systemImage: "chevron.backward") }
-                        .accessibilityIdentifier("readerImmersiveBack")
+            ToolbarItem {
+                Button {
+                    if findPresented { closeFind() } else { openFind() }
+                } label: {
+                    Label("查找", systemImage: "magnifyingglass")
                 }
+                .disabled(!canFind)
             }
-            #endif
-            if !paged || pageChromeVisible {
-                ToolbarItem { typographyButton }
-                ToolbarItem {
-                    Button {
-                        if findPresented { closeFind() } else { openFind() }
-                    } label: {
-                        Label("查找", systemImage: "magnifyingglass")
-                    }
-                    .disabled(!canFind)
-                }
-                ToolbarItem {
-                    Button { chatPresented.toggle() } label: { Label("问 AI", systemImage: "bubble.left.and.text.bubble.right") }
-                }
-                if paged, let article = model.article {
-                    ToolbarItem {
-                        Menu {
-                            actions(article)
-                            if hasDistinctTranslation { translationButton() }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                        }
-                        .accessibilityLabel("更多")
-                    }
-                }
+            ToolbarItem {
+                Button { chatPresented.toggle() } label: { Label("问 AI", systemImage: "bubble.left.and.text.bubble.right") }
             }
             #if os(macOS)
             ToolbarItem { shareMenu }
-            #endif
-        }
-    }
-
-    private var typographyButton: some View {
-        Button { typographyPresented.toggle() } label: {
-            Text("Aa")
-        }
-        .accessibilityIdentifier("readerTypography")
-        .accessibilityLabel("阅读设置")
-        .popover(isPresented: $typographyPresented, arrowEdge: .top) {
-            @Bindable var preferences = preferences
-            Picker("阅读模式", selection: $preferences.readingMode) {
-                Text("滚动").tag(ReaderReadingMode.scroll)
-                Text("翻页").tag(ReaderReadingMode.paged)
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .padding()
-            .frame(minWidth: 190)
-            #if os(iOS)
-            .presentationCompactAdaptation(.popover)
             #endif
         }
     }
@@ -217,16 +164,6 @@ struct ArticleReaderView: View {
                 if mountsWebBody {
                     ArticleWebView(id: model.id, html: html ?? "", lead: lead, embed: embed,
                                    baseURL: ArticleHTML.browserURL(model.article?.url), active: showsWebBody,
-                                   readingMode: preferences.readingMode,
-                                   columnsPerSpread: ReaderPagination.columnsPerSpread(immersive: closeImmersive != nil,
-                                                                                       mode: preferences.readingMode),
-                                   pagedTitle: paged ? model.article.map(title) ?? "" : "",
-                                   pagedMeta: paged ? model.article.map(pagedMetadata) ?? "" : "",
-                                   onCenterTap: {
-                                       #if os(iOS)
-                                       pageChromeVisible.toggle()
-                                       #endif
-                                   },
                                    findSession: findPresented ? findSession : nil,
                                    findQuery: findQuery, onFindResult: { webFindResult = $0 },
                                    onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) },
@@ -234,7 +171,7 @@ struct ArticleReaderView: View {
                         if showsWebBody, let article = model.article { nativeHeader(article, layout: layout) }
                     }
                     #if os(macOS)
-                    .overlay(alignment: .top) { if !paged { compactBar } }
+                    .overlay(alignment: .top) { compactBar }
                     #else
                     .environment(\.readerFindBarFrame, findPresented ? findBarFrame : nil)
                     #endif
@@ -247,24 +184,16 @@ struct ArticleReaderView: View {
                 }
                 if !showsWebBody { nonWebReader }
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if paged && findPresented {
-                    findBar
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                }
-            }
             .overlay(alignment: .topTrailing) {
                 #if os(macOS)
                 VStack(alignment: .trailing, spacing: 8) {
-                    if !paged && findPresented { findBar }
+                    if findPresented { findBar }
                     shareStatus
                 }
                 .padding(.trailing, 16)
                 .padding(.top, showsWebBody && compactBarVisible ? Self.compactFindTopPadding : ReaderFindBar.topPadding)
                 #else
-                if !paged && findPresented {
+                if findPresented {
                     findBar
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { findBarFrame = $0 }
                         .padding(.horizontal, 12)
@@ -272,11 +201,6 @@ struct ArticleReaderView: View {
                 }
                 #endif
             }
-        }
-        .onChange(of: paged) {
-            typographyPresented = false
-            pageChromeVisible = true
-            chrome.reset()
         }
         .onChange(of: findQuery) {
             webFindResult = nil
@@ -300,7 +224,7 @@ struct ArticleReaderView: View {
         }
         #if os(macOS)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !paged && model.article?.publishedAt != nil {
+            if model.article?.publishedAt != nil {
                 publicationDate
                     .padding(.horizontal, Theme.readerInset).padding(.vertical, 8)
                     .background(Theme.readerBackground(colorScheme))
@@ -314,7 +238,7 @@ struct ArticleReaderView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         #if os(iOS)
-        .toolbar { if webMode && !paged { readerToolbar } }
+        .toolbar { if webMode { readerToolbar } }
         #endif
         #if os(iOS)
         .fullScreenCover(item: $zoomImage) { ImageZoomView(source: $0.source) }
@@ -326,7 +250,6 @@ struct ArticleReaderView: View {
             closeFind()
             model.cancelLoading()
             chrome.reset()
-            pageChromeVisible = true
             #if os(iOS)
             zoomImage = nil
             #elseif os(macOS)
@@ -645,9 +568,6 @@ struct ArticleReaderView: View {
 
     private func webHTML(_ detail: ArticleDetail, embed: VideoEmbed?) -> String? {
         if let html = ArticlePresentation.readerHTML(detail: detail, showTranslation: showingTranslation) { return html }
-        if paged && embed == nil && !plainBody.isEmpty {
-            return plainBody.components(separatedBy: "\n\n").map { "<p>\(ArticleHTML.escape($0))</p>" }.joined()
-        }
         guard embed != nil else { return nil }
         // Videos without a collected body still show the player, with the description below it.
         let text = ArticleContent.introductionText(detail)
@@ -696,15 +616,6 @@ struct ArticleReaderView: View {
         }
         #endif
         return attribution.joined(separator: " · ")
-    }
-
-    private func pagedMetadata(_ article: Article) -> String {
-        #if os(macOS)
-        let date = article.publishedAt?.formatted(ArticleDate.fullFormat.locale(locale))
-        return [metaLine(article), date].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-        #else
-        return metaLine(article)
-        #endif
     }
 
     #if os(macOS)
