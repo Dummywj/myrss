@@ -145,6 +145,38 @@ public final class LibraryModel {
         return await updateSubscription(id: id, patch: SubscriptionPatch(groupId: .set(groupId)))
     }
 
+    @discardableResult
+    public func moveSubscriptions(ids: [String], toGroupId groupId: String?) async -> Bool {
+        guard client.requests.isOnline, !isMutating, !isManagedGroup(id: groupId),
+              groupId == nil || groups.contains(where: { $0.id == groupId }) else { return false }
+        let movableIDs = Set(subscriptions.filter { !$0.managed && $0.groupId != groupId }.map(\.id))
+        var seen = Set<String>()
+        let eligible = ids.filter { movableIDs.contains($0) && seen.insert($0).inserted }
+        guard !eligible.isEmpty else { return true }
+
+        isMutating = true
+        clearMessage()
+        var succeeded = false
+        var firstError: Error?
+        defer { isMutating = false }
+        for id in eligible {
+            do {
+                try Task.checkCancellation()
+                let updated = try await client.patchSubscription(id: id, SubscriptionPatch(groupId: .set(groupId)))
+                // Discard refreshes started before this PATCH while the batch continues.
+                invalidateLoad()
+                upsert(updated)
+                succeeded = true
+            } catch {
+                if firstError == nil { firstError = error }
+                if Task.isCancelled || !client.requests.canRequest { break }
+            }
+        }
+        if succeeded { await saveMutation() }
+        if let firstError { message = errorMessage(firstError) }
+        return firstError == nil
+    }
+
     private func updateSubscription(id: String, patch: SubscriptionPatch) async -> Bool {
         guard !patch.isEmpty else { return true }
         return await mutate {
@@ -219,9 +251,13 @@ public final class LibraryModel {
     }
 
     private func saveMutation() async {
+        invalidateLoad()
+        await offlineStore?.saveLibrarySnapshot(LibrarySnapshot(groups: groups, subscriptions: subscriptions))
+    }
+
+    private func invalidateLoad() {
         loadRevision = UUID()
         isLoading = false
-        await offlineStore?.saveLibrarySnapshot(LibrarySnapshot(groups: groups, subscriptions: subscriptions))
     }
 
     private func upsert(_ subscription: Subscription) {
