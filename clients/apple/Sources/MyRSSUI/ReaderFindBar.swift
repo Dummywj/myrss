@@ -4,22 +4,32 @@ import AppKit
 #endif
 
 struct ReaderFindBar: View {
+    static let height: CGFloat = 38
+    #if os(macOS)
+    static let topPadding: CGFloat = 12
+    #else
+    static let topPadding: CGFloat = 8
+    #endif
+
     @Binding var query: String
     let result: ReaderFindResult?
     let focusRequest: Int
     let move: (Int) -> Void
     let close: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
     #if os(iOS)
     @FocusState private var focused: Bool
     #endif
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        HStack(spacing: 4) {
             #if os(macOS)
             MacReaderFindField(query: $query, focusRequest: focusRequest, move: move, close: close)
+                .frame(maxWidth: .infinity)
             #else
             TextField("在文章中查找", text: $query)
+                .textFieldStyle(.plain)
                 .focused($focused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -44,7 +54,7 @@ struct ReaderFindBar: View {
                             Text("无匹配")
                         }
                     }
-                    .monospacedDigit()
+                    .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .fixedSize()
                 }
@@ -54,19 +64,26 @@ struct ReaderFindBar: View {
             icon("关闭查找", image: "xmark", action: close)
         }
         .font(.subheadline)
-        .buttonStyle(.plain)
         .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider() }
+        .frame(maxWidth: 328)
+        .frame(height: Self.height)
+        .background {
+            shape.fill(colorScheme == .dark ? Color(hex: "#2b2c31") : .white)
+                .shadow(color: .black.opacity(0.12), radius: 10, x: 0, y: 4)
+        }
+        .overlay { shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 1).allowsHitTesting(false) }
+        .contentShape(shape)
     }
 
     private func icon(_ label: String, image: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: image)
-                .frame(minWidth: 28, minHeight: 30)
+                .font(.system(size: 12, weight: .medium))
+                .frame(width: 28, height: 30)
                 .contentShape(Rectangle())
         }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
         .accessibilityLabel(label)
     }
 }

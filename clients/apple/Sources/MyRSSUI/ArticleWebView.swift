@@ -5,6 +5,10 @@ import WebKit
 import AppKit
 #elseif os(iOS)
 import UIKit
+
+extension EnvironmentValues {
+    @Entry var readerFindBarFrame: CGRect?
+}
 #endif
 
 /// The article body in the shared web view, with a native header laid over the top of the document.
@@ -31,6 +35,7 @@ struct ArticleWebView<Header: View>: View {
     @Environment(\.openURL) private var openURL
     @ScaledMetric(relativeTo: .body) private var fontSize = 17.0
     #if os(iOS)
+    @Environment(\.readerFindBarFrame) private var findBarFrame
     @State private var actionFrames: [CGRect] = []
     #else
     private let actionFrames: [CGRect] = []
@@ -40,6 +45,12 @@ struct ArticleWebView<Header: View>: View {
         let host = ReaderWebHost.shared
         GeometryReader { viewport in
             let layout = ReaderLayout(viewportWidth: viewport.size.width, fontSize: fontSize)
+            #if os(iOS)
+            let origin = viewport.frame(in: .global).origin
+            let findBarHitRegion = findBarFrame?.offsetBy(dx: -origin.x, dy: -origin.y)
+            #else
+            let findBarHitRegion: CGRect? = nil
+            #endif
             ZStack(alignment: .topLeading) {
                 HTMLWebView(host: host,
                             content: ReaderWebContent(id: id, html: html, lead: lead, embed: embed, baseURL: baseURL,
@@ -48,7 +59,8 @@ struct ArticleWebView<Header: View>: View {
                             onImageFeedback: onImageFeedback,
                             findSession: findSession, findQuery: findQuery, onFindResult: onFindResult,
                             paneWidth: layout.width, client: connection.client, open: { openURL($0) },
-                            onScroll: onScroll, active: active, actionFrames: actionFrames)
+                            onScroll: onScroll, active: active, actionFrames: actionFrames,
+                            findBarHitRegion: findBarHitRegion)
                     .frame(width: viewport.size.width, height: viewport.size.height)
                     .accessibilityLabel("文章正文")
                 HeaderOverlay(scroll: host.scroll, host: host, active: active) { header(layout) }
@@ -64,7 +76,7 @@ struct ArticleWebView<Header: View>: View {
             .clipped()
         }
         #if os(iOS)
-        .ignoresSafeArea(.container, edges: findSession == nil ? [.top, .bottom] : [.bottom])
+        .ignoresSafeArea(.container, edges: [.top, .bottom])
         #endif
     }
 }
@@ -133,6 +145,7 @@ private struct HTMLWebView {
     let onScroll: (Double, Double?) -> Void
     let active: Bool
     let actionFrames: [CGRect]
+    let findBarHitRegion: CGRect?
 
     func update() {
         guard active else { return }
@@ -171,6 +184,7 @@ extension HTMLWebView: UIViewRepresentable {
     func updateUIView(_ view: ReaderWebContainerView, context: Context) {
         view.updateContent = active ? { update() } : nil
         view.actionFrames = active ? actionFrames : []
+        view.findBarHitRegion = active ? findBarHitRegion : nil
         view.presentIfActive()
     }
 
@@ -178,6 +192,7 @@ extension HTMLWebView: UIViewRepresentable {
         // Keep the old hierarchy untouched. Another container may own the web view already.
         view.updateContent = nil
         view.actionFrames = []
+        view.findBarHitRegion = nil
     }
 }
 
@@ -187,6 +202,7 @@ private final class ReaderWebContainerView: UIView {
     private var hasPresentedInWindow = false
     var updateContent: (() -> Void)?
     var actionFrames: [CGRect] = []
+    var findBarHitRegion: CGRect?
 
     init(host: ReaderWebHost) {
         self.host = host
@@ -196,8 +212,8 @@ private final class ReaderWebContainerView: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        // The native web view would otherwise win UIKit hit testing over the SwiftUI button.
-        // Only the button frames yield. Pan gestures and body links keep their native targets.
+        // The native web view yields to the floating card and header buttons.
+        if findBarHitRegion?.contains(point) == true { return false }
         let headerPoint = CGPoint(x: point.x, y: point.y - host.scroll.reserve + host.scroll.offset)
         if actionFrames.contains(where: { $0.contains(headerPoint) }) { return false }
         return super.point(inside: point, with: event)

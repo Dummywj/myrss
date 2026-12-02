@@ -35,7 +35,10 @@ struct ArticleReaderView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     #if os(macOS)
-    static let barHeight = 40.0
+    static let barHeight: CGFloat = 40
+    static let compactFindTopPadding = barHeight + 10
+    #else
+    @State private var findBarFrame: CGRect?
     #endif
     @State private var hasWebBody = false
     @State private var findSession = UUID()
@@ -97,7 +100,6 @@ struct ArticleReaderView: View {
         .overlay(alignment: .topTrailing) {
             MacShareAnchor(view: shareAnchor).frame(width: 1, height: 1).allowsHitTesting(false)
         }
-        .overlay(alignment: .topTrailing) { shareStatus }
         .task(id: shareFeedback) {
             guard shareFeedback != nil else { return }
             try? await Task.sleep(for: .seconds(3))
@@ -152,39 +154,52 @@ struct ArticleReaderView: View {
         let waitingForBody = detail == nil && model.message == nil
         let mountsWebBody = showsWebBody || (hasWebBody && waitingForBody)
         return VStack(spacing: 0) {
-            if findPresented {
-                ReaderFindBar(query: $findQuery, result: findResult, focusRequest: findFocusRequest,
-                              move: moveFind, close: closeFind)
+            if showsWebBody && (model.message != nil || model.stateMessage != nil) {
+                errors
+                    .frame(maxWidth: Theme.readerWidth, alignment: .leading)
+                    .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
             ZStack {
                 if mountsWebBody {
-                    VStack(spacing: 0) {
-                        if showsWebBody && (model.message != nil || model.stateMessage != nil) {
-                            errors
-                                .frame(maxWidth: Theme.readerWidth, alignment: .leading)
-                                .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
-                                .frame(maxWidth: .infinity, alignment: .center)
-                        }
-                        ArticleWebView(id: model.id, html: html ?? "", lead: lead, embed: embed,
-                                       baseURL: ArticleHTML.browserURL(model.article?.url), active: showsWebBody,
-                                       findSession: findPresented ? findSession : nil,
-                                       findQuery: findQuery, onFindResult: { webFindResult = $0 },
-                                       onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) },
-                                       onImage: openImage, onImageFeedback: showImageFeedback) { layout in
-                            if showsWebBody, let article = model.article { nativeHeader(article, layout: layout) }
-                        }
-                        #if os(macOS)
-                        .overlay(alignment: .top) { compactBar }
-                        #endif
-                        // The native view's ideal size must not become the viewport's minimum.
-                        .frame(minHeight: 0)
-                        .onDisappear { ReaderWebHost.shared.flushPosition() }
+                    ArticleWebView(id: model.id, html: html ?? "", lead: lead, embed: embed,
+                                   baseURL: ArticleHTML.browserURL(model.article?.url), active: showsWebBody,
+                                   findSession: findPresented ? findSession : nil,
+                                   findQuery: findQuery, onFindResult: { webFindResult = $0 },
+                                   onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) },
+                                   onImage: openImage, onImageFeedback: showImageFeedback) { layout in
+                        if showsWebBody, let article = model.article { nativeHeader(article, layout: layout) }
                     }
+                    #if os(macOS)
+                    .overlay(alignment: .top) { compactBar }
+                    #else
+                    .environment(\.readerFindBarFrame, findPresented ? findBarFrame : nil)
+                    #endif
+                    // The native view's ideal size must not become the viewport's minimum.
+                    .frame(minHeight: 0)
+                    .onDisappear { ReaderWebHost.shared.flushPosition() }
                     .opacity(showsWebBody ? 1 : 0)
                     .allowsHitTesting(showsWebBody)
                     .accessibilityHidden(!showsWebBody)
                 }
                 if !showsWebBody { nonWebReader }
+            }
+            .overlay(alignment: .topTrailing) {
+                #if os(macOS)
+                VStack(alignment: .trailing, spacing: 8) {
+                    if findPresented { findBar }
+                    shareStatus
+                }
+                .padding(.trailing, 16)
+                .padding(.top, showsWebBody && compactBarVisible ? Self.compactFindTopPadding : ReaderFindBar.topPadding)
+                #else
+                if findPresented {
+                    findBar
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { findBarFrame = $0 }
+                        .padding(.horizontal, 12)
+                        .padding(.top, ReaderFindBar.topPadding)
+                }
+                #endif
             }
         }
         .onChange(of: findQuery) {
@@ -260,6 +275,11 @@ struct ArticleReaderView: View {
 
     private var canFind: Bool { model.id == id && model.detail != nil }
 
+    private var findBar: some View {
+        ReaderFindBar(query: $findQuery, result: findResult, focusRequest: findFocusRequest,
+                      move: moveFind, close: closeFind)
+    }
+
     private var canMoveFind: Bool { findPresented && (findResult?.total ?? 0) > 0 }
 
     private var findResult: ReaderFindResult? {
@@ -306,6 +326,9 @@ struct ArticleReaderView: View {
     private func closeFind() {
         ReaderWebHost.shared.clearFind(session: findSession)
         findPresented = false
+        #if os(iOS)
+        findBarFrame = nil
+        #endif
         findQuery = ""
         webFindResult = nil
         plainFindIndex = 1
@@ -447,7 +470,6 @@ struct ArticleReaderView: View {
             .font(.caption)
             .padding(.horizontal, 12).padding(.vertical, 8)
             .background(.regularMaterial, in: Capsule())
-            .padding(12)
             .allowsHitTesting(false)
         }
     }
@@ -500,8 +522,10 @@ struct ArticleReaderView: View {
         if response == .OK, let url = panel.url { try png.write(to: url, options: .atomic) }
     }
 
+    private var compactBarVisible: Bool { chrome.isVisible && chrome.showsTitle }
+
     private var compactBar: some View {
-        let shown = chrome.isVisible && chrome.showsTitle
+        let shown = compactBarVisible
         return HStack(spacing: 14) {
             Text(model.article.map(title) ?? "")
                 .font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.tail)
