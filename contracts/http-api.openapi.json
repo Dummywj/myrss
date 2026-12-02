@@ -17247,6 +17247,11 @@
               }
             ],
             "title": "Parent Id"
+          },
+          "managed": {
+            "type": "boolean",
+            "title": "Managed",
+            "default": false
           }
         },
         "type": "object",
@@ -18014,6 +18019,11 @@
             ],
             "title": "Group Id"
           },
+          "managed": {
+            "type": "boolean",
+            "title": "Managed",
+            "default": false
+          },
           "paused": {
             "type": "boolean",
             "title": "Paused"
@@ -18123,6 +18133,11 @@
               }
             ],
             "title": "Group Id"
+          },
+          "managed": {
+            "type": "boolean",
+            "title": "Managed",
+            "default": false
           },
           "paused": {
             "type": "boolean",
