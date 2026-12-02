@@ -1,6 +1,10 @@
 import Foundation
 import MyRSSKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+import UniformTypeIdentifiers
+#endif
 
 struct ArticleReaderView: View {
     let id: String
@@ -10,13 +14,16 @@ struct ArticleReaderView: View {
     @State private var zoomImage: ZoomImage?
     #elseif os(macOS)
     @Environment(ConnectionModel.self) private var connection
+    @ScaledMetric(relativeTo: .body) private var shareFontSize = 17.0
+    @State private var shareTask: Task<Void, Never>?
+    @State private var shareFeedback: String?
+    @State private var shareAnchor = NSView()
+    @State private var sharePicker: NSSharingServicePicker?
     #endif
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
-    #if os(iOS)
     @Environment(\.locale) private var locale
-    #endif
 
     @ScaledMetric(relativeTo: .title2) private var titleSize = 24.0
     @State private var translationOverride: (id: String, show: Bool)?
@@ -80,11 +87,24 @@ struct ArticleReaderView: View {
         }
         #if os(iOS)
         .overlay(alignment: .top) { ImageFeedbackToast(message: $imageFeedback) }
+        #elseif os(macOS)
+        .overlay(alignment: .topTrailing) {
+            MacShareAnchor(view: shareAnchor).frame(width: 1, height: 1).allowsHitTesting(false)
+        }
+        .overlay(alignment: .topTrailing) { shareStatus }
+        .task(id: shareFeedback) {
+            guard shareFeedback != nil else { return }
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { shareFeedback = nil }
+        }
         #endif
         .toolbar {
             ToolbarItem {
                 Button { chatPresented.toggle() } label: { Label("问 AI", systemImage: "bubble.left.and.text.bubble.right") }
             }
+            #if os(macOS)
+            ToolbarItem { shareMenu }
+            #endif
         }
     }
 
@@ -175,6 +195,9 @@ struct ArticleReaderView: View {
             chrome.reset()
             #if os(iOS)
             zoomImage = nil
+            #elseif os(macOS)
+            shareTask?.cancel()
+            shareFeedback = nil
             #endif
             translationOverride = nil
             model = ArticleDetailModel(id: id, articles: model.articles)
@@ -184,7 +207,12 @@ struct ArticleReaderView: View {
             model.cancelLoading()
             await model.load()
         }
-        .onDisappear { model.cancelLoading() }
+        .onDisappear {
+            model.cancelLoading()
+            #if os(macOS)
+            shareTask?.cancel()
+            #endif
+        }
     }
 
     @ViewBuilder private var nonWebReader: some View {
@@ -295,6 +323,89 @@ struct ArticleReaderView: View {
     }
 
     #if os(macOS)
+    private enum ShareAction { case copy, save, share }
+
+    private var shareMenu: some View {
+        let hasContent = model.detail.map {
+            MacArticleShareDocument.hasContent($0, showingTranslation: showingTranslation,
+                                               showingTranslatedTitle: showingTranslatedTitle)
+        } ?? false
+        return Menu {
+            Button { exportArticle(.copy) } label: { Label("拷贝长图", systemImage: "doc.on.doc") }
+            Button { exportArticle(.save) } label: { Label("存储长图…", systemImage: "square.and.arrow.down") }
+            Button { exportArticle(.share) } label: { Label("系统分享…", systemImage: "square.and.arrow.up") }
+        } label: {
+            Label("分享图片", systemImage: "square.and.arrow.up")
+        }
+        .disabled(shareTask != nil || !hasContent)
+    }
+
+    @ViewBuilder private var shareStatus: some View {
+        if shareTask != nil || shareFeedback != nil {
+            HStack(spacing: 8) {
+                if shareTask != nil {
+                    ProgressView().controlSize(.small)
+                    Text("正在生成长图…")
+                } else if let shareFeedback {
+                    Text(shareFeedback)
+                }
+            }
+            .font(.caption)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(.regularMaterial, in: Capsule())
+            .padding(12)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func exportArticle(_ action: ShareAction) {
+        guard shareTask == nil, let detail = model.detail,
+              let document = MacArticleShareDocument(detail: detail, showingTranslation: showingTranslation,
+                  showingTranslatedTitle: showingTranslatedTitle, attribution: metaLine(detail.article),
+                  fontSize: shareFontSize, titleSize: titleSize, dark: colorScheme == .dark, locale: locale)
+        else { return }
+        shareFeedback = nil
+        let client = connection.client
+        shareTask = Task {
+            defer { shareTask = nil }
+            do {
+                let png = try await MacArticleShareImage.render(document, client: client).png
+                try Task.checkCancellation()
+                let filename = MacArticleShareImage.filename(for: document.title)
+                switch action {
+                case .copy:
+                    try MacArticleShareImage.copy(png, to: .general)
+                    shareFeedback = "已拷贝长图"
+                case .save:
+                    try await saveArticleImage(png, filename: filename)
+                case .share:
+                    guard shareAnchor.window != nil else { throw MacArticleShareImage.Failure.shareAnchor }
+                    let file = try MacArticleShareImage.temporaryFile(png, filename: filename)
+                    let picker = NSSharingServicePicker(items: [file])
+                    sharePicker = picker
+                    picker.show(relativeTo: shareAnchor.bounds, of: shareAnchor, preferredEdge: .minY)
+                }
+            } catch {
+                if !Task.isCancelled { shareFeedback = "生成长图失败" }
+            }
+        }
+    }
+
+    private func saveArticleImage(_ png: Data, filename: String) async throws {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = filename
+        let response: NSApplication.ModalResponse
+        if let window = shareAnchor.window {
+            response = await panel.beginSheetModal(for: window)
+        } else {
+            response = await panel.begin()
+        }
+        try Task.checkCancellation()
+        if response == .OK, let url = panel.url { try png.write(to: url, options: .atomic) }
+    }
+
     private var compactBar: some View {
         let shown = chrome.isVisible && chrome.showsTitle
         return HStack(spacing: 14) {
@@ -424,3 +535,11 @@ struct ArticleReaderView: View {
         .disabled(sourceURL == nil)
     }
 }
+
+#if os(macOS)
+private struct MacShareAnchor: NSViewRepresentable {
+    let view: NSView
+    func makeNSView(context: Context) -> NSView { view }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+#endif

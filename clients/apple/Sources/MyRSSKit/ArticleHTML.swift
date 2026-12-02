@@ -39,17 +39,26 @@ public enum ArticleHTML {
     }
 
     /// Replace image sources with an inert local scheme handled by the authenticated native loader.
-    public static func proxyImages(in html: String, baseURL: URL? = nil, placeholderWidth: Int? = nil, finalWidth: Int? = nil) -> String {
+    public static func proxyImages(in html: String, baseURL: URL? = nil, placeholderWidth: Int? = nil,
+                                   finalWidth: Int? = nil, loadEagerly: Bool = false) -> String {
         func proxy(_ target: String) -> String {
             var proxy = URLComponents(); proxy.scheme = "myrss-image"; proxy.host = "proxy"
             proxy.queryItems = [URLQueryItem(name: "url", value: target)]
             return proxy.url!.absoluteString.replacingOccurrences(of: "&", with: "&amp;")
         }
         guard let tags = try? NSRegularExpression(pattern: "(?is)<img\\b[^>]*>") else { return html }
+        let deferredAttributes = try! NSRegularExpression(
+            pattern: #"(?is)\s+(?:loading|data-full)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)"#)
         var result = html
         for match in tags.matches(in: html, range: NSRange(html.startIndex..., in: html)).reversed() {
             guard let range = Range(match.range, in: result) else { continue }
-            var tag = String(result[range])
+            let originalTag = String(result[range])
+            var tag = originalTag
+            defer { if tag != originalTag { result.replaceSubrange(range, with: tag) } }
+            if loadEagerly {
+                tag = deferredAttributes.stringByReplacingMatches(in: tag, range: NSRange(tag.startIndex..., in: tag),
+                                                                  withTemplate: "")
+            }
             let attr = try! NSRegularExpression(pattern: #"(?is)\s+(src|data-src|data-original|srcset|loading)\s*=\s*(['"])(.*?)\2"#)
             let attributes = attr.matches(in: tag, range: NSRange(tag.startIndex..., in: tag))
             var source: String?
@@ -69,14 +78,16 @@ public enum ArticleHTML {
             tag = attr.stringByReplacingMatches(in: tag, range: NSRange(tag.startIndex..., in: tag), withTemplate: "")
             var src = proxy(target)
             var extra = ""
-            if let placeholderWidth, let finalWidth {
+            if loadEagerly {
+                if let finalWidth { src = proxy(ImageVariants.url(target, width: finalWidth)) }
+            } else if let placeholderWidth, let finalWidth {
                 let low = proxy(ImageVariants.url(target, width: placeholderWidth))
                 let high = proxy(ImageVariants.url(target, width: finalWidth))
                 if low != high { src = low; extra += " data-full=\"\(high)\"" }
             }
             if let size { extra += " style=\"aspect-ratio:\(size.0)/\(size.1);width:\(size.0)px\"" }
-            tag.insert(contentsOf: " loading=\"lazy\" src=\"\(src)\"\(extra)", at: tag.index(tag.startIndex, offsetBy: 4))
-            result.replaceSubrange(range, with: tag)
+            let loading = loadEagerly ? "" : " loading=\"lazy\""
+            tag.insert(contentsOf: "\(loading) src=\"\(src)\"\(extra)", at: tag.index(tag.startIndex, offsetBy: 4))
         }
         return result
     }
