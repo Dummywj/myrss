@@ -656,11 +656,13 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
                 self.findResult?(ReaderFindResult(current: counts[0], total: counts[1]))
                 if counts[1] > 0 {
                     self.readerBeganScrolling()
+                    let findClearance = ReaderFindBar.height + 8
                     #if os(macOS)
-                    let top = ArticleReaderView.barHeight
+                    // Revealing a match can itself bring back the compact header.
+                    let top = ArticleReaderView.compactFindTopPadding + findClearance
                     let bottom = 0.0
                     #else
-                    let top = self.scroll.reserve
+                    let top = self.scroll.reserve + ReaderFindBar.topPadding + findClearance
                     let bottom = self.web.scrollView.adjustedContentInset.bottom
                     #endif
                     self.run("myrssFind.reveal(\(top), \(bottom))")

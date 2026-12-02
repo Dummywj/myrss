@@ -76,6 +76,28 @@ struct ReaderFindTests {
                 """, host) as? Bool == true
             }
         }
+        // The second match is already onscreen but sits behind the floating card.
+        #if os(macOS)
+        let cardBottom = ArticleReaderView.compactFindTopPadding + ReaderFindBar.height
+        #else
+        let cardBottom = ReaderFindBar.topPadding + ReaderFindBar.height
+        #endif
+        let underCard = try await evaluate("""
+        (() => {
+            const match = document.querySelectorAll('mark[data-myrss-find]')[1];
+            window.scrollBy(0, match.getBoundingClientRect().top - \(cardBottom - 12));
+            const rect = match.getBoundingClientRect();
+            return rect.top > 0 && rect.top < \(cardBottom) && rect.bottom <= window.innerHeight;
+        })()
+        """, host) as? Bool
+        #expect(underCard == true)
+        host.moveFind(request, by: 1)
+        try await waitUntil {
+            guard result == ReaderFindResult(current: 2, total: 2) else { return false }
+            return try await self.evaluate("""
+            document.querySelector('mark[data-myrss-find-active]').getBoundingClientRect().top >= \(cardBottom)
+            """, host) as? Bool == true
+        }
     }
 
     @Test func searchesSwappedBodyAndClearsOnArticleChange() async throws {
