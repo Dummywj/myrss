@@ -51,7 +51,8 @@ struct ReaderTypographyTests {
         let initial = Dictionary(declarations, uniquingKeysWith: { _, last in last })
         let live = Dictionary(setters, uniquingKeysWith: { _, last in last })
         #expect(Set(initial.keys) == ["--accent", "--accent-border", "--accent-soft", "--background", "--code-bg",
-                                     "--code-ink", "--hairline", "--ink", "--ink-strong", "--link-line", "--mark",
+                                     "--code-ink", "--find-active", "--find-active-ink", "--find-ink", "--find-mark",
+                                     "--hairline", "--ink", "--ink-strong", "--link-line", "--mark",
                                      "--muted", "--quote-bg", "--quote-line", "--surface", "--surface-subtle", "--tint"])
         #expect(initial == live)
         #expect(declarations.count == initial.count)

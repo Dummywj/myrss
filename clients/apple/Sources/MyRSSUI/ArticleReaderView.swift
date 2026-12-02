@@ -35,9 +35,15 @@ struct ArticleReaderView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     #if os(macOS)
-    private static let barHeight = 40.0
+    static let barHeight = 40.0
     #endif
     @State private var hasWebBody = false
+    @State private var findSession = UUID()
+    @State private var findPresented = false
+    @State private var findQuery = ""
+    @State private var findFocusRequest = 0
+    @State private var webFindResult: ReaderFindResult?
+    @State private var plainFindIndex = 1
 
     private var hasDistinctTranslation: Bool {
         model.detail.map(ArticlePresentation.hasDistinctTranslation(detail:)) ?? false
@@ -98,7 +104,22 @@ struct ArticleReaderView: View {
             if !Task.isCancelled { shareFeedback = nil }
         }
         #endif
+        #if os(macOS)
+        .focusedSceneValue(\.readerFindActions, canFind ? ReaderFindActions(
+            open: openFind,
+            next: canMoveFind ? { moveFind(1) } : nil,
+            previous: canMoveFind ? { moveFind(-1) } : nil
+        ) : nil)
+        #endif
         .toolbar {
+            ToolbarItem {
+                Button {
+                    if findPresented { closeFind() } else { openFind() }
+                } label: {
+                    Label("查找", systemImage: "magnifyingglass")
+                }
+                .disabled(!canFind)
+            }
             ToolbarItem {
                 Button { chatPresented.toggle() } label: { Label("问 AI", systemImage: "bubble.left.and.text.bubble.right") }
             }
@@ -130,38 +151,58 @@ struct ArticleReaderView: View {
         }
         let waitingForBody = detail == nil && model.message == nil
         let mountsWebBody = showsWebBody || (hasWebBody && waitingForBody)
-        return ZStack {
-            if mountsWebBody {
-                VStack(spacing: 0) {
-                    if showsWebBody && (model.message != nil || model.stateMessage != nil) {
-                        errors
-                            .frame(maxWidth: Theme.readerWidth, alignment: .leading)
-                            .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                    }
-                    ArticleWebView(id: model.id, html: html ?? "", lead: lead, embed: embed,
-                                   baseURL: ArticleHTML.browserURL(model.article?.url), active: showsWebBody,
-                                   onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) },
-                                   onImage: openImage, onImageFeedback: showImageFeedback) { layout in
-                        if showsWebBody, let article = model.article { nativeHeader(article, layout: layout) }
-                    }
-                    #if os(macOS)
-                    .overlay(alignment: .top) { compactBar }
-                    #endif
-                    // The native view's ideal size must not become the viewport's minimum.
-                    .frame(minHeight: 0)
-                    .onDisappear { ReaderWebHost.shared.flushPosition() }
-                }
-                .opacity(showsWebBody ? 1 : 0)
-                .allowsHitTesting(showsWebBody)
-                .accessibilityHidden(!showsWebBody)
+        return VStack(spacing: 0) {
+            if findPresented {
+                ReaderFindBar(query: $findQuery, result: findResult, focusRequest: findFocusRequest,
+                              move: moveFind, close: closeFind)
             }
-            if !showsWebBody { nonWebReader }
+            ZStack {
+                if mountsWebBody {
+                    VStack(spacing: 0) {
+                        if showsWebBody && (model.message != nil || model.stateMessage != nil) {
+                            errors
+                                .frame(maxWidth: Theme.readerWidth, alignment: .leading)
+                                .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                        }
+                        ArticleWebView(id: model.id, html: html ?? "", lead: lead, embed: embed,
+                                       baseURL: ArticleHTML.browserURL(model.article?.url), active: showsWebBody,
+                                       findSession: findPresented ? findSession : nil,
+                                       findQuery: findQuery, onFindResult: { webFindResult = $0 },
+                                       onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) },
+                                       onImage: openImage, onImageFeedback: showImageFeedback) { layout in
+                            if showsWebBody, let article = model.article { nativeHeader(article, layout: layout) }
+                        }
+                        #if os(macOS)
+                        .overlay(alignment: .top) { compactBar }
+                        #endif
+                        // The native view's ideal size must not become the viewport's minimum.
+                        .frame(minHeight: 0)
+                        .onDisappear { ReaderWebHost.shared.flushPosition() }
+                    }
+                    .opacity(showsWebBody ? 1 : 0)
+                    .allowsHitTesting(showsWebBody)
+                    .accessibilityHidden(!showsWebBody)
+                }
+                if !showsWebBody { nonWebReader }
+            }
+        }
+        .onChange(of: findQuery) {
+            webFindResult = nil
+            plainFindIndex = 1
+        }
+        .onChange(of: showingTranslation) {
+            webFindResult = nil
+            plainFindIndex = 1
         }
         .onChange(of: showsWebBody, initial: true) { _, showsWebBody in
             // While a cold detail is loading, leave the same representable in its
             // slot under the loading UI. The outgoing DOM still owns its offset.
             if showsWebBody || !waitingForBody { hasWebBody = showsWebBody }
+            if !showsWebBody {
+                ReaderWebHost.shared.clearFind(session: findSession)
+                webFindResult = nil
+            }
         }
         .onChange(of: waitingForBody) { _, waiting in
             if !waiting && !showsWebBody { hasWebBody = false }
@@ -191,6 +232,7 @@ struct ArticleReaderView: View {
             ReaderWebHost.shared.sceneChanged(active: phase == .active, background: phase == .background)
         }
         .onChange(of: id) { _, id in
+            closeFind()
             model.cancelLoading()
             chrome.reset()
             #if os(iOS)
@@ -208,6 +250,7 @@ struct ArticleReaderView: View {
             await model.load()
         }
         .onDisappear {
+            closeFind()
             model.cancelLoading()
             #if os(macOS)
             shareTask?.cancel()
@@ -215,58 +258,106 @@ struct ArticleReaderView: View {
         }
     }
 
-    @ViewBuilder private var nonWebReader: some View {
-        if let introduction = ArticleContent.introduction(for: model.article?.url),
-           model.article.map(ArticlePresentation.isVideo) == true,
-           model.detail.flatMap({ ArticlePresentation.readerHTML(detail: $0) }) == nil {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    headerContent
-                    if model.message != nil || model.stateMessage != nil { errors }
+    private var canFind: Bool { model.id == id && model.detail != nil }
+
+    private var canMoveFind: Bool { findPresented && (findResult?.total ?? 0) > 0 }
+
+    private var findResult: ReaderFindResult? {
+        guard !findQuery.isEmpty else { return nil }
+        if webMode { return webFindResult }
+        let total = plainFind.total
+        return total > 0 ? ReaderFindResult(current: min(plainFindIndex, total), total: total) : .empty
+    }
+
+    private var plainFind: ReaderPlainFind {
+        ReaderPlainFind(sections: [plainLead, plainBody], query: findQuery)
+    }
+
+    private var introduction: ArticleContent.Introduction? {
+        guard model.article.map(ArticlePresentation.isVideo) == true,
+              model.detail.flatMap({ ArticlePresentation.readerHTML(detail: $0) }) == nil else { return nil }
+        return ArticleContent.introduction(for: model.article?.url)
+    }
+
+    private var hasPlainText: Bool {
+        guard let text = model.detail?.contentText else { return false }
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var plainLead: String {
+        guard introduction == nil, hasPlainText, let detail = model.detail else { return "" }
+        return ArticleContent.lead(detail, summary: ArticlePresentation.displaySummary(for: detail.article,
+                                   showTranslation: showingTranslatedTitle)) ?? ""
+    }
+
+    private var plainBody: String {
+        guard let detail = model.detail else { return "" }
+        if introduction != nil { return ArticleContent.introductionText(detail) }
+        if hasPlainText, let text = detail.contentText { return text }
+        return ArticlePresentation.displaySummary(for: detail.article, showTranslation: showingTranslatedTitle)
+    }
+
+    private func openFind() {
+        guard canFind else { return }
+        findPresented = true
+        findFocusRequest += 1
+    }
+
+    private func closeFind() {
+        ReaderWebHost.shared.clearFind(session: findSession)
+        findPresented = false
+        findQuery = ""
+        webFindResult = nil
+        plainFindIndex = 1
+    }
+
+    private func moveFind(_ direction: Int) {
+        guard canMoveFind else { return }
+        if webMode {
+            ReaderWebHost.shared.moveFind(.init(session: findSession, articleID: model.id, query: findQuery), by: direction)
+        } else if var result = findResult {
+            result.move(by: direction)
+            plainFindIndex = result.current
+        }
+    }
+
+    private var nonWebReader: some View {
+        let find = plainFind
+        let active = min(plainFindIndex, find.total)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: introduction == nil ? 24 : 16) {
+                headerContent
+                if model.message != nil || model.stateMessage != nil { errors }
+                if let introduction {
                     Divider()
                     Text(introduction.title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                    if let detail = model.detail {
-                        let text = ArticleContent.introductionText(detail)
-                        if !text.isEmpty {
-                            Text(text).font(.system(size: 16)).lineSpacing(5).textSelection(.enabled)
-                        }
-                    } else if model.isLoading {
+                    if !plainBody.isEmpty {
+                        find.highlight(plainBody, section: 1, active: active)
+                            .font(.system(size: 16)).lineSpacing(5).textSelection(.enabled)
+                    } else if model.detail == nil, model.isLoading {
                         ProgressView("正在加载简介…")
                     }
-                }
-                .frame(maxWidth: Theme.readerWidth, alignment: .leading)
-                .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
-                .frame(maxWidth: .infinity, alignment: .center)
-            }
-        } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    headerContent
-                    if model.message != nil || model.stateMessage != nil { errors }
-                    if let detail = model.detail {
-                        if let text = detail.contentText, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            if let lead = ArticleContent.lead(detail,
-                                summary: ArticlePresentation.displaySummary(for: detail.article, showTranslation: showingTranslatedTitle)) {
-                                Text(lead).font(.callout).foregroundStyle(.secondary).lineSpacing(5).textSelection(.enabled)
-                                Divider()
-                            }
-                            Text(text).font(.body).lineSpacing(6).textSelection(.enabled)
-                        } else {
-                            let summary = ArticlePresentation.displaySummary(for: detail.article, showTranslation: showingTranslatedTitle)
-                            if !summary.isEmpty {
-                                Text(summary).font(.body).lineSpacing(6).textSelection(.enabled)
-                            }
-                            ContentUnavailableView("此文章没有正文", systemImage: "doc.text",
-                                description: Text("可以通过“打开原文”阅读来源网站。"))
-                        }
-                    } else if model.isLoading {
-                        ProgressView("正在加载正文…").frame(maxWidth: .infinity)
+                } else if model.detail != nil {
+                    if !plainLead.isEmpty {
+                        find.highlight(plainLead, section: 0, active: active)
+                            .font(.callout).foregroundStyle(.secondary).lineSpacing(5).textSelection(.enabled)
+                        Divider()
                     }
+                    if !plainBody.isEmpty {
+                        find.highlight(plainBody, section: 1, active: active)
+                            .font(.body).lineSpacing(6).textSelection(.enabled)
+                    }
+                    if !hasPlainText {
+                        ContentUnavailableView("此文章没有正文", systemImage: "doc.text",
+                            description: Text("可以通过“打开原文”阅读来源网站。"))
+                    }
+                } else if model.isLoading {
+                    ProgressView("正在加载正文…").frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: Theme.readerWidth, alignment: .leading)
-                .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
-                .frame(maxWidth: .infinity, alignment: .center)
             }
+            .frame(maxWidth: Theme.readerWidth, alignment: .leading)
+            .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
     }
 

@@ -18,6 +18,9 @@ struct ArticleWebView<Header: View>: View {
     let baseURL: URL?
     /// A cold detail can keep the mounted host idle while the loading UI is shown.
     var active = true
+    var findSession: UUID?
+    var findQuery = ""
+    var onFindResult: (ReaderFindResult) -> Void = { _ in }
     /// Reports the content offset (0 at the top) and the largest in-bounds offset, when known.
     var onScroll: (Double, Double?) -> Void = { _, _ in }
     var onImage: (String) -> Void = { _ in }
@@ -43,6 +46,7 @@ struct ArticleWebView<Header: View>: View {
                                                       fontSize: fontSize, dark: colorScheme == .dark),
                             onImage: onImage,
                             onImageFeedback: onImageFeedback,
+                            findSession: findSession, findQuery: findQuery, onFindResult: onFindResult,
                             paneWidth: layout.width, client: connection.client, open: { openURL($0) },
                             onScroll: onScroll, active: active, actionFrames: actionFrames)
                     .frame(width: viewport.size.width, height: viewport.size.height)
@@ -60,7 +64,7 @@ struct ArticleWebView<Header: View>: View {
             .clipped()
         }
         #if os(iOS)
-        .ignoresSafeArea(.container, edges: [.top, .bottom])
+        .ignoresSafeArea(.container, edges: findSession == nil ? [.top, .bottom] : [.bottom])
         #endif
     }
 }
@@ -120,6 +124,9 @@ private struct HTMLWebView {
     let content: ReaderWebContent
     let onImage: (String) -> Void
     let onImageFeedback: (String) -> Void
+    let findSession: UUID?
+    let findQuery: String
+    let onFindResult: (ReaderFindResult) -> Void
     let paneWidth: Double
     let client: APIClient?
     let open: (URL) -> Void
@@ -137,6 +144,9 @@ private struct HTMLWebView {
         host.onImageFeedback = onImageFeedback
         #endif
         host.apply(content, paneWidth: paneWidth)
+        if let findSession {
+            host.updateFind(.init(session: findSession, articleID: content.id, query: findQuery), onResult: onFindResult)
+        }
     }
 }
 

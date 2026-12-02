@@ -96,6 +96,10 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var lastContent: ReaderWebContent?
     private var lastPaneWidth = 0.0
     private var queuedContent: (ReaderWebContent, Double)?
+    private var findRequest: ReaderFindRequest?
+    private var findResult: ((ReaderFindResult) -> Void)?
+    private var findReady = false
+    private var findGeneration = 0
     private var pendingRestore: (position: ReadingPosition, generation: Int, interaction: Int)?
     private var restoreRetryCount = 0
     private var restoreRetrying = false
@@ -105,10 +109,12 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var offsetObservation: NSKeyValueObservation?
     #endif
 
-    private override init() {
+    override init() {
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(imageHandler, forURLScheme: "myrss-image")
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        configuration.userContentController.addUserScript(WKUserScript(source: ReaderFindScript.install,
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.websiteDataStore = .nonPersistent()
         #if os(iOS)
         configuration.allowsInlineMediaPlayback = true
@@ -176,6 +182,9 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     func apply(_ content: ReaderWebContent, paneWidth: Double) {
         if lastContent?.dark != content.dark { trace("appearance-request-\(content.dark ? "dark" : "light")") }
         lastContent = content
+        if let findRequest, findRequest.articleID != content.id {
+            clearFind(session: findRequest.session)
+        }
         lastPaneWidth = paneWidth
         // Never overlap native about:blank navigations. A warm-up's delayed policy callback can
         // otherwise consume the next load's one-shot initialDocument permission and cancel it.
@@ -202,6 +211,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         let refresh = articleID == content.id && templateReady && (canSave || readerOwnsPosition)
         readerOwnsPosition = false
         documentKey = key
+        findReady = false
+        findGeneration += 1
         articleID = content.id
         canSave = false
         restoreGeneration += 1
@@ -230,7 +241,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             #else
             let keepDOMScroll = refresh
             #endif
-            var script = "document.documentElement.setAttribute('data-reader-owner','\(documentOwner)');"
+            var script = "globalThis.myrssFind?.clear();document.documentElement.setAttribute('data-reader-owner','\(documentOwner)');"
                 + ArticleHTML.swapScript(bodyHTML: body, lead: content.lead, headHeight: headHeight, keepScroll: keepDOMScroll)
                 + ";" + Self.installContentScripts
             let generation = restoreGeneration
@@ -257,6 +268,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
                     #if os(macOS)
                     if inlineRestore {
                         self.finishRestore(result, generation: generation, interaction: interaction)
+                        self.findContentReady()
                         return
                     }
                     #endif
@@ -318,6 +330,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     private func contentReady(generation: Int, saved: SavedPosition, keepScroll: Bool = false) {
         guard generation == restoreGeneration else { return }
+        defer { findContentReady() }
         if keepScroll || readerOwnsPosition { canSave = true; return }
         scroll.offset = 0
         onScroll(0, nil)
@@ -533,7 +546,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             self.restoreApplyCount += 1
             self.trace("restore-apply-0", snapshot: s)
             _ = try? await self.web.evaluateJavaScript("window.scrollTo(0,\(target + self.headHeight));true", in: nil, contentWorld: .defaultClient)
-            guard generation == self.restoreGeneration else { return }
+            guard generation == self.restoreGeneration, interaction == self.interactionGeneration else { return }
             self.web.isHidden = false
             self.canSave = true
             self.pendingRestore = nil
@@ -596,6 +609,65 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         restoreRetryCount = 0
     }
     #endif
+
+    // MARK: In-article find
+
+    func updateFind(_ request: ReaderFindRequest, onResult: @escaping (ReaderFindResult) -> Void) {
+        findResult = onResult
+        guard request != findRequest else { return }
+        findRequest = request
+        findGeneration += 1
+        searchReadyContent()
+    }
+
+    func clearFind(session: UUID) {
+        guard findRequest?.session == session else { return }
+        findRequest = nil
+        findResult = nil
+        findGeneration += 1
+        run("globalThis.myrssFind?.clear(); true")
+    }
+
+    func moveFind(_ request: ReaderFindRequest, by direction: Int) {
+        guard findReady, findRequest == request else { return }
+        performFind("return myrssFind.move(direction)", arguments: ["direction": direction])
+    }
+
+    private func findContentReady() {
+        findReady = true
+        searchReadyContent()
+    }
+
+    private func searchReadyContent() {
+        guard findReady, let findRequest, findRequest.articleID == articleID else { return }
+        performFind("return myrssFind.search(query)", arguments: ["query": findRequest.query])
+    }
+
+    private func performFind(_ script: String, arguments: [String: Any]) {
+        let generation = findGeneration
+        web.callAsyncJavaScript(
+            "if (document.documentElement.dataset.readerOwner !== owner) return null; " + script,
+            arguments: arguments.merging(["owner": documentOwner]) { _, owner in owner },
+            in: nil, in: .defaultClient
+        ) { [weak self] result in
+            MainActor.assumeIsolated {
+                guard let self, generation == self.findGeneration,
+                      case .success(let value) = result, let counts = value as? [Int], counts.count == 2 else { return }
+                self.findResult?(ReaderFindResult(current: counts[0], total: counts[1]))
+                if counts[1] > 0 {
+                    self.readerBeganScrolling()
+                    #if os(macOS)
+                    let top = ArticleReaderView.barHeight
+                    let bottom = 0.0
+                    #else
+                    let top = self.scroll.reserve
+                    let bottom = self.web.scrollView.adjustedContentInset.bottom
+                    #endif
+                    self.run("myrssFind.reveal(\(top), \(bottom))")
+                }
+            }
+        }
+    }
 
     // MARK: Scrolling
 
