@@ -115,7 +115,8 @@ struct MacArticleShareImageTests {
             #expect(compactText.contains("查看原文"), "OCR: \(text)")
             #expect(text.contains("Ali Breland"))
             #expect(text.contains("The Atlantic"))
-            #expect(text.contains("Ideas"))
+            #expect(document.html.contains("The Atlantic · Ideas"))
+            #expect(text.range(of: #"\b[Il]deas\b"#, options: .regularExpression) != nil, "OCR: \(text)")
         }
 
         // Check that each symbol is actually painted to the left of its label in the exported PNG.

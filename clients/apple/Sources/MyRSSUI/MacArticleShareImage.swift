@@ -51,7 +51,7 @@ struct MacArticleShareDocument {
             color: var(--muted); font-size: 12px; line-height: 1.5; }
         .share-action { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
         .share-action img { width: 1.3em; height: 1em !important; object-fit: contain;
-            margin: 0; border-radius: 0; }
+            margin: 0; border-radius: 0; box-shadow: none; }
         </style></head><body>
         <header class="share-header"><h1>\(ArticleHTML.escape(title))</h1>\(
             meta.isEmpty ? "" : "<p class=\"share-meta\">\(ArticleHTML.escape(meta))</p>"

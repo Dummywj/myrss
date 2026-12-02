@@ -281,15 +281,26 @@ public enum ArticleHTML {
 
     /// Paint-only appearance changes, including UIKit's background snapshot traits, never reload the article.
     public static func appearanceScript(dark: Bool) -> String {
-        let accent = dark ? "#82b2ff" : "#2563c9"
-        let properties = ["ink": dark ? "#dcdee3" : "#26282d", "muted": dark ? "#9a9ea8" : "#6a6f78",
-                          "accent": accent, "hairline": dark ? "#ffffff1f" : "#0000001a",
-                          "tint": dark ? "#ffffff0d" : "#0000000a", "background": readerBackground(dark: dark),
-                          "link-line": accent + "66", "quote-line": accent + "88", "mark": accent + "33"]
+        let properties = themeProperties(dark: dark)
         let setters = properties.sorted(by: { $0.key < $1.key }).map {
             "r.style.setProperty('--\($0.key)',\(jsonString($0.value)));"
         }.joined()
         return "(function(){var r=document.documentElement;\(setters)r.style.colorScheme='\(dark ? "dark" : "light")';return true;})()"
+    }
+
+    private static func themeProperties(dark: Bool) -> [String: String] {
+        if dark {
+            return ["ink": "#dcdee3", "ink-strong": "#f0f2f6", "muted": "#989ea8",
+                    "accent": "#82b2ff", "accent-soft": "#82b2ff1a", "accent-border": "#82b2ff40",
+                    "surface": "#23262d", "surface-subtle": "#202329", "hairline": "#ffffff1f", "tint": "#ffffff0d",
+                    "background": readerBackground(dark: true), "code-bg": "#82b2ff16", "code-ink": "#a6c8ff",
+                    "quote-bg": "#212733", "quote-line": "#82b2ff", "link-line": "#82b2ff66", "mark": "#82b2ff33"]
+        }
+        return ["ink": "#25282e", "ink-strong": "#15181e", "muted": "#666c77",
+                "accent": "#2563c9", "accent-soft": "#2563c914", "accent-border": "#2563c938",
+                "surface": "#f3f0e8", "surface-subtle": "#f7f5ef", "hairline": "#00000018", "tint": "#0000000a",
+                "background": readerBackground(dark: false), "code-bg": "#2563c910", "code-ink": "#1d4f9f",
+                "quote-bg": "#f3f5fa", "quote-line": "#2563c9", "link-line": "#2563c966", "mark": "#2563c92b"]
     }
 
     static func jsonString(_ text: String) -> String {
@@ -346,18 +357,15 @@ public enum ArticleHTML {
         let imageWidth = min(100, max(1, imageMaxWidthPercent))
         let inset = topInset.isFinite ? min(2000, max(0, topInset)) : 0
         let size = fontSize.isFinite ? min(72, max(12, fontSize)) : 17
-        let ink = dark ? "#dcdee3" : "#26282d"
-        let muted = dark ? "#9a9ea8" : "#6a6f78"
-        let accent = dark ? "#82b2ff" : "#2563c9"
-        let hairline = dark ? "#ffffff1f" : "#0000001a"
-        let tint = dark ? "#ffffff0d" : "#0000000a"
+        let theme = themeProperties(dark: dark)
+        let tokens = theme.sorted(by: { $0.key < $1.key }).map { "--\($0.key): \($0.value);" }.joined(separator: " ")
         return """
         <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src myrss-image: data:; style-src 'unsafe-inline'\(embed.map { "; frame-src \($0.frameOrigin)" } ?? "")">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <style>
         /* Layout contract: docs/reader-typography.md. One template for iPhone and Mac. */
-        :root { color-scheme: \(dark ? "dark" : "light"); --fs: \(size)px; --pad: 20px; --head: \(Int(inset))px; --ink: \(ink); --muted: \(muted); --accent: \(accent); --hairline: \(hairline); --tint: \(tint); --background: \(readerBackground(dark: dark)); --link-line: \(accent)66; --quote-line: \(accent)88; --mark: \(accent)33; }
+        :root { color-scheme: \(dark ? "dark" : "light"); --fs: \(size)px; --pad: 20px; --head: \(Int(inset))px; \(tokens) }
         @media (min-width: 600px) { :root { --pad: 32px; } }
         @media (min-width: 1000px) { :root { --pad: 40px; } }
         *, *::before, *::after { box-sizing: border-box; }
@@ -379,26 +387,27 @@ public enum ArticleHTML {
         ul, ol { padding-left: 1.5em; } li + li { margin-top: .4em; } li > ul, li > ol { margin: .4em 0 0; } li > p { margin-bottom: .5em; }
         ol { font-variant-numeric: tabular-nums; }
         /* Chinese has no true italics; keep emphasis upright and mark it with weight instead */
-        em, i, cite, dfn, var, address { font-style: normal; } em, i { font-weight: 600; } strong, b { font-weight: 650; }
+        em, i, cite, dfn, var, address { font-style: normal; } em, i { font-weight: 600; } strong, b { font-weight: 650; color: var(--ink-strong); }
         img, video, svg { max-width: 100%; height: auto; }
-        img { max-width: \(imageWidth)% !important; height: auto !important; display: block; margin: 1.4em auto; border-radius: 8px; -webkit-touch-callout: default; -webkit-user-select: none; user-select: none; }
+        img { max-width: \(imageWidth)% !important; height: auto !important; display: block; margin: 1.4em auto; border-radius: 10px; box-shadow: 0 2px 12px rgba(0, 0, 0, .06); -webkit-touch-callout: default; -webkit-user-select: none; user-select: none; }
         figure { margin-left: 0; margin-right: 0; } figure > img, figure > picture { margin-bottom: .8em; }
         figcaption { width: \(imageWidth)%; margin: -.4em auto 1.4em; color: var(--muted); font-size: .85em; line-height: 1.5; text-align: center; }
-        table { display: block; max-width: 100%; width: auto; overflow-x: auto; border-collapse: collapse; font-size: .94em; -webkit-overflow-scrolling: touch; }
-        @media (max-width: 599px) { table { font-size: .9em; } pre { padding: 12px 14px; } }
-        th, td { border: 1px solid var(--hairline); padding: .4em .7em; text-align: left; vertical-align: top; } th { background: var(--tint); font-weight: 600; }
-        tbody tr:nth-child(even) td { background: var(--tint); }
-        h1, h2, h3, h4, h5, h6 { line-height: 1.35; margin: 2em 0 .6em; font-weight: 650; letter-spacing: .01em; text-align: left; }
-        h1 { font-size: 1.6em; margin: 1.6em 0 .7em; } h2 { font-size: 1.3em; } h3 { font-size: 1.12em; margin: 1.7em 0 .5em; }
+        table { display: block; max-width: 100%; width: max-content; overflow-x: auto; border-collapse: separate; border-spacing: 0; border: 1px solid var(--hairline); border-radius: 10px; overflow-y: hidden; font-size: .94em; -webkit-overflow-scrolling: touch; }
+        @media (max-width: 599px) { table { font-size: .9em; } }
+        th, td { padding: .58em .85em; text-align: left; vertical-align: top; border: 0; border-bottom: 1px solid var(--hairline); } th { background: var(--surface); color: var(--ink-strong); font-weight: 650; }
+        tbody tr:last-child td { border-bottom: 0; } tbody tr:nth-child(even) td { background: var(--surface-subtle); }
+        ul li::marker, ol li::marker { color: var(--accent); font-weight: 600; }
+        h1, h2, h3 { color: var(--ink-strong); } h1, h2, h3, h4, h5, h6 { line-height: 1.35; margin: 2em 0 .6em; font-weight: 650; letter-spacing: .01em; text-align: left; }
+        h1 { font-size: 1.6em; margin: 1.6em 0 .7em; } h2 { font-size: 1.32em; margin: 2.2em 0 .85em; padding-left: .62em; border-left: 3.5px solid var(--accent); } h3 { font-size: 1.13em; margin: 1.8em 0 .55em; }
         h4 { font-size: 1em; color: var(--muted); margin: 1.5em 0 .4em; } h5, h6 { font-size: .95em; color: var(--muted); margin: 1.4em 0 .4em; }
         :is(h1, h2, h3, h4, h5, h6) + :is(h1, h2, h3, h4, h5, h6) { margin-top: .9em; }
         body > :first-child:is(h1, h2, h3, h4, h5, h6) { margin-top: 0; }
         a { color: var(--accent); text-decoration: none; border-bottom: 1px solid var(--link-line); overflow-wrap: anywhere; } a:hover { border-bottom-color: var(--accent); }
-        hr { border: 0; border-top: 1px solid var(--hairline); margin: 2em 0; }
-        code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .86em; letter-spacing: 0; background: var(--tint); border-radius: 4px; padding: .12em .35em; }
-        pre { padding: 14px 16px; border-radius: 10px; background: var(--tint); border: 1px solid var(--hairline); overflow-x: auto; white-space: pre; line-height: 1.55; letter-spacing: 0; -webkit-overflow-scrolling: touch; }
-        pre code { background: none; padding: 0; font-size: .85em; }
-        blockquote { margin-left: 0; margin-right: 0; padding: .6em 1em; border-left: 3px solid var(--quote-line); background: var(--tint); border-radius: 0 8px 8px 0; color: var(--muted); }
+        hr { border: 0; height: 1px; background: linear-gradient(90deg, transparent, var(--hairline) 12%, var(--hairline) 88%, transparent); margin: 2.2em 0; }
+        code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .86em; letter-spacing: 0; background: var(--code-bg); color: var(--code-ink); border: 1px solid var(--accent-border); border-radius: 5px; padding: .08em .36em; }
+        pre { padding: 16px 18px; margin: 1.4em 0; border-radius: 12px; background: var(--surface); border: 1px solid var(--hairline); box-shadow: 0 1px 2px rgba(0,0,0,.04); overflow-x: auto; white-space: pre; line-height: 1.55; letter-spacing: 0; -webkit-overflow-scrolling: touch; }
+        pre code { background: none; color: var(--ink); border: 0; padding: 0; font-size: .85em; }
+        blockquote { margin: 1.4em 0; padding: .85em 1.15em; border-left: 3.5px solid var(--quote-line); background: var(--quote-bg); border-radius: 0 10px 10px 0; color: var(--ink); font-size: .97em; }
         blockquote > :first-child { margin-top: 0; } blockquote > :last-child { margin-bottom: 0; }
         .video { position: relative; aspect-ratio: 16 / 9; margin: 0 0 1.6em; border-radius: 10px; overflow: hidden; background: #000; }
         .video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
@@ -406,7 +415,7 @@ public enum ArticleHTML {
         kbd { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .8em; padding: .1em .45em; border: 1px solid var(--hairline); border-bottom-width: 2px; border-radius: 5px; }
         mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 .15em; }
         summary { cursor: default; font-weight: 600; } sup, sub { line-height: 0; } iframe { max-width: 100%; }
-        p.lead { font-size: 1.02em; line-height: 1.7; color: var(--muted); margin: 0 0 1.6em; padding-bottom: 1.3em; border-bottom: 1px solid var(--hairline); }
+        p.lead { font-size: .98em; line-height: 1.72; color: var(--muted); background: var(--surface-subtle); border: 1px solid var(--hairline); border-left: 3px solid var(--accent-border); border-radius: 10px; padding: .9em 1.15em; margin: 0 0 1.8em; }
         .hn-meta { font-size: .8em; color: var(--muted); border-top: 1px solid var(--hairline); padding-top: 1em; margin-top: 2.4em; }
         .hn-meta a { color: inherit; }
         </style></head><body>\(embed.map { "<div class=\"video\"><iframe src=\"\(escape($0.url.absoluteString))\" allowfullscreen allow=\"fullscreen; picture-in-picture; encrypted-media\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></div>" } ?? "")\(lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "")<div id="content">\(body)</div></body></html>

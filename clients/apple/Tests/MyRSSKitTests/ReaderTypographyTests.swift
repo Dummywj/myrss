@@ -32,6 +32,33 @@ struct ReaderTypographyTests {
         #expect(html.contains("body * { max-width: 100%") && !html.contains("min-height") && !html.contains("100vh"))
     }
 
+    @Test(arguments: [false, true])
+    func documentAndAppearanceUseTheSameThemeProperties(dark: Bool) throws {
+        let document = ArticleHTML.document(body: "", fontSize: 17, dark: dark)
+        let appearance = ArticleHTML.appearanceScript(dark: dark)
+        let layoutProperties = ["--fs", "--pad", "--head"]
+        func properties(in text: String, matching pattern: String) throws -> [(String, String)] {
+            let regex = try NSRegularExpression(pattern: pattern)
+            return try regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
+                let name = try #require(Range(match.range(at: 1), in: text))
+                let value = try #require(Range(match.range(at: 2), in: text))
+                return (String(text[name]), String(text[value]))
+            }
+        }
+        let declarations = try properties(in: document, matching: #"(--[\w-]+)\s*:\s*([^;{}]+);"#)
+            .filter { !layoutProperties.contains($0.0) }
+        let setters = try properties(in: appearance, matching: #"setProperty\('(--[\w-]+)',"([^"]*)"\)"#)
+        let initial = Dictionary(declarations, uniquingKeysWith: { _, last in last })
+        let live = Dictionary(setters, uniquingKeysWith: { _, last in last })
+        #expect(Set(initial.keys) == ["--accent", "--accent-border", "--accent-soft", "--background", "--code-bg",
+                                     "--code-ink", "--hairline", "--ink", "--ink-strong", "--link-line", "--mark",
+                                     "--muted", "--quote-bg", "--quote-line", "--surface", "--surface-subtle", "--tint"])
+        #expect(initial == live)
+        #expect(declarations.count == initial.count)
+        #expect(setters.count == live.count)
+        #expect(initial["--background"] == ArticleHTML.readerBackground(dark: dark))
+    }
+
     @Test func platformImageWidthAndClampedOverrides() {
         #if os(macOS)
         #expect(ArticleHTML.defaultImageMaxWidthPercent == 80)
@@ -44,6 +71,50 @@ struct ReaderTypographyTests {
         #expect(standard.contains("img { max-width: \(ArticleHTML.defaultImageMaxWidthPercent)% !important"))
         #expect(minimum.contains("img { max-width: 1% !important"))
         #expect(maximum.contains("img { max-width: 100% !important"))
+    }
+
+    @Test(arguments: [390, 834, 1100])
+    @MainActor func wideTableScrollsWithinTheReaderColumn(viewportWidth: Int) async throws {
+        let html = """
+        <table>
+          <thead><tr><th>Metric</th><th>Minimum</th><th>Current</th><th>Maximum</th></tr></thead>
+          <tbody><tr><td>Bytes</td><td>100000000000</td><td>200000000000</td><td>300000000000</td></tr></tbody>
+        </table>
+        """
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: viewportWidth, height: 700), configuration: configuration)
+        defer { web.stopLoading() }
+        web.loadHTMLString(ArticleHTML.document(body: html, fontSize: 17, dark: false), baseURL: nil)
+        let measure = """
+        (() => {
+            const table = document.querySelector('table');
+            if (!table) return [];
+            const root = document.documentElement;
+            table.scrollLeft = table.scrollWidth;
+            return [root.scrollWidth, root.clientWidth, table.offsetWidth,
+                    document.querySelector('#content').clientWidth, table.scrollLeft,
+                    table.clientWidth, table.scrollWidth];
+        })()
+        """
+        var dimensions: [Int] = []
+        for _ in 0..<100 {
+            if let result = try? await web.evaluateJavaScript(measure) as? [Int], result.count == 7 {
+                dimensions = result
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try #require(dimensions.count == 7)
+        #expect(dimensions[0] == dimensions[1])
+        #expect(dimensions[2] <= dimensions[3])
+        if viewportWidth == 390 {
+            #expect(dimensions[4] > 0)
+            #expect(dimensions[4] == dimensions[6] - dimensions[5])
+        } else {
+            #expect(dimensions[4] == 0)
+            #expect(dimensions[5] == dimensions[6])
+        }
     }
 
     @Test(arguments: [80, 100])
