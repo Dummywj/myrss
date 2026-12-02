@@ -319,7 +319,7 @@ class GithubDigestSlot(Base):
 
 
 class GithubDigestRepo(Base):
-    """Repository history used to avoid featuring the same project for 30 days."""
+    """Repository history used to prioritize projects absent from recent digests."""
 
     __tablename__ = "github_digest_repos"
     __table_args__ = (

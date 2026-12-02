@@ -20,7 +20,7 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 from lxml import html
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from myrss.collector import fetch, parse_feed
@@ -55,6 +55,7 @@ GROUP_NAME = "GitHub 热门"
 FEED_TITLE = "GitHub 热门"
 MAX_PROJECTS = 5
 DEDUP_DAYS = 30
+REPEAT_MIN_DAYS = 7
 BEIJING = ZoneInfo("Asia/Shanghai")
 TRENDING_URL = "https://github.com/trending?since=weekly"
 log = logging.getLogger("myrss.github_digest")
@@ -385,13 +386,33 @@ def fetch_candidates(*, route_url: str | None = None, allow_fallback: bool = Fal
         return parse_github_trending_html(response["content"])
 
 
-def select_candidates(projects: list[TrendingProject], previously_featured: set[str], limit: int = MAX_PROJECTS):
-    eligible = []
+def select_candidates(
+    projects: list[TrendingProject],
+    recent_history: dict[str, datetime],
+    slot_at: datetime,
+    limit: int = MAX_PROJECTS,
+) -> list[TrendingProject]:
+    fresh: list[TrendingProject] = []
+    repeats: list[tuple[datetime, TrendingProject]] = []
+    seen: set[str] = set()
+    repeat_cutoff = slot_at - timedelta(days=REPEAT_MIN_DAYS)
     for project in projects:
-        if project.is_collection or project.repo in previously_featured:
+        repo_key = project.repo.lower()
+        if project.is_collection or repo_key in seen:
             continue
-        eligible.append(project)
-    return eligible[:limit]
+        seen.add(repo_key)
+        last_featured = recent_history.get(repo_key)
+        if last_featured is None:
+            fresh.append(project)
+        elif last_featured <= repeat_cutoff:
+            repeats.append((last_featured, project))
+
+    shortfall = limit - len(fresh)
+    if shortfall <= 0:
+        return fresh[:limit]
+    # Stable sorting keeps weekly ranking order among equally old appearances.
+    repeats.sort(key=lambda repeat: repeat[0])
+    return fresh + [project for _, project in repeats[:shortfall]]
 
 
 def _candidate_payload(projects: list[TrendingProject]) -> list[dict]:
@@ -659,9 +680,15 @@ def setup_feed(db: Session, owner_name: str = "owner") -> tuple[Subscription, Gr
     return sub, group, feed
 
 
-def previous_repos(db: Session, slot_at: datetime) -> set[str]:
+def recent_repo_history(db: Session, slot_at: datetime) -> dict[str, datetime]:
     cutoff = slot_at - timedelta(days=DEDUP_DAYS)
-    return set(db.scalars(select(GithubDigestRepo.repo_full_name).where(GithubDigestRepo.featured_at >= cutoff)))
+    repo_key = func.lower(GithubDigestRepo.repo_full_name)
+    history = db.execute(
+        select(repo_key, func.max(GithubDigestRepo.featured_at))
+        .where(GithubDigestRepo.featured_at >= cutoff)
+        .group_by(repo_key)
+    )
+    return {repo: featured_at for repo, featured_at in history}
 
 
 def create_article(db: Session, slot_at: datetime, projects: list[TrendingProject], copy: dict, feed_id: str) -> Article:
@@ -688,7 +715,7 @@ def create_article(db: Session, slot_at: datetime, projects: list[TrendingProjec
 def run_dry_run(*, output: str | None = None) -> dict:
     slot_at = now()
     candidates = [enrich_project(p) for p in fetch_candidates(allow_fallback=True)]
-    selected = select_candidates(candidates, set())
+    selected = select_candidates(candidates, {}, slot_at)
     copy = generate_copy(selected, dry_run=True)
     rendered = render_html(selected, copy, slot_at)
     shown = [row["repo"] for row in copy["projects"]]
@@ -722,7 +749,7 @@ def run_slot(slot_at: datetime) -> str | None:
         with Session(engine()) as db:
             sub, _, feed = setup_feed(db)
             candidates = [enrich_project(p) for p in fetch_candidates()]
-            selected = select_candidates(candidates, previous_repos(db, slot_at))
+            selected = select_candidates(candidates, recent_repo_history(db, slot_at), slot_at)
             if not selected:
                 raise ValueError("no eligible GitHub projects")
             copy = generate_copy(selected)

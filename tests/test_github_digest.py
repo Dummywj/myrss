@@ -17,6 +17,7 @@ from myrss.github_digest import (
     parse_github_trending_html,
     parse_rsshub_trending,
     parse_stars_gained,
+    recent_repo_history,
     render_html,
     run_slot,
     schedule_due,
@@ -136,16 +137,22 @@ def test_collection_repositories_are_excluded(repo):
 
 
 def test_thirty_day_dedupe_selection(db):
-    db.add(GithubDigestRepo(repo_full_name="old/repo", featured_at=now() - timedelta(days=2)))
-    db.add(GithubDigestRepo(repo_full_name="expired/repo", featured_at=now() - timedelta(days=31)))
+    slot_at = datetime(2026, 12, 1, 1, tzinfo=UTC)
+    db.add_all([
+        GithubDigestRepo(repo_full_name="recent/repo", featured_at=slot_at - timedelta(days=2)),
+        GithubDigestRepo(repo_full_name="boundary/repo", featured_at=slot_at - timedelta(days=30)),
+        GithubDigestRepo(repo_full_name="expired/repo", featured_at=slot_at - timedelta(days=30, seconds=1)),
+    ])
     db.commit()
     projects = [
-        TrendingProject("old/repo", "repo", "https://github.com/old/repo"),
-        TrendingProject("expired/repo", "repo", "https://github.com/expired/repo"),
-        TrendingProject("new/repo", "repo", "https://github.com/new/repo"),
+        TrendingProject(f"{owner}/repo", "repo", f"https://github.com/{owner}/repo")
+        for owner in ("recent", "boundary", "expired", "new", "New")
     ]
-    recent = {"old/repo"}
-    assert [p.repo for p in select_candidates(projects, recent)] == ["expired/repo", "new/repo"]
+    recent = recent_repo_history(db, slot_at)
+    assert [p.repo for p in select_candidates(projects, recent, slot_at, limit=2)] == ["expired/repo", "new/repo"]
+    assert [p.repo for p in select_candidates(projects, recent, slot_at)] == [
+        "expired/repo", "new/repo", "boundary/repo",
+    ]
 
 
 def test_selection_preserves_rsshub_order_when_weekly_gain_is_known():
@@ -154,7 +161,53 @@ def test_selection_preserves_rsshub_order_when_weekly_gain_is_known():
         TrendingProject("fast/repo", "repo", "https://github.com/fast/repo", stars_gained_week=4600),
         TrendingProject("faster/repo", "repo", "https://github.com/faster/repo", stars_gained_week=6400),
     ]
-    assert [p.repo for p in select_candidates(projects, set())] == ["old/repo", "fast/repo", "faster/repo"]
+    assert [p.repo for p in select_candidates(projects, {}, now())] == ["old/repo", "fast/repo", "faster/repo"]
+
+
+def test_due_digest_fills_previously_empty_weekly_list_and_records_each_repo_once(db, monkeypatch):
+    slot_at = datetime(2026, 12, 1, 1, tzinfo=UTC)
+    history = [
+        ("latest", timedelta(days=7, seconds=-1)),
+        ("boundary", timedelta(days=7)),
+        ("changed", timedelta(days=21)),
+        ("Changed", timedelta(days=3)),
+        ("tie-first", timedelta(days=12)),
+        ("tie-second", timedelta(days=12)),
+        ("oldest", timedelta(days=25)),
+        ("next", timedelta(days=9)),
+        ("too-recent", timedelta(days=6)),
+        ("current", timedelta()),
+        ("recent", timedelta(days=2)),
+    ]
+    db.add_all([
+        GithubDigestRepo(repo_full_name=f"a/{name}", featured_at=slot_at - age)
+        for name, age in history
+    ])
+    db.commit()
+    ranked_names = [name for name, _ in history if name != "Changed"]
+    ranked_names.insert(ranked_names.index("oldest"), "OLDEST")
+    candidates = [
+        TrendingProject(f"a/{name}", name, f"https://github.com/a/{name}", is_collection=name.startswith("list-"))
+        for name in [*(f"list-{i}" for i in range(5)), *ranked_names]
+    ]
+    generated = []
+
+    def generate(selected):
+        repos = [project.repo for project in selected]
+        generated.append(repos)
+        return {"hook": "榜单播报", "projects": [_digest_row(repo) for repo in repos]}
+
+    monkeypatch.setattr("myrss.github_digest.now", lambda: slot_at)
+    monkeypatch.setattr("myrss.github_digest.fetch_candidates", lambda: candidates)
+    monkeypatch.setattr("myrss.github_digest.enrich_project", lambda project: project)
+    monkeypatch.setattr("myrss.github_digest.generate_copy", generate)
+
+    article_id = schedule_due()
+    assert article_id is not None
+    assert schedule_due() == article_id
+    assert generated == [["a/OLDEST", "a/tie-first", "a/tie-second", "a/next", "a/boundary"]]
+    stored = db.scalars(select(GithubDigestRepo.repo_full_name).where(GithubDigestRepo.article_id == article_id))
+    assert sorted(stored) == sorted(generated[0])
 
 
 def test_weekly_gain_enrichment_matches_repo_and_preserves_order(monkeypatch):
