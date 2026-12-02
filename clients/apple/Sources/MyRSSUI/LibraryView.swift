@@ -9,14 +9,15 @@ import UIKit
 enum LibraryEditor: Identifiable {
     case newSubscription
     case subscription(Subscription)
-    case newGroup(String?)
+    case newGroup(parentId: String? = nil, movingSubscriptionId: String? = nil)
     case group(FeedGroup)
 
     var id: String {
         switch self {
         case .newSubscription: return "new-subscription"
         case .subscription(let item): return "subscription-" + item.id
-        case .newGroup(let parent): return "new-group-" + (parent ?? "root")
+        case .newGroup(_, let subscriptionId?): return "new-group-for-" + subscriptionId
+        case .newGroup(let parent, nil): return "new-group-" + (parent ?? "root")
         case .group(let group): return "group-" + group.id
         }
     }
@@ -137,6 +138,7 @@ struct MainView: View {
                         }
                     }
                 }
+                .disabled(item.isGroup && (!connection.requests.isOnline || library.isMutating))
             } message: { item in
                 Text(item.isGroup ? "仅可删除空分组“\(item.name)”。" : "将退订“\(item.name)”，之后可重新添加。")
             }
@@ -291,12 +293,14 @@ struct MainView: View {
                     icon: { Image(systemName: "tray.full") }
             }
             LibraryScopeLink(selection: .starred, landscape: landscape) { Label("收藏", systemImage: "star") }
-            Section("分组与订阅") {
+            Section {
                 ForEach(library.groupTree) { node in
                     LibraryGroupBranch(node: node, library: library, preferences: preferences, landscape: landscape,
                                        edit: { editor = $0 }, remove: { deletion = $0 })
                 }
                 ForEach(library.subscriptions(in: nil)) { subscription in subscriptionLink(subscription, landscape: landscape) }
+            } header: {
+                groupsHeader
             }
             if library.subscriptions.isEmpty && library.groups.isEmpty && !library.isLoading {
                 Text(library.isIncomplete ? "订阅加载失败，请重试。" : "暂无订阅，请添加订阅或导入 OPML。")
@@ -306,6 +310,25 @@ struct MainView: View {
         }
         .navigationTitle("myrss")
         .refreshable { await sync() }
+    }
+
+    private var groupsHeader: some View {
+        let canOrganize = connection.requests.isOnline && !library.isMutating
+        return HStack {
+            Text("分组与订阅")
+            Spacer()
+            Button { editor = .newGroup() } label: {
+                Label("新建分组", systemImage: "folder.badge.plus")
+                    .labelStyle(.iconOnly)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("新建分组")
+            .help("新建分组")
+            .disabled(!canOrganize)
+        }
+        #if os(macOS)
+        .modifier(SubscriptionDropTarget(library: library, groupId: nil, isEnabled: canOrganize))
+        #endif
     }
 
     private func scope(_ selected: LibrarySelection, showsDetailBesideList: Bool) -> some View {
@@ -323,7 +346,7 @@ struct MainView: View {
 
     private func subscriptionLink(_ subscription: Subscription, landscape: Bool) -> some View {
         SubscriptionLink(subscription: subscription, library: library, landscape: landscape,
-                         edit: { editor = .subscription(subscription) },
+                         edit: { editor = $0 },
                          remove: { deletion = LibraryDeletion(id: subscription.id, name: subscription.displayTitle, isGroup: false) })
     }
 
@@ -393,7 +416,8 @@ struct MainView: View {
                 Button("任务（\(jobs.activeCount)）", systemImage: "list.bullet.rectangle") { showJobs = true }
                 #endif
                 Button("新增订阅", systemImage: "plus") { editor = .newSubscription }
-                Button("新增分组", systemImage: "folder.badge.plus") { editor = .newGroup(nil) }
+                Button("新建分组", systemImage: "folder.badge.plus") { editor = .newGroup() }
+                    .disabled(!connection.requests.isOnline)
                 Button("导入 OPML", systemImage: "square.and.arrow.down") { fileMessage = nil; showImport = true }
             } label: { Label("添加与导入", systemImage: "plus") }
             .disabled(library.isMutating || jobs.isSubmitting)
@@ -473,12 +497,15 @@ private struct LibraryScopeLink<Label: View>: View {
 }
 
 private struct LibraryGroupBranch: View {
+    @Environment(ConnectionModel.self) private var connection
     let node: GroupNode
     let library: LibraryModel
     let preferences: ClientPreferences
     let landscape: Bool
     let edit: (LibraryEditor) -> Void
     let remove: (LibraryDeletion) -> Void
+
+    private var canOrganize: Bool { connection.requests.isOnline && !library.isMutating }
 
     var body: some View {
         DisclosureGroup(isExpanded: Binding(get: {
@@ -492,47 +519,122 @@ private struct LibraryGroupBranch: View {
             }
             ForEach(library.subscriptions(in: node.id)) { subscription in
                 SubscriptionLink(subscription: subscription, library: library, landscape: landscape,
-                                 edit: { edit(.subscription(subscription)) },
+                                 edit: edit,
                                  remove: { remove(LibraryDeletion(id: subscription.id, name: subscription.displayTitle, isGroup: false)) })
             }
         } label: {
-            LibraryScopeLink(selection: .group(node.id), landscape: landscape) { Label(node.group.name, systemImage: "folder") }
+            LibraryScopeLink(selection: .group(node.id), landscape: landscape) {
+                Label(node.group.name, systemImage: "folder")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+                #if os(macOS)
+                .modifier(SubscriptionDropTarget(library: library, groupId: node.id, isEnabled: canOrganize && !node.group.managed))
+                #endif
                 .contextMenu {
-                    Button("新增子分组") { edit(.newGroup(node.id)) }
-                    Button("改名") { edit(.group(node.group)) }
-                    Button("移动分组") { edit(.group(node.group)) }
-                    Button("删除分组", role: .destructive) { remove(LibraryDeletion(id: node.id, name: node.group.name, isGroup: true)) }
+                    if !node.group.managed {
+                        Button("新建子分组") { edit(.newGroup(parentId: node.id)) }
+                            .disabled(!canOrganize)
+                        Button("编辑") { edit(.group(node.group)) }
+                            .disabled(!canOrganize)
+                        Button("删除", role: .destructive, action: deleteGroup)
+                            .disabled(!canOrganize)
+                    }
                 }
                 .swipeActions {
-                    Button("删除", role: .destructive) { remove(LibraryDeletion(id: node.id, name: node.group.name, isGroup: true)) }
-                    Button("编辑") { edit(.group(node.group)) }.tint(.blue)
+                    if !node.group.managed {
+                        Button("删除", role: .destructive, action: deleteGroup)
+                            .disabled(!canOrganize)
+                        Button("编辑") { edit(.group(node.group)) }.tint(.blue)
+                            .disabled(!canOrganize)
+                    }
                 }
         }
+    }
+
+    private func deleteGroup() {
+        remove(LibraryDeletion(id: node.id, name: node.group.name, isGroup: true))
     }
 }
 
 struct SubscriptionLink: View {
+    @Environment(ConnectionModel.self) private var connection
     let subscription: Subscription
     let library: LibraryModel
     let landscape: Bool
-    let edit: () -> Void
+    let edit: (LibraryEditor) -> Void
     let remove: () -> Void
 
     var body: some View {
-        LibraryScopeLink(selection: .subscription(subscription.id), landscape: landscape) { SubscriptionRow(subscription: subscription) }
+        link
             .contextMenu {
-                Button("改名", action: edit)
-                Button("移动到分组", action: edit)
+                Button("改名") { edit(.subscription(subscription)) }
+                if !subscription.managed { moveMenu }
                 Button(subscription.paused ? "恢复订阅" : "暂停订阅", action: togglePause)
                 Button("退订", role: .destructive, action: remove)
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 Button("退订", role: .destructive, action: remove)
-                Button("编辑", action: edit).tint(.blue)
+                Button("编辑") { edit(.subscription(subscription)) }.tint(.blue)
             }
             .swipeActions(edge: .leading, allowsFullSwipe: false) {
                 Button(subscription.paused ? "恢复" : "暂停", action: togglePause).tint(.orange)
             }
+    }
+
+    @ViewBuilder private var link: some View {
+        let row = LibraryScopeLink(selection: .subscription(subscription.id), landscape: landscape) {
+            SubscriptionRow(subscription: subscription)
+        }
+        #if os(macOS)
+        if !subscription.managed && connection.requests.isOnline {
+            row.draggable(SubscriptionDragPayload.encode(id: subscription.id))
+        } else {
+            row
+        }
+        #else
+        row
+        #endif
+    }
+
+    private var moveMenu: some View {
+        Menu("移动到分组", systemImage: "folder") {
+            ForEach(moveDestinations, id: \.group.id) { destination in
+                Button { move(to: destination.group.id) } label: {
+                    if destination.group.id == subscription.groupId {
+                        Label(destination.path, systemImage: "checkmark")
+                    } else {
+                        Text(destination.path)
+                    }
+                }
+            }
+            if subscription.groupId != nil {
+                Divider()
+                Button("移出分组（未分组）", systemImage: "tray") { move(to: nil) }
+            }
+            Divider()
+            Button("新建分组…", systemImage: "folder.badge.plus") {
+                edit(.newGroup(movingSubscriptionId: subscription.id))
+            }
+        }
+        .disabled(!connection.requests.isOnline || library.isMutating)
+    }
+
+    private var moveDestinations: [(group: FeedGroup, path: String)] {
+        let groupsById = Dictionary(library.groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return library.groups.filter { !$0.managed }.map { group in
+            var names = [group.name]
+            var visited = Set([group.id])
+            var parentId = group.parentId
+            while let id = parentId, let parent = groupsById[id], visited.insert(id).inserted {
+                names.append(parent.name)
+                parentId = parent.parentId
+            }
+            return (group: group, path: names.reversed().joined(separator: " / "))
+        }.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    }
+
+    private func move(to groupId: String?) {
+        Task { await library.moveSubscription(id: subscription.id, toGroupId: groupId) }
     }
 
     private func togglePause() {
@@ -540,6 +642,47 @@ struct SubscriptionLink: View {
                                                 groupId: subscription.groupId, paused: !subscription.paused) }
     }
 }
+
+#if os(macOS)
+enum SubscriptionDragPayload {
+    private static let prefix = "myrss-subscription:"
+
+    static func encode(id: String) -> String { prefix + id }
+
+    static func subscriptionId(from payload: String) -> String? {
+        guard payload.hasPrefix(prefix) else { return nil }
+        let id = payload.dropFirst(prefix.count)
+        return id.isEmpty ? nil : String(id)
+    }
+}
+
+private struct SubscriptionDropTarget: ViewModifier {
+    let library: LibraryModel
+    let groupId: String?
+    let isEnabled: Bool
+    @State private var isTargeted = false
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content
+                .contentShape(Rectangle())
+                .background(isTargeted ? Color.accentColor.opacity(0.14) : .clear,
+                            in: RoundedRectangle(cornerRadius: 5))
+                .dropDestination(for: String.self) { items, _ in
+                    guard items.count == 1, let item = items.first,
+                          let id = SubscriptionDragPayload.subscriptionId(from: item),
+                          let subscription = library.subscriptions.first(where: { $0.id == id }),
+                          !subscription.managed, subscription.groupId != groupId else { return false }
+                    isTargeted = false
+                    Task { await library.moveSubscription(id: id, toGroupId: groupId) }
+                    return true
+                } isTargeted: { isTargeted = $0 }
+        } else {
+            content
+        }
+    }
+}
+#endif
 
 struct SubscriptionRow: View {
     let subscription: Subscription

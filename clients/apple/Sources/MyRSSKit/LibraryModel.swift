@@ -118,8 +118,8 @@ public final class LibraryModel {
             let created = try await client.createSubscription(SubscriptionCreate(
                 feedUrl: feedURL.trimmingCharacters(in: .whitespacesAndNewlines),
                 displayTitle: title.isEmpty ? nil : title, groupId: groupId))
-            invalidateLoad()
             upsert(created.subscription)
+            await saveMutation()
             return created
         } catch {
             duplicateSubscriptionId = (error as? APIError)?.problem?.subscriptionId
@@ -133,8 +133,19 @@ public final class LibraryModel {
         guard let current = subscriptions.first(where: { $0.id == id }) else { return false }
         let patch = SubscriptionPatch(
             displayTitle: title == current.displayTitle ? .unchanged : .set(title),
-            groupId: groupId == current.groupId ? .unchanged : .set(groupId),
+            groupId: current.managed || groupId == current.groupId ? .unchanged : .set(groupId),
             paused: paused == current.paused ? .unchanged : .set(paused))
+        return await updateSubscription(id: id, patch: patch)
+    }
+
+    public func moveSubscription(id: String, toGroupId groupId: String?) async -> Bool {
+        guard let subscription = subscriptions.first(where: { $0.id == id }), !subscription.managed else { return false }
+        if let groupId, !groups.contains(where: { $0.id == groupId && !$0.managed }) { return false }
+        guard subscription.groupId != groupId else { return true }
+        return await updateSubscription(id: id, patch: SubscriptionPatch(groupId: .set(groupId)))
+    }
+
+    private func updateSubscription(id: String, patch: SubscriptionPatch) async -> Bool {
         guard !patch.isEmpty else { return true }
         return await mutate {
             let updated = try await self.client.patchSubscription(id: id, patch)
@@ -152,15 +163,24 @@ public final class LibraryModel {
 
     @discardableResult
     public func addGroup(name: String, parentId: String?) async -> Bool {
-        await mutate {
-            let created = try await self.client.createGroup(GroupCreate(name: name, parentId: parentId))
-            self.upsert(created)
+        await createGroup(name: name, parentId: parentId) != nil
+    }
+
+    public func createGroup(name: String, parentId: String?) async -> FeedGroup? {
+        guard !isManagedGroup(id: parentId) else { return nil }
+        var created: FeedGroup?
+        let success = await mutate {
+            let group = try await self.client.createGroup(GroupCreate(name: name, parentId: parentId))
+            self.upsert(group)
+            created = group
         }
+        return success ? created : nil
     }
 
     @discardableResult
     public func updateGroup(id: String, name: String, parentId: String?) async -> Bool {
-        guard let current = groups.first(where: { $0.id == id }) else { return false }
+        guard let current = groups.first(where: { $0.id == id }), !current.managed else { return false }
+        if parentId != current.parentId, isManagedGroup(id: parentId) { return false }
         let patch = GroupPatch(name: name == current.name ? .unchanged : .set(name),
                                parentId: parentId == current.parentId ? .unchanged : .set(parentId))
         guard !patch.isEmpty else { return true }
@@ -172,10 +192,15 @@ public final class LibraryModel {
 
     @discardableResult
     public func deleteGroup(id: String) async -> Bool {
-        await mutate {
+        guard !isManagedGroup(id: id) else { return false }
+        return await mutate {
             try await self.client.deleteGroup(id: id)
             self.groups.removeAll { $0.id == id }
         }
+    }
+
+    private func isManagedGroup(id: String?) -> Bool {
+        groups.contains { $0.id == id && $0.managed }
     }
 
     private func mutate(_ operation: () async throws -> Void) async -> Bool {
@@ -185,7 +210,7 @@ public final class LibraryModel {
         defer { isMutating = false }
         do {
             try await operation()
-            invalidateLoad()
+            await saveMutation()
             return true
         } catch {
             message = errorMessage(error)
@@ -193,9 +218,10 @@ public final class LibraryModel {
         }
     }
 
-    private func invalidateLoad() {
-        loadRevision = UUID(); isLoading = false
-        if let offlineStore { Task { await offlineStore.saveLibrarySnapshot(LibrarySnapshot(groups: groups, subscriptions: subscriptions)) } }
+    private func saveMutation() async {
+        loadRevision = UUID()
+        isLoading = false
+        await offlineStore?.saveLibrarySnapshot(LibrarySnapshot(groups: groups, subscriptions: subscriptions))
     }
 
     private func upsert(_ subscription: Subscription) {

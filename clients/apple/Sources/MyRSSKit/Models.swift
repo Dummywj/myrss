@@ -34,10 +34,26 @@ public struct FeedGroup: Codable, Sendable, Equatable, Hashable, Identifiable {
     public let id: String
     public let name: String
     public let parentId: String?
+    public let managed: Bool
 
     enum CodingKeys: String, CodingKey {
-        case id, name
+        case id, name, managed
         case parentId = "parent_id"
+    }
+
+    init(id: String, name: String, parentId: String?, managed: Bool = false) {
+        self.id = id
+        self.name = name
+        self.parentId = parentId
+        self.managed = managed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        parentId = try c.decodeIfPresent(String.self, forKey: .parentId)
+        managed = try c.decodeIfPresent(Bool.self, forKey: .managed) ?? false
     }
 }
 
@@ -113,9 +129,10 @@ public struct Subscription: Codable, Sendable, Equatable, Hashable, Identifiable
     public let lastSuccessAt: Date?
     public let nextRefreshAt: Date
     public let lastError: ErrorInfo?
+    public let managed: Bool
 
     enum CodingKeys: String, CodingKey {
-        case id, paused
+        case id, paused, managed
         case feedId = "feed_id"
         case feedUrl = "feed_url"
         case displayTitle = "display_title"
@@ -126,6 +143,41 @@ public struct Subscription: Codable, Sendable, Equatable, Hashable, Identifiable
         case lastSuccessAt = "last_success_at"
         case nextRefreshAt = "next_refresh_at"
         case lastError = "last_error"
+    }
+
+    init(id: String, feedId: String, feedUrl: String, displayTitle: String, groupId: String?, paused: Bool,
+         unreadCount: Int, refreshStatus: RefreshStatus, lastAttemptAt: Date?, lastSuccessAt: Date?,
+         nextRefreshAt: Date, lastError: ErrorInfo?, managed: Bool = false) {
+        self.id = id
+        self.feedId = feedId
+        self.feedUrl = feedUrl
+        self.displayTitle = displayTitle
+        self.groupId = groupId
+        self.paused = paused
+        self.unreadCount = unreadCount
+        self.refreshStatus = refreshStatus
+        self.lastAttemptAt = lastAttemptAt
+        self.lastSuccessAt = lastSuccessAt
+        self.nextRefreshAt = nextRefreshAt
+        self.lastError = lastError
+        self.managed = managed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        feedId = try c.decode(String.self, forKey: .feedId)
+        feedUrl = try c.decode(String.self, forKey: .feedUrl)
+        displayTitle = try c.decode(String.self, forKey: .displayTitle)
+        groupId = try c.decodeIfPresent(String.self, forKey: .groupId)
+        paused = try c.decode(Bool.self, forKey: .paused)
+        unreadCount = try c.decode(Int.self, forKey: .unreadCount)
+        refreshStatus = try c.decode(RefreshStatus.self, forKey: .refreshStatus)
+        lastAttemptAt = try c.decodeIfPresent(Date.self, forKey: .lastAttemptAt)
+        lastSuccessAt = try c.decodeIfPresent(Date.self, forKey: .lastSuccessAt)
+        nextRefreshAt = try c.decode(Date.self, forKey: .nextRefreshAt)
+        lastError = try c.decodeIfPresent(ErrorInfo.self, forKey: .lastError)
+        managed = try c.decodeIfPresent(Bool.self, forKey: .managed) ?? false
     }
 }
 
