@@ -1,15 +1,20 @@
 import Foundation
 import Testing
 @testable import MyRSSKit
+#if os(macOS)
+@testable import MyRSSUI
+#endif
 
 // Test-only JSON fixtures. Production views never use these values.
-func subscriptionJSON(id: String = "sub-1", title: String = "测试源", group: String? = "group-1", paused: Bool = false) -> String {
-    let value: [String: Any] = [
+func subscriptionJSON(id: String = "sub-1", title: String = "测试源", group: String? = "group-1",
+                      paused: Bool = false, managed: Bool? = nil) -> String {
+    var value: [String: Any] = [
         "id": id, "feed_id": "feed-1", "feed_url": "https://feed.test/rss", "display_title": title,
         "group_id": group as Any? ?? NSNull(), "paused": paused, "unread_count": 8,
         "refresh_status": "ok", "last_attempt_at": NSNull(), "last_success_at": NSNull(),
         "next_refresh_at": "2026-11-03T03:00:00Z", "last_error": NSNull(),
     ]
+    value["managed"] = managed
     return String(data: try! JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), encoding: .utf8)!
 }
 
@@ -22,6 +27,113 @@ func jobJSON(id: String = "job-1", status: String, poll: Int? = 2, type: String 
 @Suite("Library endpoints and state")
 @MainActor
 struct LibraryTests {
+    @Test(arguments: [nil, false, true] as [Bool?])
+    func managedFlagDefaultsAndSurvivesSnapshotEncoding(managed: Bool?) throws {
+        let groupFields = managed.map { #","managed":\#($0)"# } ?? ""
+        let group = try JSONCoding.decoder().decode(
+            FeedGroup.self, from: Data(#"{"id":"group-1","name":"技术"\#(groupFields)}"#.utf8))
+        let subscription = try JSONCoding.decoder().decode(
+            Subscription.self, from: Data(subscriptionJSON(managed: managed).utf8))
+        #expect(group.managed == (managed ?? false))
+        #expect(subscription.managed == (managed ?? false))
+
+        let snapshot = LibrarySnapshot(groups: [group], subscriptions: [subscription])
+        let data = try JSONCoding.encoder().encode(snapshot)
+        let decoded = try JSONCoding.decoder().decode(LibrarySnapshot.self, from: data)
+        #expect(decoded.groups == [group])
+        #expect(decoded.subscriptions == [subscription])
+    }
+
+    @Test func moveSubscriptionPatchesOnlyGroupAndPersistsServerSnapshot() async {
+        let fixture = HTTPFixture { request in
+            if request.httpMethod == "PATCH" {
+                let body = request.httpBody.flatMap { String(data: $0, encoding: .utf8) }
+                return json(200, subscriptionJSON(group: body == #"{"group_id":"group-1"}"# ? "group-1" : nil))
+            }
+            if request.url?.path == "/api/v1/groups" { return json(200, testGroupsJSON) }
+            return json(200, "{\"items\":[\(subscriptionJSON(group: nil))],\"next_cursor\":null}")
+        }
+        defer { fixture.close() }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OfflineStore(directory: directory)
+        let model = LibraryModel(client: fixture.client, offlineStore: store)
+        await model.load()
+
+        #expect(await model.moveSubscription(id: "sub-1", toGroupId: "group-1"))
+        #expect(model.subscriptions.first?.groupId == "group-1")
+        #expect(await store.loadLibrarySnapshot()?.subscriptions == model.subscriptions)
+        #expect(await model.moveSubscription(id: "sub-1", toGroupId: "group-1"))
+        #expect(await model.moveSubscription(id: "sub-1", toGroupId: nil))
+        #expect(model.subscriptions.first?.groupId == nil)
+        #expect(await store.loadLibrarySnapshot()?.subscriptions == model.subscriptions)
+        #expect(await model.moveSubscription(id: "sub-1", toGroupId: nil))
+
+        let patches = fixture.requests.filter { $0.httpMethod == "PATCH" }
+        #expect(patches.map { $0.url?.path } == Array(repeating: "/api/v1/subscriptions/sub-1", count: 2))
+        #expect(patches.compactMap { $0.httpBody.flatMap { String(data: $0, encoding: .utf8) } }
+                == [#"{"group_id":"group-1"}"#, #"{"group_id":null}"#])
+    }
+
+    @Test func moveSubscriptionRefusesManagedAndMissingResources() async {
+        let fixture = HTTPFixture { request in
+            if request.url?.path == "/api/v1/groups" {
+                return json(200, #"{"items":[{"id":"system","name":"GitHub 热门","managed":true},{"id":"user","name":"技术"}]}"#)
+            }
+            let ordinary = subscriptionJSON(group: nil)
+            let managed = subscriptionJSON(id: "managed-sub", group: "system", managed: true)
+            return json(200, "{\"items\":[\(ordinary),\(managed)]}")
+        }
+        defer { fixture.close() }
+        let model = LibraryModel(client: fixture.client)
+        await model.load()
+
+        #expect(!(await model.moveSubscription(id: "managed-sub", toGroupId: "user")))
+        #expect(!(await model.moveSubscription(id: "managed-sub", toGroupId: nil)))
+        #expect(!(await model.moveSubscription(id: "sub-1", toGroupId: "system")))
+        #expect(!(await model.moveSubscription(id: "sub-1", toGroupId: "missing")))
+        #expect(!(await model.moveSubscription(id: "missing", toGroupId: "user")))
+        #expect(fixture.requests.map(\.httpMethod) == ["GET", "GET"])
+        #expect(model.subscriptions.map(\.groupId) == [nil, "system"])
+    }
+
+    @Test func createdGroupCanBeUsedToRetryAFailedMove() async throws {
+        let attempts = RequestCounter()
+        let fixture = HTTPFixture { request in
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/api/v1/groups"):
+                return json(200, testGroupsJSON)
+            case ("POST", "/api/v1/groups"):
+                return json(201, #"{"id":"created","name":"服务端分组"}"#)
+            case ("PATCH", "/api/v1/subscriptions/sub-1"):
+                if attempts.next() == 1 { return json(409, problem(409, code: "conflict", detail: "conflict")) }
+                return json(200, subscriptionJSON(group: "created"))
+            default:
+                return json(200, "{\"items\":[\(subscriptionJSON(group: nil))]}")
+            }
+        }
+        defer { fixture.close() }
+        let model = LibraryModel(client: fixture.client)
+        await model.load()
+
+        let group = try #require(await model.createGroup(name: "分组", parentId: nil))
+        #expect(!(await model.moveSubscription(id: "sub-1", toGroupId: group.id)))
+        #expect(model.groups.contains(group) && model.subscriptions.first?.groupId == nil)
+        #expect(await model.moveSubscription(id: "sub-1", toGroupId: group.id))
+        #expect(model.subscriptions.first?.groupId == group.id)
+        #expect(fixture.requests.map(\.httpMethod) == ["GET", "GET", "POST", "PATCH", "PATCH"])
+    }
+
+    #if os(macOS)
+    @Test func subscriptionDragPayloadRequiresPrefixAndID() {
+        #expect(SubscriptionDragPayload.encode(id: "sub-1") == "myrss-subscription:sub-1")
+        #expect(SubscriptionDragPayload.subscriptionId(from: "myrss-subscription:sub-1") == "sub-1")
+        #expect(SubscriptionDragPayload.subscriptionId(from: "myrss-subscription:") == nil)
+        #expect(SubscriptionDragPayload.subscriptionId(from: "sub-1") == nil)
+        #expect(SubscriptionDragPayload.subscriptionId(from: "text myrss-subscription:sub-1") == nil)
+    }
+    #endif
+
     @Test func subscriptionsFollowEveryCursorAndKeepFilters() async throws {
         let fixture = HTTPFixture { request in
             let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!

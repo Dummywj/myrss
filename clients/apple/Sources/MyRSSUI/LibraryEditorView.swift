@@ -11,6 +11,7 @@ struct LibraryEditorView: View {
     @State private var feedURL = ""
     @State private var groupId: String?
     @State private var paused = false
+    @State private var createdGroupId: String?
 
     var body: some View {
         NavigationStack {
@@ -22,10 +23,19 @@ struct LibraryEditorView: View {
                     }
                     TextField("显示名称", text: $name)
                     Picker("所属分组", selection: $groupId) { groupOptions }
+                        .disabled(isManagedSubscription)
+                    if isManagedSubscription {
+                        Text("系统托管订阅固定在默认分组")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     if case .subscription = request { Toggle("暂停自动刷新", isOn: $paused) }
                 } else {
-                    TextField("分组名称", text: $name)
-                    Picker("父分组", selection: $groupId) { groupOptions }
+                    Group {
+                        TextField("分组名称", text: $name)
+                        Picker("父分组", selection: $groupId) { groupOptions }
+                    }
+                    .disabled(createdGroupId != nil)
                 }
                 if let message = library.message { ErrorBanner(message: message, retry: { Task { await save() } }) }
                 if library.isMutating { ProgressView("正在保存…") }
@@ -51,15 +61,16 @@ struct LibraryEditorView: View {
     }
 
     @ViewBuilder private var groupOptions: some View {
-        Text(isSubscription ? "不分组" : "顶层分组").tag(String?.none)
+        Text(isSubscription ? "无分组" : "顶层分组").tag(String?.none)
         ForEach(availableGroups) { group in Text(group.name).tag(Optional(group.id)) }
     }
 
     private var availableGroups: [FeedGroup] {
+        if isManagedSubscription { return library.groups.filter { $0.id == groupId } }
         let excluded: Set<String>
         if case .group(let group) = request { excluded = library.descendants(of: group.id) }
         else { excluded = [] }
-        return library.groups.filter { !excluded.contains($0.id) }
+        return library.groups.filter { !$0.managed && !excluded.contains($0.id) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
@@ -67,11 +78,16 @@ struct LibraryEditorView: View {
         switch request { case .newSubscription, .subscription: return true; default: return false }
     }
 
+    private var isManagedSubscription: Bool {
+        guard case .subscription(let subscription) = request else { return false }
+        return library.subscriptions.first(where: { $0.id == subscription.id })?.managed ?? subscription.managed
+    }
+
     private var title: String {
         switch request {
         case .newSubscription: return "新增订阅"
         case .subscription: return "编辑订阅"
-        case .newGroup: return "新增分组"
+        case .newGroup: return "新建分组"
         case .group: return "编辑分组"
         }
     }
@@ -87,12 +103,13 @@ struct LibraryEditorView: View {
         case .newSubscription: break
         case .subscription(let subscription):
             name = subscription.displayTitle; groupId = subscription.groupId; paused = subscription.paused
-        case .newGroup(let parent): groupId = parent
+        case .newGroup(let parent, _): groupId = parent
         case .group(let group): name = group.name; groupId = group.parentId
         }
     }
 
     private func save() async {
+        guard !library.isMutating, connection.requests.canRequest else { return }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let success: Bool
         switch request {
@@ -103,7 +120,15 @@ struct LibraryEditorView: View {
             } else { success = false }
         case .subscription(let subscription):
             success = await library.updateSubscription(id: subscription.id, title: name, groupId: groupId, paused: paused)
-        case .newGroup:
+        case .newGroup(_, let subscriptionId?):
+            if createdGroupId == nil {
+                guard let group = await library.createGroup(name: name, parentId: groupId) else { return }
+                createdGroupId = group.id
+            }
+            // The group is already on the server if the move fails. Retry the move alone.
+            guard let createdGroupId else { return }
+            success = await library.moveSubscription(id: subscriptionId, toGroupId: createdGroupId)
+        case .newGroup(_, nil):
             success = await library.addGroup(name: name, parentId: groupId)
         case .group(let group):
             success = await library.updateGroup(id: group.id, name: name, parentId: groupId)
