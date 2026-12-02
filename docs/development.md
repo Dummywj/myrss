@@ -34,21 +34,27 @@ Apple 与服务器分别提交，公共 API 或契约变更先协调双方。提
 
 ## 验证
 
-只运行与变更相关且有意义的检查，结果通过后不反复执行相同测试。编译成功不能代替运行时验收。
+只运行与变更相关且有意义的最小检查，结果通过后不反复执行相同测试，避免小改动触发长时间满核编译与多模拟器全套回归。
 
-Apple 客户端：
+Apple 客户端（按改动范围分级执行，始终复用固定 DerivedData 目录以走增量编译，不要为每个任务新建 `/tmp/myrss-*` 目录）：
 
-```sh
-swift test --package-path clients/apple
-xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
-  -configuration Debug -destination 'platform=macOS,arch=arm64' \
-  -derivedDataPath /tmp/myrss-dd CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build
-xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
-  -configuration Debug -destination 'generic/platform=iOS Simulator' \
-  -derivedDataPath /tmp/myrss-ios CODE_SIGNING_ALLOWED=NO build
-```
+- **常规 / 小改动（`MyRSSKit` 逻辑、CSS 排版、局部 UI）**：只跑受影响的定向单元测试（`--filter`）与受影响平台的增量构建，不跑全量 `swift test`、不启动 iOS 模拟器 UI 测试：
+  ```sh
+  swift test --package-path clients/apple --filter <AffectedSuite>
+  xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
+    -configuration Debug -destination 'platform=macOS,arch=arm64' \
+    -derivedDataPath /tmp/myrss-dd CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build
+  ```
+- **仅当改动触及跨平台或 iOS/iPadOS 代码时**，再补跑 iOS Simulator 增量编译：
+  ```sh
+  xcodebuild -project clients/apple/MyRSS.xcodeproj -scheme MyRSS \
+    -configuration Debug -destination 'generic/platform=iOS Simulator' \
+    -derivedDataPath /tmp/myrss-ios CODE_SIGNING_ALLOWED=NO build
+  ```
+- **模拟器 XCUITest 仅限必要时单测**：仅在改动直接涉及 iOS/iPadOS 导航、手势、点击命中或横竖屏切换且无法用 `swift test` 验证时，才指定单个方法运行 `-only-testing:MyRSSUITests/<Class>/<method>`；不要默认跑整组 `PadAdaptiveLayoutUITests` 或同时启动多台模拟器，测试结束后执行 `xcrun simctl shutdown all` 释放后台模拟器资源。
+- **避免重复构建**：同一改动不要先跑一遍 `xcodebuild build` 再单独跑同一目标的 `xcodebuild test`。
 
-涉及启动、布局和滚动时，用实际构建启动 App 并通过 Computer Use 验收。macOS 当前默认使用 `Application Support/MyRSS/credentials.json` 的私有文件存储；不自动读取或迁移旧钥匙串。必须将“无密码框”“已连接服务”“文章真实加载”分别用运行结果确认。
+仅在涉及冷启动、窗口布局和滚动回归且确实需要桌面验收时，再启动实际构建检查；macOS 当前默认使用 `Application Support/MyRSS/credentials.json` 的私有文件存储，不自动读取或迁移旧钥匙串。
 
 服务端：
 
