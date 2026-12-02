@@ -1,4 +1,4 @@
-enum LibrarySelection: Hashable {
+enum LibrarySelection: Hashable, Sendable {
     case all
     case starred
     case group(String)
