@@ -34,23 +34,38 @@ final class PadAdaptiveLayoutUITests: XCTestCase {
         XCTAssertEqual(web.frame.width, app.frame.width, accuracy: 2)
 
         XCUIDevice.shared.orientation = .landscapeLeft
-        XCTAssertTrue(article2.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
+        let immersiveBack = app.buttons["readerImmersiveBack"]
+        XCTAssertTrue(immersiveBack.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
         XCTAssertTrue(body1.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
+        XCTAssertFalse(article2.isHittable)
+        XCTAssertGreaterThan(web.frame.width, app.frame.width - 100)
+
+        app.buttons["readerTypography"].tap()
+        app.buttons["翻页"].tap()
+        let spread = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", #"1–2 / \d+"#)).firstMatch
+        XCTAssertTrue(spread.waitForExistence(timeout: 10), app.debugDescription)
+        immersiveBack.tap()
+        XCTAssertTrue(article2.wait(for: \.isHittable, toEqual: true, timeout: 10), app.debugDescription)
         XCTAssertLessThan(article2.frame.minX, 100)
         XCTAssertGreaterThanOrEqual(article2.frame.width, 310)
         XCTAssertLessThanOrEqual(article2.frame.width, 380)
-        XCTAssertGreaterThanOrEqual(web.frame.minX, 310)
-        XCTAssertGreaterThanOrEqual(body1.frame.minX, 310)
 
         article2.tap()
         XCTAssertTrue(body2.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
-        XCTAssertTrue(article1.isHittable)
+        XCTAssertFalse(article1.isHittable)
         XCTAssertFalse(body1.exists)
-        XCTAssertGreaterThanOrEqual(web.frame.minX, 310)
+        XCTAssertTrue(spread.exists)
+        web.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.84)).tap()
+        let secondSpread = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", #"3–4 / \d+"#)).firstMatch
+        XCTAssertTrue(secondSpread.waitForExistence(timeout: 10), app.debugDescription)
+        web.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.84)).tap()
+        XCTAssertTrue(spread.waitForExistence(timeout: 10), app.debugDescription)
 
         XCUIDevice.shared.orientation = .portrait
         XCTAssertTrue(article1.wait(for: \.isHittable, toEqual: false, timeout: 15), app.debugDescription)
         XCTAssertTrue(body2.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
+        let single = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", #"1 / \d+"#)).firstMatch
+        XCTAssertTrue(single.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertEqual(web.frame.width, app.frame.width, accuracy: 2)
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(article2.wait(for: \.isHittable, toEqual: true, timeout: 10), app.debugDescription)
@@ -84,13 +99,18 @@ final class PadAdaptiveLayoutUITests: XCTestCase {
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["Article 1 body paragraph 1."].exists)
 
         XCUIDevice.shared.orientation = .landscapeLeft
-        XCTAssertTrue(row(2, in: app).wait(for: \.isHittable, toEqual: true, timeout: 10), app.debugDescription)
+        let immersiveBack = app.buttons["readerImmersiveBack"]
+        XCTAssertTrue(immersiveBack.wait(for: \.isHittable, toEqual: true, timeout: 10), app.debugDescription)
         find.tap()
         XCTAssertTrue(field.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertGreaterThanOrEqual(field.frame.minY, navigationBar(over: field.frame.midX, in: app).frame.maxY)
         field.typeText("body paragraph 3")
         XCTAssertTrue(app.staticTexts["第 1/11 处"].waitForExistence(timeout: 5), app.debugDescription)
-        row(2, in: app).tap()
+        close.tap()
+        immersiveBack.tap()
+        let nextArticle = row(2, in: app)
+        XCTAssertTrue(nextArticle.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        nextArticle.tap()
         XCTAssertTrue(field.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["Article 2 body paragraph 1."].waitForExistence(timeout: 5))
     }
@@ -110,7 +130,10 @@ final class PadAdaptiveLayoutUITests: XCTestCase {
         defer { XCUIDevice.shared.orientation = .portrait }
         let app = openReader(orientation: .landscapeLeft)
         exerciseHeaderActions(article: 1, in: app)
-        row(2, in: app).tap()
+        app.buttons["readerImmersiveBack"].tap()
+        let nextArticle = row(2, in: app)
+        XCTAssertTrue(nextArticle.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        nextArticle.tap()
         exerciseHeaderActions(article: 2, in: app)
         scrollHeaderPartway(article: 2, in: app)
         exerciseHeaderActions(article: 2, in: app)

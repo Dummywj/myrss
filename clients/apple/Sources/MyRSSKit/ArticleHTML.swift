@@ -355,12 +355,24 @@ public enum ArticleHTML {
 
     public static func document(body: String, fontSize: Double, dark: Bool, lead: String? = nil,
                                 embed: VideoEmbed? = nil, topInset: Double = 0,
-                                imageMaxWidthPercent: Int = Self.defaultImageMaxWidthPercent) -> String {
+                                imageMaxWidthPercent: Int = Self.defaultImageMaxWidthPercent,
+                                readingMode: ReaderReadingMode = .scroll, columnsPerSpread: Int = 1,
+                                pagedTitle: String = "", pagedMeta: String = "") -> String {
         let imageWidth = min(100, max(1, imageMaxWidthPercent))
         let inset = topInset.isFinite ? min(2000, max(0, topInset)) : 0
         let size = fontSize.isFinite ? min(72, max(12, fontSize)) : 17
         let theme = themeProperties(dark: dark)
         let tokens = theme.sorted(by: { $0.key < $1.key }).map { "--\($0.key): \($0.value);" }.joined(separator: " ")
+        let video = embed.map { "<div class=\"video\"><iframe src=\"\(escape($0.url.absoluteString))\" allowfullscreen allow=\"fullscreen; picture-in-picture; encrypted-media\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></div>" } ?? ""
+        let content = video + (lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "") + "<div id=\"content\">\(body)</div>"
+        let paged = readingMode == .paged
+        let columns = columnsPerSpread == 2 ? 2 : 1
+        let header = pagedTitle.isEmpty ? "" : """
+        <header class="reader-page-header"><h1>\(escape(pagedTitle))</h1><p>\(escape(pagedMeta))</p></header>
+        """
+        let markup = paged ? """
+        <div id="reader-page-viewport" data-columns="\(columns)"><main id="reader-page-flow">\(header)\(content)</main></div>
+        """ : content
         return """
         <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src myrss-image: data:; style-src 'unsafe-inline'\(embed.map { "; frame-src \($0.frameOrigin)" } ?? "")">
@@ -421,8 +433,43 @@ public enum ArticleHTML {
         summary { cursor: default; font-weight: 600; } sup, sub { line-height: 0; } iframe { max-width: 100%; }
         p.lead { font-size: .98em; line-height: 1.72; color: var(--muted); background: var(--surface-subtle); border: 1px solid var(--hairline); border-left: 3px solid var(--accent-border); border-radius: 10px; padding: .9em 1.15em; margin: 0 0 1.8em; }
         .hn-meta { font-size: .8em; color: var(--muted); border-top: 1px solid var(--hairline); padding-top: 1em; margin-top: 2.4em; }
-        .hn-meta a { color: inherit; }
-        </style></head><body>\(embed.map { "<div class=\"video\"><iframe src=\"\(escape($0.url.absoluteString))\" allowfullscreen allow=\"fullscreen; picture-in-picture; encrypted-media\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></div>" } ?? "")\(lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "")<div id="content">\(body)</div></body></html>
+        .hn-meta a { color: inherit; }\(paged ? "\n" + pagedStyles : "")
+        </style></head><body>\(markup)</body></html>
         """
     }
+
+    private static let pagedStyles = """
+    html, body { height: 100%; overflow: clip; overscroll-behavior: none; }
+    body { max-width: none; margin: 0; padding: 0; }
+    #reader-page-viewport {
+      --page-gap: max(40px, calc(100vw - 38em));
+      --page-top: 18px;
+      --page-height: max(1px, calc(100vh - var(--page-top) - 36px));
+      width: 100%; height: 100%; overflow: clip; position: relative;
+    }
+    #reader-page-viewport[data-columns="2"] { --page-gap: clamp(48px, 7vw, 112px); }
+    #reader-page-flow {
+      width: calc(100% - var(--page-gap)); height: var(--page-height);
+      margin: var(--page-top) 0 0 calc(var(--page-gap) / 2);
+      column-count: 1; column-gap: var(--page-gap); column-fill: auto;
+      transform: translateX(var(--page-shift, 0px));
+    }
+    [data-columns="2"] > #reader-page-flow { column-count: 2; }
+    #reader-page-flow :is(h1,h2,h3,h4,h5,h6) { break-after: avoid; }
+    #reader-page-flow :is(img,figure,table,pre,.video) {
+      break-inside: avoid; max-height: max(1px, calc(var(--page-height) - 2.8em));
+    }
+    #reader-page-flow img { object-fit: contain; }
+    #reader-page-flow figure img { max-height: max(1px, calc(var(--page-height) - 6em)); }
+    #reader-page-flow :is(figure,table,pre) { overflow: auto; }
+    #reader-page-flow :is(p,li,blockquote) { orphans: 2; widows: 2; }
+    .reader-page-header { break-after: avoid; text-align: left; margin-bottom: 1.4em; }
+    .reader-page-header h1 { margin-top: 0; }
+    .reader-page-header p { color: var(--muted); font-size: .85em; }
+    #reader-page-viewport[data-columns="2"]::after {
+      content: ""; position: absolute; pointer-events: none; inset: 0 auto 0 50%;
+      width: 30px; transform: translateX(-50%);
+      background: linear-gradient(90deg, transparent, rgba(0,0,0,.13) 50%, transparent);
+    }
+    """
 }

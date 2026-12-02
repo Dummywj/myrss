@@ -57,6 +57,7 @@ public struct PadAdaptiveLayoutProbe: View {
             guard connection.client == nil else { return }
             preferences.unreadOnly = false
             preferences.lastScope = .subscription("pad-fixture-feed-1")
+            preferences.readingMode = .scroll
             ReaderWebHost.shared.positions = ReadingPositionStore(
                 fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("pad-layout-\(UUID()).json"))
             guard await connection.save(serverURL: "https://pad-layout-fixture.invalid", token: "pad-layout-probe"),

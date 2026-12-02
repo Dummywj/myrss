@@ -1,6 +1,10 @@
 import Foundation
 import Observation
 
+public enum ReaderReadingMode: String, Codable, CaseIterable, Sendable {
+    case scroll, paged
+}
+
 @MainActor
 @Observable
 public final class ClientPreferences {
@@ -8,6 +12,7 @@ public final class ClientPreferences {
         static let unreadOnly = "myrss.prefs.unreadOnly"
         static let collapsedGroupIDs = "myrss.prefs.collapsedGroupIDs"
         static let lastScope = "myrss.prefs.lastScope"
+        static let readingMode = "myrss.prefs.readingMode"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -24,11 +29,16 @@ public final class ClientPreferences {
         didSet { storeLastScope(lastScope) }
     }
 
+    public var readingMode: ReaderReadingMode {
+        didSet { defaults.set(readingMode.rawValue, forKey: Key.readingMode) }
+    }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         unreadOnly = defaults.object(forKey: Key.unreadOnly) as? Bool ?? false
         collapsedGroupIDs = Set(defaults.stringArray(forKey: Key.collapsedGroupIDs) ?? [])
         lastScope = Self.loadLastScope(from: defaults)
+        readingMode = defaults.string(forKey: Key.readingMode).flatMap(ReaderReadingMode.init(rawValue:)) ?? .scroll
     }
 
     public func isGroupExpanded(_ id: String) -> Bool {
