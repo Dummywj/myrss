@@ -27,6 +27,7 @@ struct MyRSSApp: App {
         .defaultSize(width: 1100, height: 720)
         .commands {
             ReaderFindCommands()
+            MacNavigationCommands()
             CommandGroup(after: .appInfo) {
                 Button("检查更新…") { openWindow(id: "myrss-update") }
             }

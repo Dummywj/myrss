@@ -45,6 +45,8 @@ struct MainView: View {
     #if os(macOS)
     @State private var articleSelection: String?
     @State private var selection: LibrarySelection?
+    @State private var navigationHistory = NavigationHistory<MacNavigationEntry>()
+    @State private var isReplayingHistory = false
     #else
     @State private var mobileNavigation: PadNavigationState
     @State private var viewportSize: CGSize = .zero
@@ -152,6 +154,10 @@ struct MainView: View {
             #if os(macOS)
             .onChange(of: selection) { _, value in
                 preferences.lastScope = Self.articleScope(for: value ?? .all)
+                scheduleNavigationHistoryRecord()
+            }
+            .onChange(of: articleSelection) { _, _ in
+                scheduleNavigationHistoryRecord()
             }
             #else
             .onChange(of: mobileNavigation.lastScope) { _, value in
@@ -182,6 +188,15 @@ struct MainView: View {
                 ReaderWebHost.shared.onPositionSaved = nil
                 ReaderWebHost.shared.onPositionFlush = nil
             }
+            #if os(macOS)
+            .onAppear { seedNavigationHistory() }
+            .focusedSceneValue(\.macNavigationActions, MacNavigationActions(
+                canGoBack: navigationHistory.canGoBack,
+                canGoForward: navigationHistory.canGoForward,
+                back: navigateBack,
+                forward: navigateForward
+            ))
+            #endif
     }
 
     @ViewBuilder private var navigation: some View {
@@ -375,6 +390,55 @@ struct MainView: View {
         }
     }
 
+    #if os(macOS)
+    private var currentNavigationEntry: MacNavigationEntry {
+        MacNavigationEntry(selection: selection ?? .all, articleId: articleSelection)
+    }
+
+    private func seedNavigationHistory() {
+        guard navigationHistory.entries.isEmpty else { return }
+        navigationHistory.visit(currentNavigationEntry)
+    }
+
+    private func scheduleNavigationHistoryRecord() {
+        guard !isReplayingHistory else { return }
+        DispatchQueue.main.async {
+            guard !self.isReplayingHistory else { return }
+            guard self.navigationHistory.current != self.currentNavigationEntry else { return }
+            self.navigationHistory.visit(self.currentNavigationEntry)
+        }
+    }
+
+    private func navigateBack() {
+        guard let entry = navigationHistory.goBack() else { return }
+        applyNavigationHistoryEntry(entry)
+    }
+
+    private func navigateForward() {
+        guard let entry = navigationHistory.goForward() else { return }
+        applyNavigationHistoryEntry(entry)
+    }
+
+    private func applyNavigationHistoryEntry(_ entry: MacNavigationEntry) {
+        let resolvedSelection = validSelection(entry.selection) ? entry.selection : .all
+        let resolvedEntry = MacNavigationEntry(selection: resolvedSelection,
+                                               articleId: resolvedSelection == entry.selection ? entry.articleId : nil)
+        isReplayingHistory = true
+        selection = resolvedEntry.selection
+        articleSelection = resolvedEntry.articleId
+        if resolvedEntry != entry { navigationHistory.replaceCurrent(with: resolvedEntry) }
+        DispatchQueue.main.async { self.isReplayingHistory = false }
+    }
+
+    private func validSelection(_ selection: LibrarySelection) -> Bool {
+        switch selection {
+        case .all, .starred: return true
+        case .group(let id): return library.groups.contains { $0.id == id }
+        case .subscription(let id): return library.subscriptions.contains { $0.id == id }
+        }
+    }
+    #endif
+
     private func validateSelectionAfterLibraryLoad() {
         guard connection.requests.isOnline, !library.isIncomplete, library.message == nil else { return }
         #if os(macOS)
@@ -399,6 +463,22 @@ struct MainView: View {
     }
 
     @ToolbarContentBuilder private var mainToolbar: some ToolbarContent {
+        #if os(macOS)
+        ToolbarItemGroup(placement: .navigation) {
+            Button(action: navigateBack) {
+                Label("后退", systemImage: "chevron.left")
+            }
+            .disabled(!navigationHistory.canGoBack)
+            .help("后退 (⌘[)")
+            .accessibilityLabel("后退")
+            Button(action: navigateForward) {
+                Label("前进", systemImage: "chevron.right")
+            }
+            .disabled(!navigationHistory.canGoForward)
+            .help("前进 (⌘])")
+            .accessibilityLabel("前进")
+        }
+        #endif
         ToolbarItemGroup {
             #if os(macOS)
             Button { openWindow(id: "myrss-settings") } label: { Label("设置", systemImage: "gearshape") }
