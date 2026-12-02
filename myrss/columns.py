@@ -1,16 +1,24 @@
 """Catalog and manual publication of teaching columns."""
 
+import io
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from urllib.parse import urlsplit
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+from xml.etree.ElementTree import ParseError
 
+from defusedxml import ElementTree
+from defusedxml.common import DefusedXmlException
 from lxml import html
+from PIL import Image
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from myrss import imagestore
 from myrss.column_markdown import render_markdown
-from myrss.display import sanitize_html
+from myrss.config import settings
+from myrss.display import first_image, is_local_image_url, sanitize_html
 from myrss.models import (
     COLUMN_LESSON_CONTENT_TYPE,
     Article,
@@ -26,6 +34,7 @@ from myrss.translation_dom import serialize
 
 COLUMN_GROUP_NAME = "教学专栏"
 COLUMN_COLLECTION_MODE = "column"
+RASTER_FORMATS = ("PNG", "JPEG", "WEBP", "GIF", "AVIF")
 
 
 @dataclass(frozen=True)
@@ -151,11 +160,66 @@ def list_columns(db: Session, owner_name: str = "owner") -> list[dict]:
     return rows
 
 
+def _image_content_type(data: bytes, src: str) -> str:
+    try:
+        with Image.open(io.BytesIO(data), formats=RASTER_FORMATS) as image:
+            image.load()
+            return Image.MIME[image.format]
+    except Image.UnidentifiedImageError:
+        try:
+            svg = ElementTree.fromstring(data)
+        except (ParseError, DefusedXmlException, LookupError, ValueError):
+            pass
+        else:
+            if svg.tag in {"svg", "{http://www.w3.org/2000/svg}svg"}:
+                return "image/svg+xml"
+    except (OSError, ValueError, Image.DecompressionBombError):
+        pass
+    raise ValueError(f"Local image {src!r} is invalid or has an unsupported file type.")
+
+
+def _read_image(src: str, asset_root: Path, max_bytes: int) -> bytes:
+    source = Path(unquote(src))
+    if source.is_absolute() or urlsplit(src).scheme:
+        raise ValueError(f"Local image {src!r} must be a relative file path.")
+    try:
+        path = (asset_root / source).resolve()
+        if not path.is_relative_to(asset_root):
+            raise ValueError(f"Local image {src!r} resolves outside the assets directory.")
+        if not path.is_file():
+            raise ValueError(f"Local image {src!r} is missing or is not a regular file.")
+        with path.open("rb") as file:
+            data = file.read(max_bytes + 1)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"Could not read local image {src!r}.") from exc
+    if len(data) > max_bytes:
+        raise ValueError(f"Local image {src!r} exceeds the {max_bytes}-byte size limit.")
+    return data
+
+
+def _ingest_local_images(document, asset_dir: Path | None) -> bool:
+    rewritten = False
+    asset_root = None
+    for img in document.iter("img"):
+        src = img.get("src") or ""
+        if not src or src.lower().startswith(("http://", "https://")) or is_local_image_url(src):
+            continue
+        if asset_dir is None:
+            raise ValueError("Local image references require --file or --assets-dir.")
+        if asset_root is None:
+            asset_root = asset_dir.resolve()
+        data = _read_image(src, asset_root, settings().image_max_bytes)
+        sha, ext = imagestore.store(data, _image_content_type(data, src))
+        img.set("src", imagestore.local_url(sha, ext))
+        rewritten = True
+    return rewritten
+
+
 def publish_lesson(
     db: Session, slug: str, lesson_number: int, *, markdown: str | None = None,
     body_html: str | None = None, title: str | None = None, summary: str | None = None,
     published_at: datetime | None = None, url: str | None = None, replace: bool = False,
-    owner_name: str = "owner",
+    owner_name: str = "owner", asset_dir: Path | None = None,
 ) -> dict:
     series = _series(slug)
     lesson = next((lesson for lesson in series.lessons if lesson.number == lesson_number), None)
@@ -174,10 +238,11 @@ def publish_lesson(
     markdown_title = None
     if markdown is not None:
         body_html, markdown_title = render_markdown(markdown)
-    else:
-        document = html.fragment_fromstring(body_html, create_parent="div")
+    document = html.fragment_fromstring(body_html, create_parent="div")
+    if markdown is None:
         for node in document.xpath(".//script | .//style"):
             node.drop_tree()
+    if _ingest_local_images(document, asset_dir) or markdown is None:
         body_html = serialize(document)
     body = sanitize_html(body_html, url or "", strip_promotional_links=False)
     document = html.fragment_fromstring(body or "", create_parent="div")
@@ -227,6 +292,7 @@ def publish_lesson(
         article.summary = article.summary_zh = summary
         article.content_html = article.content_html_zh = body
         article.content_text = plain_text
+        article.cover_image_url = first_image(body)
         db.flush()
         if action == "created":
             db.add(ArticleFeed(article_id=article.id, feed_id=feed.id))
