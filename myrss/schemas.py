@@ -15,6 +15,7 @@ class GroupOut(BaseModel):
     id: str
     name: str
     parent_id: str | None
+    managed: bool = False
 
 
 class ErrorInfo(BaseModel):
@@ -28,6 +29,7 @@ class SubscriptionOut(BaseModel):
     feed_url: str
     display_title: str
     group_id: str | None
+    managed: bool = False
     paused: bool
     unread_count: int
     refresh_status: str

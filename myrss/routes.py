@@ -117,8 +117,36 @@ class SettingsPatch(Write):
         return self
 
 
-def group_json(g):
-    return {"id": g.id, "name": g.name, "parent_id": g.parent_id}
+MANAGED_GROUP_DETAIL = "系统托管分组不支持修改或删除。"
+MANAGED_GROUP_CREATE_DETAIL = "系统托管分组不支持新建子分组。"
+MANAGED_SUBSCRIPTION_DETAIL = "系统托管的专栏或汇总订阅固定在默认分组，不能移动。"
+MANAGED_GROUP_SUBSCRIPTION_DETAIL = "不能将普通订阅放入系统托管分组。"
+
+
+def is_managed_group(db, owner_id, group_id):
+    return db.scalar(select(managed_group_exists(owner_id, group_id)))
+
+
+def managed_group_exists(owner_id, group_id):
+    return (
+        select(Subscription.id)
+        .join(Feed, Feed.id == Subscription.feed_id)
+        .where(
+            Subscription.owner_id == owner_id,
+            Subscription.group_id == group_id,
+            Feed.collection_mode != "rss",
+        )
+        .exists()
+    )
+
+
+def group_json(group, managed):
+    return {
+        "id": group.id,
+        "name": group.name,
+        "parent_id": group.parent_id,
+        "managed": managed,
+    }
 
 
 def check_group_parent(db, owner, group_id, parent_id):
@@ -135,11 +163,13 @@ def check_group_parent(db, owner, group_id, parent_id):
 
 @router.get("/groups", response_model=Page[GroupOut])
 def groups(db: DB, owner: Owner):
+    rows = db.execute(
+        select(Group, managed_group_exists(owner, Group.id))
+        .where(Group.owner_id == owner)
+        .order_by(Group.id)
+    )
     return {
-        "items": [
-            group_json(g)
-            for g in db.scalars(select(Group).where(Group.owner_id == owner).order_by(Group.id))
-        ],
+        "items": [group_json(group, managed) for group, managed in rows],
         "next_cursor": None,
     }
 
@@ -148,18 +178,22 @@ def groups(db: DB, owner: Owner):
 def create_group(body: GroupCreate, db: DB, owner: Owner):
     lock_owner(db, owner)
     check_group_parent(db, owner, None, body.parent_id)
+    if body.parent_id and is_managed_group(db, owner, body.parent_id):
+        raise Problem(409, "managed_group", MANAGED_GROUP_CREATE_DETAIL)
     if db.scalar(select(func.count()).select_from(Group).where(Group.owner_id == owner)) >= 1000:
         raise Problem(422, "too_many_groups", "最多 1,000 个分组")
     group = Group(owner_id=owner, **body.model_dump())
     db.add(group)
     db.commit()
-    return group_json(group)
+    return group_json(group, managed=False)
 
 
 @router.patch("/groups/{group_id}", response_model=GroupOut)
 def patch_group(group_id: str, body: GroupPatch, db: DB, owner: Owner):
     lock_owner(db, owner)
     group = owned(db, Group, group_id, owner)
+    if is_managed_group(db, owner, group.id):
+        raise Problem(409, "managed_group", MANAGED_GROUP_DETAIL)
     if "parent_id" in body.model_fields_set:
         depth = check_group_parent(db, owner, group_id, body.parent_id)
         # Moving a subtree must also keep the deepest descendant within the limit.
@@ -173,13 +207,15 @@ def patch_group(group_id: str, body: GroupPatch, db: DB, owner: Owner):
     for key, value in body.model_dump(exclude_unset=True).items():
         setattr(group, key, value)
     db.commit()
-    return group_json(group)
+    return group_json(group, managed=False)
 
 
 @router.delete("/groups/{group_id}", status_code=204)
 def delete_group(group_id: str, db: DB, owner: Owner):
     lock_owner(db, owner)
     group = owned(db, Group, group_id, owner)
+    if is_managed_group(db, owner, group.id):
+        raise Problem(409, "managed_group", MANAGED_GROUP_DETAIL)
     if db.scalar(select(Group.id).where(Group.parent_id == group_id).limit(1)) or db.scalar(
         select(Subscription.id).where(Subscription.group_id == group_id).limit(1)
     ):
@@ -209,6 +245,7 @@ def subscription_json(db, sub):
         "feed_url": feed.feed_url,
         "display_title": sub.display_title,
         "group_id": sub.group_id,
+        "managed": feed.collection_mode != "rss",
         "paused": sub.paused,
         "unread_count": unread,
         "refresh_status": feed.refresh_status,
@@ -251,6 +288,12 @@ def create_subscription(body: SubscriptionCreate, db: DB, owner: Owner):
     if body.group_id:
         owned(db, Group, body.group_id, owner)
     sub, created = add_subscription(db, owner, body.feed_url, body.display_title, body.group_id)
+    if (
+        body.group_id
+        and db.get(Feed, sub.feed_id).collection_mode == "rss"
+        and is_managed_group(db, owner, body.group_id)
+    ):
+        raise Problem(409, "managed_group", MANAGED_GROUP_SUBSCRIPTION_DETAIL)
     if not created:
         raise Problem(409, "subscription_exists", "该订阅已存在", subscription_id=sub.id)
     db.commit()
@@ -261,8 +304,14 @@ def create_subscription(body: SubscriptionCreate, db: DB, owner: Owner):
 def patch_subscription(subscription_id: str, body: SubscriptionPatch, db: DB, owner: Owner):
     lock_owner(db, owner)
     sub = owned(db, Subscription, subscription_id, owner)
-    if body.group_id:
-        owned(db, Group, body.group_id, owner)
+    if "group_id" in body.model_fields_set:
+        managed = db.get(Feed, sub.feed_id).collection_mode != "rss"
+        if managed and body.group_id != sub.group_id:
+            raise Problem(409, "managed_subscription", MANAGED_SUBSCRIPTION_DETAIL)
+        if body.group_id:
+            owned(db, Group, body.group_id, owner)
+            if not managed and is_managed_group(db, owner, body.group_id):
+                raise Problem(409, "managed_group", MANAGED_GROUP_SUBSCRIPTION_DETAIL)
     for key, value in body.model_dump(exclude_unset=True).items():
         setattr(sub, key, value)
     if body.paused is False:
