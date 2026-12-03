@@ -5,6 +5,32 @@ import UniformTypeIdentifiers
 
 import AppKit
 
+enum SidebarMetrics {
+    static let rowIndent: CGFloat = 16
+    static let chevronWidth: CGFloat = 18
+    static let chevronSpacing: CGFloat = 4
+    static let chevronColumnWidth: CGFloat = 22
+    static let iconBoxWidth: CGFloat = 18
+    static let iconTitleSpacing: CGFloat = 8
+
+    static func groupLeadingInset(depth: Int) -> CGFloat {
+        CGFloat(max(depth, 0)) * rowIndent
+    }
+
+    static func groupIconLeading(depth: Int) -> CGFloat {
+        groupLeadingInset(depth: depth) + chevronColumnWidth
+    }
+
+    static func subscriptionLeadingInset(depth: Int) -> CGFloat {
+        guard depth >= 1 else { return 0 }
+        return CGFloat(depth - 1) * rowIndent + chevronColumnWidth
+    }
+
+    static func subscriptionIconLeading(depth: Int) -> CGFloat {
+        subscriptionLeadingInset(depth: depth)
+    }
+}
+
 struct MainView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(ConnectionModel.self) private var connection
@@ -185,11 +211,28 @@ struct MainView: View {
 
         return List {
             macScopeRow(.all) {
-                Label { HStack { Text("全部订阅"); Spacer(); UnreadCount(count: library.unreadCount) } }
-                    icon: { Image(systemName: "tray.full") }
+                HStack(spacing: SidebarMetrics.iconTitleSpacing) {
+                    Image(systemName: "tray.full")
+                        .foregroundStyle(.tint)
+                        .frame(width: SidebarMetrics.iconBoxWidth, alignment: .center)
+                        .accessibilityHidden(true)
+                    HStack {
+                        Text("全部订阅")
+                        Spacer()
+                        UnreadCount(count: library.unreadCount)
+                    }
+                }
             }
             .listRowBackground(sidebarBackground(active: selection == .all))
-            macScopeRow(.starred) { Label("收藏", systemImage: "star") }
+            macScopeRow(.starred) {
+                HStack(spacing: SidebarMetrics.iconTitleSpacing) {
+                    Image(systemName: "star")
+                        .foregroundStyle(.tint)
+                        .frame(width: SidebarMetrics.iconBoxWidth, alignment: .center)
+                        .accessibilityHidden(true)
+                    Text("收藏")
+                }
+            }
                 .listRowBackground(sidebarBackground(active: selection == .starred))
             Section {
                 // Every visible row is a sibling. A moved subscription gets a
@@ -248,24 +291,30 @@ struct MainView: View {
     private func macGroupRow(_ group: FeedGroup, depth: Int) -> some View {
         let isExpanded = preferences.isGroupExpanded(group.id)
         let canOrganize = connection.requests.isOnline && !library.isMutating && !group.managed
-        return HStack(spacing: 4) {
+        return HStack(spacing: SidebarMetrics.chevronSpacing) {
             Button {
                 withAnimation { preferences.setGroupExpanded(group.id, !isExpanded) }
             } label: {
                 Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 18, height: 20)
+                    .frame(width: SidebarMetrics.chevronWidth, height: 20)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .accessibilityLabel(group.name)
             .accessibilityValue(isExpanded ? Text("展开") : Text("折叠"))
             macScopeRow(.group(group.id)) {
-                Label(group.name, systemImage: "folder").lineLimit(1)
+                HStack(spacing: SidebarMetrics.iconTitleSpacing) {
+                    Image(systemName: "folder")
+                        .foregroundStyle(.tint)
+                        .frame(width: SidebarMetrics.iconBoxWidth, alignment: .center)
+                        .accessibilityHidden(true)
+                    Text(group.name).lineLimit(1)
+                }
             }
         }
-        .padding(.leading, CGFloat(depth) * 16)
+        .padding(.leading, SidebarMetrics.groupLeadingInset(depth: depth))
         .modifier(SubscriptionDropTarget(library: library, groupId: group.id, isEnabled: canOrganize,
                                          acceptsSubscriptions: !group.managed,
                                          onDrop: {
@@ -489,7 +538,7 @@ struct SubscriptionLink: View {
     @ViewBuilder private var link: some View {
         let row = Button(action: activate) {
             SubscriptionRow(subscription: subscription)
-                .padding(.leading, CGFloat(depth) * 16)
+                .padding(.leading, SidebarMetrics.subscriptionLeadingInset(depth: depth))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -189,6 +189,15 @@ struct LibraryTests {
     }
 
     #if os(macOS)
+    @Test func sidebarSubscriptionIconsAlignWithParentGroupIcons() {
+        #expect(SidebarMetrics.subscriptionLeadingInset(depth: 0) == 0)
+
+        for depth in 1...8 {
+            #expect(SidebarMetrics.subscriptionIconLeading(depth: depth)
+                    == SidebarMetrics.groupIconLeading(depth: depth - 1))
+        }
+    }
+
     @Test func subscriptionDragPayloadRequiresPrefixAndID() {
         #expect(SubscriptionDragPayload.encode(id: "sub-1") == "myrss-subscription:sub-1")
         #expect(SubscriptionDragPayload.subscriptionId(from: "myrss-subscription:sub-1") == "sub-1")

@@ -7,9 +7,10 @@ package struct SubscriptionRow: View {
     package init(subscription: Subscription) { self.subscription = subscription }
 
     package var body: some View {
-        HStack {
+        HStack(spacing: 8) {
             Image(systemName: subscription.paused ? "pause.circle" : "dot.radiowaves.left.and.right")
-                .foregroundStyle(.secondary).frame(width: 18)
+                .foregroundStyle(.secondary)
+                .frame(width: 18, alignment: .center)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(subscription.displayTitle).lineLimit(1)
