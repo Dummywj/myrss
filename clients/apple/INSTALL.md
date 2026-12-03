@@ -66,4 +66,4 @@ clients/apple/scripts/install-ios.sh <iPhone-UDID>
 
 Personal Team 的设备描述文件有效期为 7 天，过期后 App 可能打不开；这不是服务器或 API token 失效。将手机连接这台 Mac、解锁，确保 Xcode Apple ID 登录有效，再运行同一个 `install-ios.sh`，或在 Xcode 选同一团队、bundle ID 和手机重新 Run。Xcode 会管理签名与可用描述文件；若仍复用尚未到期的文件，续签后应检查 Xcode 的签名有效期，不要假定每次安装都会把期限延后 7 天。
 
-保持相同团队与 bundle ID，直接覆盖安装，不要先删除手机 App；这样保留服务地址和 Keychain token。若 Xcode 提示账号过期或设备数量限制，先在 Accounts 重新认证并按具体错误处理。脚本会输出实际描述文件的 UTC 到期时间，本次验收记录见 [DAILY-VALIDATION.md](DAILY-VALIDATION.md)。Apple 官方说明：[Developer account overview](https://developer.apple.com/help/account/basics/about-your-developer-account)。
+保持相同团队与 bundle ID，直接覆盖安装，不要先删除手机 App；这样保留服务地址和 Keychain token。若 Xcode 提示账号过期或设备数量限制，先在 Accounts 重新认证并按具体错误处理。脚本会输出实际描述文件的 UTC 到期时间，本次验收记录见 [VALIDATION.md](VALIDATION.md)。Apple 官方说明：[Developer account overview](https://developer.apple.com/help/account/basics/about-your-developer-account)。

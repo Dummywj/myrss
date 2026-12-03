@@ -3,7 +3,8 @@ import AppKit
 import WebKit
 import Testing
 @testable import MyRSSKit
-@testable import MyRSSUI
+import MyRSSSharedUI
+@testable import MyRSSMacUI
 
 @Suite("Reader image and text interactions", .serialized)
 @MainActor

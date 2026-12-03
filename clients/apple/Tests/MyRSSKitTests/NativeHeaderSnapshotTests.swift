@@ -4,7 +4,8 @@ import SwiftUI
 import WebKit
 import Testing
 @testable import MyRSSKit
-@testable import MyRSSUI
+import MyRSSSharedUI
+@testable import MyRSSMacUI
 
 /// Opt in with MYRSS_NATIVE_HEADER_SNAPSHOTS=/absolute/output/directory. Offscreen window, no desktop capture.
 /// Hosts the real ArticleWebView; the header region must be pixel-identical before and after the body loads.

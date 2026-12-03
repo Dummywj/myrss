@@ -3,10 +3,21 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import MyRSSKit
-@testable import MyRSSUI
+import MyRSSSharedUI
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
 
 @Suite("Reader image actions")
 struct ReaderImageActionsTests {
+    #if os(macOS)
+    private static func decodeNativeImage(_ data: Data) -> NSImage? { NSImage(data: data) }
+    #elseif os(iOS)
+    private static func decodeNativeImage(_ data: Data) -> UIImage? { UIImage(data: data) }
+    #endif
+
     private static let canonical = "/api/v1/images/photo.webp"
     private static let variant = canonical + "?w=480"
     private static let opaqueWebP = Data(base64Encoded: "UklGRiwAAABXRUJQVlA4TB8AAAAvAUAAAB8gEEjeHzqN+RcQFPwf3fxHZA/gBgwR/Q8BAA==")!
@@ -82,13 +93,13 @@ struct ReaderImageActionsTests {
         #expect(CGImageSourceGetType(source) as String? == expected.identifier)
         #expect(CGImageSourceCreateImageAtIndex(source, 0, nil) != nil)
         #expect(type == nil)
-        if case .file = try ReaderImageActions.shareItem(data: webp, mime: "image/webp") {
+        if case .file = try ReaderImageActions.shareItem(data: webp, mime: "image/webp", decode: Self.decodeNativeImage) {
             Issue.record("WebP should share as a native image")
         }
         let (passthrough, explicitType) = try ReaderImageActions.photoLibraryPayload(data: converted, mime: alpha ? "image/png" : "image/jpeg")
         #expect(passthrough == converted)
         #expect(explicitType == nil)
-        if case .file = try ReaderImageActions.shareItem(data: converted, mime: alpha ? "image/png" : "image/jpeg") {
+        if case .file = try ReaderImageActions.shareItem(data: converted, mime: alpha ? "image/png" : "image/jpeg", decode: Self.decodeNativeImage) {
             Issue.record("PNG and JPEG should share as native images")
         }
     }
@@ -97,7 +108,7 @@ struct ReaderImageActionsTests {
         let queue = DispatchQueue(label: "com.apple.PHPhotoLibrary.transaction.high")
         let attempts = RequestCounter()
         let (resources, recorded) = AsyncStream.makeStream(of: (Data, String?).self)
-        try await PhotoLibrarySaver.saveAsset(data: Self.alphaWebP, mime: "image/png", performer: { block in
+        try await ImageAssetTransaction.saveAsset(data: Self.alphaWebP, mime: "image/png", performer: { block in
             // Run the exact transaction closure on Photos' queue without requiring a real asset transaction.
             await withCheckedContinuation { continuation in
                 queue.async {
@@ -129,7 +140,7 @@ struct ReaderImageActionsTests {
         let (payload, type) = try ReaderImageActions.photoLibraryPayload(data: gif, mime: "image/gif")
         #expect(type == UTType.gif.identifier)
         #expect(payload == gif)
-        guard case .file(let url) = try ReaderImageActions.shareItem(data: gif, mime: "image/gif") else {
+        guard case .file(let url) = try ReaderImageActions.shareItem(data: gif, mime: "image/gif", decode: Self.decodeNativeImage) else {
             Issue.record("Animated GIF must be shared as a file to keep animation")
             return
         }

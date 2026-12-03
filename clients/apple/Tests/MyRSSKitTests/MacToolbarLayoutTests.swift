@@ -3,7 +3,7 @@ import AppKit
 import SwiftUI
 import Testing
 @testable import MyRSSKit
-@testable import MyRSSUI
+@testable import MyRSSMacUI
 
 @MainActor
 struct MacToolbarLayoutTests {

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import MyRSSKit
 #if os(macOS)
-@testable import MyRSSUI
+@testable import MyRSSMacUI
 #endif
 
 // Test-only JSON fixtures. Production views never use these values.

@@ -1,7 +1,8 @@
 import Foundation
 import Testing
 import WebKit
-@testable import MyRSSUI
+import MyRSSSharedUI
+@testable import MyRSSMacUI
 #if os(macOS)
 import AppKit
 #endif
@@ -78,9 +79,9 @@ struct ReaderFindTests {
         }
         // The second match is already onscreen but sits behind the floating card.
         #if os(macOS)
-        let cardBottom = ArticleReaderView.compactFindTopPadding + ReaderFindBar.height
+        let cardBottom = ArticleReaderView.compactFindTopPadding + ReaderFindBarLayout.height
         #else
-        let cardBottom = ReaderFindBar.topPadding + ReaderFindBar.height
+        let cardBottom = ArticleReaderView.findTopPadding + ReaderFindBarLayout.height
         #endif
         let underCard = try await evaluate("""
         (() => {

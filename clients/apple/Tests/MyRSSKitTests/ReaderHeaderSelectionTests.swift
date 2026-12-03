@@ -3,7 +3,8 @@ import AppKit
 import SwiftUI
 import Testing
 @testable import MyRSSKit
-@testable import MyRSSUI
+import MyRSSSharedUI
+@testable import MyRSSMacUI
 
 @Suite("Reader header selection")
 @MainActor

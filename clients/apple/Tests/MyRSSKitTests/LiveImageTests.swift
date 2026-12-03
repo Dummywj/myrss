@@ -82,7 +82,7 @@ struct LiveImageTests {
 #if os(macOS)
 import AppKit
 import WebKit
-@testable import MyRSSUI
+@testable import MyRSSMacUI
 
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["MYRSS_LIVE"] == "1"))
 @MainActor

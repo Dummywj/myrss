@@ -4,7 +4,7 @@ import Observation
 import SwiftUI
 import Testing
 @testable import MyRSSKit
-@testable import MyRSSUI
+@testable import MyRSSMacUI
 
 /// No app launch, window ordering, global events, credentials, or network connection.
 /// Key events travel through NSWindow.sendEvent to the real SwiftUI text field.

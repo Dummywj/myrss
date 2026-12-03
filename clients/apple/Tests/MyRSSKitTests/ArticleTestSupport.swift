@@ -106,7 +106,7 @@ func waitForArticleRequest(_ predicate: () -> Bool) async {
 }
 
 #if os(macOS)
-@testable import MyRSSUI
+@testable import MyRSSMacUI
 extension ReaderWebHost {
     /// Tests share one host; point it at a throwaway store so they never write the user's reading positions.
     @MainActor static func isolatedForTests() -> ReaderWebHost {

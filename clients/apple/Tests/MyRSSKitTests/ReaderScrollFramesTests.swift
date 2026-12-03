@@ -4,7 +4,7 @@ import SwiftUI
 import WebKit
 import Testing
 @testable import MyRSSKit
-@testable import MyRSSUI
+@testable import MyRSSMacUI
 
 /// Opt in with MYRSS_FIX_FRAMES=/absolute/output/directory. Offscreen window; renders the real ArticleReaderView.
 @Suite("Reader scroll frames")
