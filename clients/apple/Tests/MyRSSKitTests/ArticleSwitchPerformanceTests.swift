@@ -61,7 +61,7 @@ struct ArticleSwitchPerformanceTests {
 import AppKit
 import SwiftUI
 import WebKit
-@testable import MyRSSUI
+@testable import MyRSSMacUI
 
 // Treat the offscreen fixture as key so AppKit routes clicks to its content view.
 private final class SwitchTestWindow: NSWindow {

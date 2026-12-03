@@ -5,7 +5,7 @@ import Testing
 import Vision
 import WebKit
 @testable import MyRSSKit
-@testable import MyRSSUI
+@testable import MyRSSMacUI
 
 @MainActor
 @Suite

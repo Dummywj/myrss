@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import WebKit
-@testable import MyRSSUI
+@testable import MyRSSMacUI
 #if os(macOS)
 import AppKit
 #endif

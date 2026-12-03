@@ -3,7 +3,7 @@ import AppKit
 import WebKit
 import Testing
 @testable import MyRSSKit
-@testable import MyRSSUI
+@testable import MyRSSMacUI
 
 /// Regression: after the shared web view was introduced, the `myrss-image` handler was registered on the
 /// configuration after the `WKWebView` existed. WebKit copies the configuration at creation, so every

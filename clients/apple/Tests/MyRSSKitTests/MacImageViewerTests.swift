@@ -4,7 +4,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import MyRSSKit
-@testable import MyRSSUI
+@testable import MyRSSMacUI
 
 @Suite("Standalone Mac image viewer")
 @MainActor

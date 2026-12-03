@@ -3,7 +3,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import MyRSSKit
-@testable import MyRSSUI
+@testable import MyRSSMacUI
 
 @Suite("Reader image actions")
 struct ReaderImageActionsTests {

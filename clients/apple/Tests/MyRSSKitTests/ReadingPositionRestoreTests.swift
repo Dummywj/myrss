@@ -4,7 +4,7 @@ import SwiftUI
 import WebKit
 import Testing
 @testable import MyRSSKit
-@testable import MyRSSUI
+@testable import MyRSSMacUI
 
 /// Hosts the real shared `WKWebView` in an offscreen window and drives it the way the reader does.
 @Suite("Reading position restore", .serialized)
