@@ -1,5 +1,5 @@
 import Testing
-@testable import MyRSSMacUI
+@testable import MyRSSKit
 
 struct PadNavigationTests {
     private let first = LibrarySelection.subscription("first")

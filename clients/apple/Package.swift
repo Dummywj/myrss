@@ -8,8 +8,6 @@ let package = Package(
     products: [
         .library(name: "MyRSSKit", targets: ["MyRSSKit"]),
         .library(name: "MyRSSSharedUI", targets: ["MyRSSSharedUI"]),
-        .library(name: "MyRSSMacUI", targets: ["MyRSSMacUI"]),
-        .library(name: "MyRSSiOSUI", targets: ["MyRSSiOSUI"]),
         .library(name: "MyRSSUI", targets: ["MyRSSUI"]),
     ],
     targets: [

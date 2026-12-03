@@ -1,4 +1,3 @@
-#if canImport(AppKit)
 import AppKit
 import MyRSSSharedUI
 import ImageIO
@@ -274,4 +273,3 @@ import UniformTypeIdentifiers
 
     override func mouseUp(with event: NSEvent) { lastDragLocation = nil }
 }
-#endif

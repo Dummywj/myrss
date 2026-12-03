@@ -1,4 +1,3 @@
-#if canImport(AppKit)
 import AppKit
 import MyRSSSharedUI
 import ImageIO
@@ -269,4 +268,3 @@ enum MacArticleShareImage {
         }
     }
 }
-#endif

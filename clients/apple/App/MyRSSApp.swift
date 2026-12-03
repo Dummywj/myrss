@@ -12,7 +12,7 @@ struct MyRSSApp: App {
 
     var body: some Scene {
         WindowGroup {
-            #if DEBUG
+            #if DEBUG && os(iOS)
             if ProcessInfo.processInfo.environment["MYRSS_PAD_LAYOUT_PROBE"] == "1" {
                 PadAdaptiveLayoutProbe()
             } else {
@@ -40,7 +40,7 @@ struct MyRSSApp: App {
 
         #if os(macOS)
         Window("设置", id: "myrss-settings") {
-            NavigationStack { AppSettingsView() }
+            NavigationStack { MacAppSettingsView() }
                 .environment(connection)
         }
         .defaultSize(width: 560, height: 560)

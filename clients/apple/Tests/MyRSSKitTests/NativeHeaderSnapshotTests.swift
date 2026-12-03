@@ -4,6 +4,7 @@ import SwiftUI
 import WebKit
 import Testing
 @testable import MyRSSKit
+import MyRSSSharedUI
 @testable import MyRSSMacUI
 
 /// Opt in with MYRSS_NATIVE_HEADER_SNAPSHOTS=/absolute/output/directory. Offscreen window, no desktop capture.

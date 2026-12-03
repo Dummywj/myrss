@@ -4,6 +4,7 @@ import SwiftUI
 import WebKit
 import Testing
 @testable import MyRSSKit
+import MyRSSSharedUI
 @testable import MyRSSMacUI
 
 /// Hosts the real shared `WKWebView` in an offscreen window and drives it the way the reader does.

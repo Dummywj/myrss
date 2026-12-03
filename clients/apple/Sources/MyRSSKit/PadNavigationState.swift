@@ -3,6 +3,24 @@ public enum LibrarySelection: Hashable, Sendable {
     case starred
     case group(String)
     case subscription(String)
+
+    package init(scope: ArticleScope) {
+        switch scope {
+        case .all: self = .all
+        case .starred: self = .starred
+        case .group(let id): self = .group(id)
+        case .subscription(let id): self = .subscription(id)
+        }
+    }
+
+    package var articleScope: ArticleScope {
+        switch self {
+        case .all: return .all
+        case .starred: return .starred
+        case .group(let id): return .group(id)
+        case .subscription(let id): return .subscription(id)
+        }
+    }
 }
 
 public enum MobileRoute: Hashable {

@@ -1,4 +1,3 @@
-#if canImport(AppKit)
 import AppKit
 import MyRSSSharedUI
 import SwiftUI
@@ -151,4 +150,34 @@ struct SplitViewPersistence: NSViewRepresentable {
         }
     }
 }
-#endif
+
+
+// Keep the form's scroll area flexible when presented in a window or sheet.
+private struct ResizableForm: ViewModifier {
+    let minimum: CGSize
+    let ideal: CGSize
+
+    func body(content: Content) -> some View {
+        content
+            .frame(minWidth: minimum.width, idealWidth: ideal.width, maxWidth: .infinity,
+                   minHeight: minimum.height, idealHeight: ideal.height, maxHeight: .infinity)
+            .background(ResizableWindow(minimum: minimum))
+    }
+}
+
+extension View {
+    func resizableForm(minimum: CGSize, ideal: CGSize) -> some View {
+        modifier(ResizableForm(minimum: minimum, ideal: ideal))
+    }
+}
+
+public struct MacAppSettingsView: View {
+    public init() {}
+
+    public var body: some View {
+        AppSettingsView(timezoneSheetModifier: ResizableForm(
+            minimum: CGSize(width: 360, height: 300), ideal: CGSize(width: 480, height: 460)
+        ))
+        .resizableForm(minimum: CGSize(width: 480, height: 320), ideal: CGSize(width: 560, height: 560))
+    }
+}

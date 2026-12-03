@@ -1,4 +1,3 @@
-#if canImport(AppKit)
 import MyRSSKit
 import MyRSSSharedUI
 import SwiftUI
@@ -123,11 +122,7 @@ extension HTMLWebView: NSViewRepresentable {
 }
 
 
-extension View {
-    func readerHeaderActionHitRegion() -> some View {
-        contentShape(Rectangle())
-    }
-}
+
 
 /// Selection makes the header an AppKit hit target above, rather than inside, the web view.
 /// Route only wheel events in the visible overlap to WebKit, preserving their deltas and phases.
@@ -175,4 +170,3 @@ struct ReaderHeaderWheelBridge: NSViewRepresentable {
         }
     }
 }
-#endif

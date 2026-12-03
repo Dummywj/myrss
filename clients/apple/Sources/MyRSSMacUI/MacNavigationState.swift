@@ -1,4 +1,3 @@
-#if canImport(AppKit)
 import MyRSSKit
 import MyRSSSharedUI
 import Observation
@@ -36,4 +35,3 @@ final class MacNavigationState {
         history.replaceCurrent(with: MacNavigationEntry(selection: .all, articleId: nil))
     }
 }
-#endif

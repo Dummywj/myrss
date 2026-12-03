@@ -1,4 +1,3 @@
-#if canImport(AppKit)
 import MyRSSKit
 import MyRSSSharedUI
 import SwiftUI
@@ -29,7 +28,7 @@ public struct RootView: View {
         }
         .sheet(isPresented: $showSettings) {
             NavigationStack {
-                AppSettingsView()
+                MacAppSettingsView()
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button("完成") { showSettings = false }
@@ -42,4 +41,3 @@ public struct RootView: View {
         }
     }
 }
-#endif

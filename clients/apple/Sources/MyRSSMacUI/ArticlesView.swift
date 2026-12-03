@@ -1,4 +1,3 @@
-#if canImport(AppKit)
 import MyRSSKit
 import MyRSSSharedUI
 import SwiftUI
@@ -300,20 +299,3 @@ private struct ArticleRow: View {
         return value
     }
 }
-
-struct ArticleDate: View {
-    enum Style { case compact, full }
-    static let fullFormat = Date.FormatStyle.dateTime.year().month().day().hour().minute()
-
-    let article: Article
-    var style: Style = .full
-    var body: some View {
-        if let publishedAt = article.publishedAt {
-            switch style {
-            case .compact: Text(publishedAt, format: .dateTime.year().month(.twoDigits).day(.twoDigits).locale(Locale(identifier: "en_CA")))
-            case .full: Text(publishedAt, format: Self.fullFormat)
-            }
-        }
-    }
-}
-#endif

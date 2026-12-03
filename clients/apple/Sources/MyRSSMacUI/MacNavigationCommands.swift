@@ -1,4 +1,3 @@
-#if canImport(AppKit)
 import SwiftUI
 import MyRSSSharedUI
 
@@ -36,4 +35,3 @@ public struct MacNavigationCommands: Commands {
         }
     }
 }
-#endif

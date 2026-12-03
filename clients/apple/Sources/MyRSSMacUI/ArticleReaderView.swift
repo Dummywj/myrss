@@ -1,4 +1,3 @@
-#if canImport(AppKit)
 import Foundation
 import MyRSSSharedUI
 import MyRSSKit
@@ -7,6 +6,8 @@ import AppKit
 import UniformTypeIdentifiers
 
 struct ArticleReaderView: View {
+    static let findTopPadding: CGFloat = 12
+
     let id: String
     @State private var model: ArticleDetailModel
     let library: LibraryModel
@@ -107,8 +108,10 @@ struct ArticleReaderView: View {
     }
 
     private var chatPanel: some View {
-        ArticleChatPanel(model: model.articles.chatModel(articleID: model.id), close: { chatPresented = false })
-            .id(model.id)
+        ArticleChatPanel(model: model.articles.chatModel(articleID: model.id), close: { chatPresented = false }) { canSend, send in
+            MacChatDraftKeys(canSend: canSend, send: send)
+        }
+        .id(model.id)
     }
 
     private var reader: some View {
@@ -155,7 +158,7 @@ struct ArticleReaderView: View {
                     shareStatus
                 }
                 .padding(.trailing, 16)
-                .padding(.top, showsWebBody && compactBarVisible ? Self.compactFindTopPadding : ReaderFindBar.topPadding)
+                .padding(.top, showsWebBody && compactBarVisible ? Self.compactFindTopPadding : Self.findTopPadding)
             }
         }
         .onChange(of: findQuery) {
@@ -215,8 +218,10 @@ struct ArticleReaderView: View {
     private var canFind: Bool { model.id == id && model.detail != nil }
 
     private var findBar: some View {
-        ReaderFindBar(query: $findQuery, result: findResult, focusRequest: findFocusRequest,
-                      move: moveFind, close: closeFind)
+        ReaderFindBar(query: $findQuery, result: findResult, move: moveFind, close: closeFind) {
+            MacReaderFindField(query: $findQuery, focusRequest: findFocusRequest, move: moveFind, close: closeFind)
+                .frame(maxWidth: .infinity)
+        }
     }
 
     private var canMoveFind: Bool { findPresented && (findResult?.total ?? 0) > 0 }
@@ -562,4 +567,3 @@ private struct MacShareAnchor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { view }
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
-#endif

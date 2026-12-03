@@ -1,33 +1,9 @@
-#if canImport(AppKit)
 import MyRSSKit
 import MyRSSSharedUI
 import SwiftUI
 import UniformTypeIdentifiers
 
 import AppKit
-
-enum LibraryEditor: Identifiable {
-    case newSubscription
-    case subscription(Subscription)
-    case newGroup(parentId: String? = nil, movingSubscriptionIds: [String] = [])
-    case group(FeedGroup)
-
-    var id: String {
-        switch self {
-        case .newSubscription: return "new-subscription"
-        case .subscription(let item): return "subscription-" + item.id
-        case .newGroup(let parent, let ids):
-            return "new-group-" + (ids.first ?? parent ?? "root")
-        case .group(let group): return "group-" + group.id
-        }
-    }
-}
-
-struct LibraryDeletion: Identifiable {
-    let id: String
-    let name: String
-    let isGroup: Bool
-}
 
 struct MainView: View {
     @Environment(\.openWindow) private var openWindow
@@ -59,7 +35,7 @@ struct MainView: View {
          preferences: ClientPreferences = ClientPreferences()) {
         _showSettings = showSettings
         _preferences = State(initialValue: preferences)
-        let initialSelection = Self.librarySelection(for: preferences.lastScope)
+        let initialSelection = LibrarySelection(scope: preferences.lastScope)
         let initialScope = preferences.lastScope
         let message: (Error) -> String = { [weak connection] error in
             guard connection?.client === client else { return error.localizedDescription }
@@ -101,8 +77,12 @@ struct MainView: View {
                 LibraryEditorView(request: request, library: library, jobs: jobs, onMove: {
                     sidebarSelection.clear()
                 })
+                .resizableForm(minimum: CGSize(width: 420, height: 320), ideal: CGSize(width: 480, height: 400))
             }
-            .sheet(isPresented: $showJobs) { JobsView(jobs: jobs, library: library) }
+            .sheet(isPresented: $showJobs) {
+                JobsView(jobs: jobs, library: library)
+                    .resizableForm(minimum: CGSize(width: 520, height: 420), ideal: CGSize(width: 640, height: 520))
+            }
             .fileImporter(isPresented: $showImport, allowedContentTypes: importTypes) { result in
                 switch result {
                 case .success(let url):
@@ -141,7 +121,7 @@ struct MainView: View {
             }
             .onChange(of: scenePhase) { _, phase in recovery.setActive(phase == .active) }
             .onChange(of: selection) { _, value in
-                preferences.lastScope = Self.articleScope(for: value)
+                preferences.lastScope = value.articleScope
             }
             .onChange(of: library.isLoading) { wasLoading, isLoading in
                 if isLoading && connection.requests.isOnline { onlineLibraryLoadStarted = true }
@@ -349,7 +329,7 @@ struct MainView: View {
             get: { selection == selected ? macNavigation.current.articleId : nil },
             set: { macNavigation.selectArticle($0, in: selected) }
         )
-        return ArticleListView(model: articles, library: library, scope: Self.articleScope(for: selected),
+        return ArticleListView(model: articles, library: library, scope: selected.articleScope,
                                selection: articleSelection, showsDetailBesideList: showsDetailBesideList,
                                macNavigationActions: macNavigationActions)
     }
@@ -359,24 +339,6 @@ struct MainView: View {
         async let content: Void = articles.reload()
         _ = await (subscriptions, content)
         validateSelectionAfterLibraryLoad()
-    }
-
-    private static func librarySelection(for scope: ArticleScope) -> LibrarySelection {
-        switch scope {
-        case .all: return .all
-        case .starred: return .starred
-        case .group(let id): return .group(id)
-        case .subscription(let id): return .subscription(id)
-        }
-    }
-
-    private static func articleScope(for selection: LibrarySelection) -> ArticleScope {
-        switch selection {
-        case .all: return .all
-        case .starred: return .starred
-        case .group(let id): return .group(id)
-        case .subscription(let id): return .subscription(id)
-        }
     }
 
     private var selection: LibrarySelection { macNavigation.current.selection }
@@ -699,56 +661,3 @@ private struct SubscriptionDropTarget: ViewModifier {
         }
     }
 }
-
-struct SubscriptionRow: View {
-    let subscription: Subscription
-
-    var body: some View {
-        HStack {
-            Image(systemName: subscription.paused ? "pause.circle" : "dot.radiowaves.left.and.right")
-                .foregroundStyle(.secondary).frame(width: 18)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(subscription.displayTitle).lineLimit(1)
-                if subscription.paused { Text("已暂停").font(.caption2).foregroundStyle(.tertiary) }
-            }
-            Spacer(minLength: 4)
-            UnreadCount(count: subscription.unreadCount)
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// Trailing unread count; hidden when zero to keep the sidebar quiet.
-struct UnreadCount: View {
-    let count: Int
-    var body: some View {
-        if count > 0 {
-            Text(count, format: .number).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                .accessibilityLabel("\(count) 篇未读")
-        }
-    }
-}
-
-struct ErrorBanner: View {
-    @Environment(ConnectionModel.self) private var connection
-    let message: String
-    let retry: (() -> Void)?
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-            HStack(alignment: .top) {
-                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
-                Spacer()
-                if let retry {
-                    Button(connection.requests.remainingSeconds > 0 ? "重试（\(connection.requests.remainingSeconds) 秒）" : "重试", action: retry)
-                        .disabled(!connection.requests.canRequest)
-                }
-            }
-        }
-        .font(.caption)
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
-        .accessibilityElement(children: .contain)
-    }
-}
-#endif
