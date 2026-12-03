@@ -45,11 +45,8 @@ struct MainView: View {
     @State private var recovery: RecoveryModel
     @State private var preferences: ClientPreferences
     #if os(macOS)
-    @State private var articleSelection: String?
-    @State private var selection: LibrarySelection?
+    @State private var macNavigation: MacNavigationState
     @State private var sidebarSelection = SidebarMultiSelection()
-    @State private var navigationHistory = NavigationHistory<MacNavigationEntry>()
-    @State private var isReplayingHistory = false
     #else
     @State private var mobileNavigation: PadNavigationState
     @State private var viewportSize: CGSize = .zero
@@ -60,6 +57,14 @@ struct MainView: View {
     @State private var showImport = false
     @State private var showJobs = false
     @State private var fileMessage: String?
+
+    #if os(macOS)
+    init(client: APIClient, connection: ConnectionModel, showSettings: Binding<Bool>,
+         preferences: ClientPreferences, macNavigation: MacNavigationState) {
+        self.init(client: client, connection: connection, showSettings: showSettings, preferences: preferences)
+        _macNavigation = State(initialValue: macNavigation)
+    }
+    #endif
 
     init(client: APIClient, connection: ConnectionModel, showSettings: Binding<Bool>,
          preferences: ClientPreferences = ClientPreferences()) {
@@ -89,7 +94,7 @@ struct MainView: View {
         _articles = State(initialValue: articles)
         _jobs = State(initialValue: jobs)
         #if os(macOS)
-        _selection = State(initialValue: initialSelection)
+        _macNavigation = State(initialValue: MacNavigationState(selection: initialSelection))
         #endif
         _recovery = State(initialValue: RecoveryModel(connection: connection, library: library, articles: articles, jobs: jobs, offlineCache: offlineCache))
     }
@@ -141,7 +146,7 @@ struct MainView: View {
                         if success {
                             #if os(macOS)
                             sidebarSelection.clear()
-                            selection = .all
+                            macNavigation.selectScope(.all)
                             #else
                             if UIDevice.current.userInterfaceIdiom == .pad { validateSelectionAfterLibraryLoad() }
                             #endif
@@ -161,11 +166,7 @@ struct MainView: View {
             .onChange(of: scenePhase) { _, phase in recovery.setActive(phase == .active) }
             #if os(macOS)
             .onChange(of: selection) { _, value in
-                preferences.lastScope = Self.articleScope(for: value ?? .all)
-                scheduleNavigationHistoryRecord()
-            }
-            .onChange(of: articleSelection) { _, _ in
-                scheduleNavigationHistoryRecord()
+                preferences.lastScope = Self.articleScope(for: value)
             }
             #else
             .onChange(of: mobileNavigation.lastScope) { _, value in
@@ -197,13 +198,7 @@ struct MainView: View {
                 ReaderWebHost.shared.onPositionFlush = nil
             }
             #if os(macOS)
-            .onAppear { seedNavigationHistory() }
-            .focusedSceneValue(\.macNavigationActions, MacNavigationActions(
-                canGoBack: navigationHistory.canGoBack,
-                canGoForward: navigationHistory.canGoForward,
-                back: navigateBack,
-                forward: navigateForward
-            ))
+            .focusedSceneValue(\.macNavigationActions, macNavigationActions)
             #endif
     }
 
@@ -213,14 +208,14 @@ struct MainView: View {
             libraryList()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 360)
         } content: {
-            scope(selection ?? .all, showsDetailBesideList: true)
+            scope(selection, showsDetailBesideList: true)
                 .navigationSplitViewColumnWidth(min: 320, ideal: 400, max: 640)
         } detail: {
             // The native split controller otherwise measures the loaded reader's
             // ideal size as a column minimum, expanding every column vertically.
             GeometryReader { viewport in
                 SwiftUI.Group {
-                    if let articleSelection {
+                    if let articleSelection = macNavigation.current.articleId {
                         ArticleReaderView(id: articleSelection, articles: articles, library: library)
                     } else {
                         ContentUnavailableView("选择一篇文章", systemImage: "doc.text", description: Text("从文章列表中选择文章开始阅读。"))
@@ -313,7 +308,7 @@ struct MainView: View {
                 Label { HStack { Text("全部订阅"); Spacer(); UnreadCount(count: library.unreadCount) } }
                     icon: { Image(systemName: "tray.full") }
             }
-            .listRowBackground(sidebarBackground(active: (selection ?? .all) == .all))
+            .listRowBackground(sidebarBackground(active: selection == .all))
             macScopeRow(.starred) { Label("收藏", systemImage: "star") }
                 .listRowBackground(sidebarBackground(active: selection == .starred))
             Section {
@@ -360,14 +355,14 @@ struct MainView: View {
     private func macScopeRow<Content: View>(_ scope: LibrarySelection, @ViewBuilder label: () -> Content) -> some View {
         Button {
             sidebarSelection.clear()
-            selection = scope
+            macNavigation.selectScope(scope)
         } label: {
             label()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(((selection ?? .all) == scope && sidebarSelection.selectedSubscriptionIDs.isEmpty) ? .isSelected : [])
+        .accessibilityAddTraits((selection == scope && sidebarSelection.selectedSubscriptionIDs.isEmpty) ? .isSelected : [])
     }
 
     private func macGroupRow(_ group: FeedGroup, depth: Int) -> some View {
@@ -424,7 +419,7 @@ struct MainView: View {
                                           currentSubscriptionID: currentID)
         } else {
             sidebarSelection.normalClick(subscriptionID: subscription.managed ? nil : subscription.id)
-            selection = .subscription(subscription.id)
+            macNavigation.selectScope(.subscription(subscription.id))
         }
     }
     #else
@@ -493,15 +488,18 @@ struct MainView: View {
 
     private func scope(_ selected: LibrarySelection, showsDetailBesideList: Bool) -> some View {
         #if os(macOS)
-        let selection = $articleSelection
-        #else
-        let selection = $mobileNavigation.articleSelection
-        #endif
+        let articleSelection = Binding(
+            get: { selection == selected ? macNavigation.current.articleId : nil },
+            set: { macNavigation.selectArticle($0, in: selected) }
+        )
         return ArticleListView(model: articles, library: library, scope: Self.articleScope(for: selected),
-                               selection: selection, showsDetailBesideList: showsDetailBesideList)
-            #if os(iOS)
+                               selection: articleSelection, showsDetailBesideList: showsDetailBesideList,
+                               macNavigationActions: macNavigationActions)
+        #else
+        return ArticleListView(model: articles, library: library, scope: Self.articleScope(for: selected),
+                               selection: $mobileNavigation.articleSelection, showsDetailBesideList: showsDetailBesideList)
             .toolbar { mainToolbar }
-            #endif
+        #endif
     }
 
     private func sync() async {
@@ -530,44 +528,28 @@ struct MainView: View {
     }
 
     #if os(macOS)
-    private var currentNavigationEntry: MacNavigationEntry {
-        MacNavigationEntry(selection: selection ?? .all, articleId: articleSelection)
+    private var selection: LibrarySelection { macNavigation.current.selection }
+
+    private var macNavigationActions: MacNavigationActions {
+        MacNavigationActions(
+            canGoBack: macNavigation.history.canGoBack,
+            canGoForward: macNavigation.history.canGoForward,
+            back: {
+                guard macNavigation.history.canGoBack else { return }
+                macNavigation.goBack()
+                finishHistoryNavigation()
+            },
+            forward: {
+                guard macNavigation.history.canGoForward else { return }
+                macNavigation.goForward()
+                finishHistoryNavigation()
+            }
+        )
     }
 
-    private func seedNavigationHistory() {
-        guard navigationHistory.entries.isEmpty else { return }
-        navigationHistory.visit(currentNavigationEntry)
-    }
-
-    private func scheduleNavigationHistoryRecord() {
-        guard !isReplayingHistory else { return }
-        DispatchQueue.main.async {
-            guard !self.isReplayingHistory else { return }
-            guard self.navigationHistory.current != self.currentNavigationEntry else { return }
-            self.navigationHistory.visit(self.currentNavigationEntry)
-        }
-    }
-
-    private func navigateBack() {
-        guard let entry = navigationHistory.goBack() else { return }
-        applyNavigationHistoryEntry(entry)
-    }
-
-    private func navigateForward() {
-        guard let entry = navigationHistory.goForward() else { return }
-        applyNavigationHistoryEntry(entry)
-    }
-
-    private func applyNavigationHistoryEntry(_ entry: MacNavigationEntry) {
-        let resolvedSelection = validSelection(entry.selection) ? entry.selection : .all
-        let resolvedEntry = MacNavigationEntry(selection: resolvedSelection,
-                                               articleId: resolvedSelection == entry.selection ? entry.articleId : nil)
-        isReplayingHistory = true
+    private func finishHistoryNavigation() {
         sidebarSelection.clear()
-        selection = resolvedEntry.selection
-        articleSelection = resolvedEntry.articleId
-        if resolvedEntry != entry { navigationHistory.replaceCurrent(with: resolvedEntry) }
-        DispatchQueue.main.async { self.isReplayingHistory = false }
+        if !validSelection(selection) { macNavigation.replaceCurrentWithAll() }
     }
 
     private func validSelection(_ selection: LibrarySelection) -> Bool {
@@ -582,7 +564,7 @@ struct MainView: View {
     private func validateSelectionAfterLibraryLoad() {
         guard connection.requests.isOnline, !library.isIncomplete, library.message == nil else { return }
         #if os(macOS)
-        let current = selection ?? .all
+        let current = selection
         #else
         guard UIDevice.current.userInterfaceIdiom == .pad else { return }
         let current = mobileNavigation.lastScope
@@ -596,7 +578,7 @@ struct MainView: View {
         }
         #if os(macOS)
         sidebarSelection.clear()
-        selection = .all
+        macNavigation.selectScope(.all)
         #else
         mobileNavigation.fallBackToAll()
         #endif
@@ -604,22 +586,6 @@ struct MainView: View {
     }
 
     @ToolbarContentBuilder private var mainToolbar: some ToolbarContent {
-        #if os(macOS)
-        ToolbarItemGroup(placement: .navigation) {
-            Button(action: navigateBack) {
-                Label("后退", systemImage: "chevron.left")
-            }
-            .disabled(!navigationHistory.canGoBack)
-            .help("后退 (⌘[)")
-            .accessibilityLabel("后退")
-            Button(action: navigateForward) {
-                Label("前进", systemImage: "chevron.right")
-            }
-            .disabled(!navigationHistory.canGoForward)
-            .help("前进 (⌘])")
-            .accessibilityLabel("前进")
-        }
-        #endif
         ToolbarItemGroup {
             #if os(macOS)
             Button { openWindow(id: "myrss-settings") } label: { Label("设置", systemImage: "gearshape") }
@@ -673,7 +639,7 @@ struct MainView: View {
                         Button("查看已有订阅") {
                             #if os(macOS)
                             sidebarSelection.clear()
-                            selection = .subscription(id)
+                            macNavigation.selectScope(.subscription(id))
                             #else
                             mobileNavigation.showScope(.subscription(id))
                             #endif

@@ -1,11 +1,6 @@
 #if os(macOS)
 import SwiftUI
 
-struct MacNavigationEntry: Equatable, Sendable {
-    let selection: LibrarySelection
-    let articleId: String?
-}
-
 public struct MacNavigationActions {
     public let canGoBack: Bool
     public let canGoForward: Bool
