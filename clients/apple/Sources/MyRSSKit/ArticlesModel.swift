@@ -91,6 +91,10 @@ public final class ArticlesModel {
     }
 
     public var articles: [Article] { ids.compactMap { knownArticles[$0] }.sorted(by: Article.readingOrder) }
+    public func containsArticleInCurrentList(_ id: String) -> Bool {
+        ids.contains(id) && knownArticles[id] != nil
+    }
+
     public var hasMore: Bool { nextCursor != nil || invalidatedPagination.contains(filter) }
     public var emptyMessage: String {
         filter.unreadOnly ? "暂无未读文章" : (filter.scope == .starred ? "暂无收藏文章" : "暂无文章")
@@ -389,6 +393,7 @@ public final class ArticlesModel {
                 let page = try await self.client.articles(filter: currentFilter, cursor: cursor)
                 guard self.revision == currentRevision, !Task.isCancelled else { return }
                 await self.mergeRemotePositions(from: page.items)
+                guard self.revision == currentRevision, !Task.isCancelled else { return }
                 for item in page.items { self.ingest(item, stateRevision: stateSnapshot[item.id]) }
                 let existing = cursor == nil ? [] : self.ids
                 var seen = Set(existing)

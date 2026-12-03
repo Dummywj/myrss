@@ -10,17 +10,18 @@ struct ArticleListView: View {
     let scope: ArticleScope
     @Binding var selection: String?
     var showsDetailBesideList = false
-
-    private var listSelection: Binding<String?>? {
-        #if os(macOS)
-        $selection
-        #else
-        nil
-        #endif
-    }
+    #if os(macOS)
+    var macNavigationActions: MacNavigationActions?
+    #endif
 
     var body: some View {
+        #if os(macOS)
+        let rows = model.filter.scope == scope ? model.articles : []
+        let listSelection = nativeSelection
+        #else
         let rows = model.articles
+        let listSelection: Binding<String?>? = nil
+        #endif
         return List(selection: listSelection) {
             ForEach(rows) { article in
                 row(article)
@@ -59,6 +60,20 @@ struct ArticleListView: View {
             if #available(macOS 26.0, *) {
                 ToolbarSpacer(.flexible)
             }
+            if let actions = macNavigationActions {
+                ToolbarItem {
+                    Button(action: actions.back) { Label("后退", systemImage: "chevron.left") }
+                        .disabled(!actions.canGoBack)
+                        .help("后退 (⌘[)")
+                        .accessibilityLabel("后退")
+                }
+                ToolbarItem {
+                    Button(action: actions.forward) { Label("前进", systemImage: "chevron.right") }
+                        .disabled(!actions.canGoForward)
+                        .help("前进 (⌘])")
+                        .accessibilityLabel("前进")
+                }
+            }
             #endif
             ToolbarItem {
                 Toggle(isOn: Binding(get: { model.filter.unreadOnly }, set: { unread in
@@ -76,7 +91,9 @@ struct ArticleListView: View {
         .refreshable { await model.reload() }
         .task(id: scope) {
             guard !Task.isCancelled else { return }
+            #if os(iOS)
             if model.filter.scope != scope { selection = nil }
+            #endif
             // The model owns this load across view swaps. A new filter or connection
             // lifecycle change can still cancel it through the model.
             let load = Task { await model.setFilter(ArticleFilter(scope: scope, unreadOnly: model.filter.unreadOnly)) }
@@ -87,6 +104,22 @@ struct ArticleListView: View {
             await model.prewarmCachedDetails(around: selection)
         }
     }
+
+    #if os(macOS)
+    var nativeSelection: Binding<String?> {
+        Binding(get: {
+            guard model.filter.scope == scope, let selection,
+                  model.containsArticleInCurrentList(selection) else { return nil }
+            return selection
+        }, set: { id in
+            // AppKit can clear its selection when rows disappear. Only an
+            // actual row choice should change the reader through this binding.
+            guard model.filter.scope == scope, let id,
+                  model.containsArticleInCurrentList(id) else { return }
+            selection = id
+        })
+    }
+    #endif
 
     private struct PrewarmTrigger: Equatable {
         let selection: String?
@@ -101,7 +134,10 @@ struct ArticleListView: View {
         ArticleRow(article: article, source: source(article))
             .contentShape(Rectangle())
             .tag(article.id)
-            .background(ArticleMouseDownTarget { selection = article.id })
+            .background(ArticleMouseDownTarget { commandClick in
+                guard model.filter.scope == scope, model.containsArticleInCurrentList(article.id) else { return }
+                selection = commandClick && selection == article.id ? nil : article.id
+            })
         #else
         if showsDetailBesideList {
             Button { selection = article.id } label: {
@@ -166,8 +202,9 @@ private struct ArticleListMouseDown: NSViewRepresentable {
 
         private func selectArticle(for event: NSEvent) -> Bool {
             let point = event.locationInWindow
+            let modifiers = event.modifierFlags.intersection([.control, .shift, .command, .option])
             guard let window, event.window === window, event.clickCount == 1,
-                  event.modifierFlags.intersection([.control, .shift, .command, .option]).isEmpty,
+                  modifiers.isEmpty || modifiers == .command,
                   bounds.contains(convert(point, from: nil)), let root = window.contentView,
                   let hit = root.hitTest(root.superview?.convert(point, from: nil) ?? point),
                   let row = ancestor(of: hit, type: NSTableRowView.self),
@@ -177,7 +214,7 @@ private struct ArticleListMouseDown: NSViewRepresentable {
                 if let target = articleTarget(in: view, at: point) {
                     if !window.isKeyWindow { window.makeKey() }
                     window.makeFirstResponder(table)
-                    target.select()
+                    target.select(modifiers == .command)
                     return true
                 }
                 ancestor = view.superview
@@ -203,13 +240,13 @@ private struct ArticleListMouseDown: NSViewRepresentable {
 }
 
 private struct ArticleMouseDownTarget: NSViewRepresentable {
-    let select: () -> Void
+    let select: (Bool) -> Void
 
     func makeNSView(context: Context) -> Target { Target() }
     func updateNSView(_ view: Target, context: Context) { view.select = select }
 
     final class Target: NSView {
-        var select: () -> Void = {}
+        var select: (Bool) -> Void = { _ in }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
