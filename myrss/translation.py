@@ -530,7 +530,11 @@ def request_batch_haiku(batch, key, usage_callback=None):
     request = Request(
         base_url.rstrip("/") + "/v1/messages",
         data=json.dumps(payload, ensure_ascii=False).encode(),
-        headers={"anthropic-version": "2023-06-01", "content-type": "application/json"},
+        headers={
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+            "user-agent": "myrss/0.1",
+        },
     )
     request.add_unredirected_header("X-api-key", key)
     with urlopen(request, timeout=120) as response:
