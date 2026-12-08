@@ -17,6 +17,7 @@ from myrss.translation_dom import MARKER, prepare
 
 @pytest.fixture
 def config(monkeypatch):
+    monkeypatch.delenv("MYRSS_TRANSLATION_THINKING_EFFORT", raising=False)
     value = Settings(_env_file=None, translation_backend="haiku", haiku_transport="api",
                      claude_model="haiku", anthropic_model=None)
     monkeypatch.setattr(tr, "settings", lambda: value)
@@ -220,8 +221,7 @@ def test_incomplete_anthropic_responses_still_report_usage(config, monkeypatch, 
     assert usage == [{"provider": "anthropic", "output_tokens": 100}]
 
 
-def test_effort_overrides_apply_to_the_right_stage(config, monkeypatch):
-    config.translation_thinking_effort = "none"
+def test_default_effort_and_batch_override_apply_to_the_right_stage(config, monkeypatch):
     config.translation_batch_thinking_effort = "medium"
     monkeypatch.setattr(tr, "anthropic_credentials", lambda: (None, "https://gateway.example"))
 

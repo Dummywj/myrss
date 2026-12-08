@@ -43,7 +43,7 @@ class Settings(BaseSettings):
     translation_prepass_min_chars: int = Field(default=1200, ge=0)
     translation_reflect_mode: Literal["off", "long", "always"] = "long"
     translation_reflect_min_chars: int = Field(default=8000, ge=0)
-    translation_thinking_effort: Literal["none", "low", "medium"] = "low"
+    translation_thinking_effort: Literal["none", "low", "medium"] = "none"
     translation_batch_thinking_effort: Literal["none", "low", "medium"] = "none"
     translation_max_chars: int = Field(default=24000, ge=1000, le=100000)
     allowed_origins: list[str] = []
