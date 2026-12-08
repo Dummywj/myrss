@@ -438,6 +438,15 @@ public enum ArticlePresentation {
         return article.summary
     }
 
+    public static func listByline(sourceTitle: String?, author: String?) -> String? {
+        let sourceTitle = sourceTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let author = author?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        guard !sourceTitle.isEmpty else { return author.isEmpty ? nil : author }
+        guard !author.isEmpty, sourceTitle.caseInsensitiveCompare(author) != .orderedSame else { return sourceTitle }
+        return "\(sourceTitle) · \(author)"
+    }
+
     public static func isVideo(_ article: Article) -> Bool {
         if let kind = article.mediaKind { return kind == "video" }
         return ["bilibili", "youtube", "tiktok", "douyin"].contains(article.platform?.lowercased() ?? "")
