@@ -79,16 +79,17 @@ struct ArticleListView: View {
     }
 
     @ViewBuilder private func row(_ article: Article) -> some View {
+        let sourceTitle = library.subscriptions.first { $0.id == article.subscriptionId }?.displayTitle
         if showsDetailBesideList {
             Button { selection = article.id } label: {
-                ArticleRow(article: article, source: source(article))
+                ArticleRow(article: article, sourceTitle: sourceTitle)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .listRowBackground(selection == article.id ? Color.accentColor.opacity(0.14) : nil)
         } else {
             NavigationLink(value: MobileRoute.article(article.id)) {
-                ArticleRow(article: article, source: source(article))
+                ArticleRow(article: article, sourceTitle: sourceTitle)
             }
         }
     }
@@ -100,11 +101,6 @@ struct ArticleListView: View {
         Button(article.isStarred ? "取消收藏" : "收藏") {
             Task { await model.setStarred(id: article.id, isStarred: !article.isStarred) }
         }
-    }
-
-    private func source(_ article: Article) -> String {
-        library.subscriptions.first { $0.id == article.subscriptionId }?.displayTitle
-            ?? ArticleHTML.browserURL(article.url)?.host ?? "已退订的来源"
     }
 
     private var title: String {
@@ -121,7 +117,7 @@ struct ArticleListView: View {
 
 private struct ArticleRow: View {
     let article: Article
-    let source: String
+    let sourceTitle: String?
     @Environment(ConnectionModel.self) private var connection
     @State private var coverData: Data?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -158,9 +154,13 @@ private struct ArticleRow: View {
                     .lineLimit(2).padding(.leading, 13)
             }
             HStack(spacing: 6) {
-                Text(author).lineLimit(1)
+                if let byline = ArticlePresentation.listByline(sourceTitle: sourceTitle, author: article.author) {
+                    Text(byline).lineLimit(1).truncationMode(.tail)
+                }
                 if let badge = ArticlePresentation.typeBadge(for: article) { TypeBadge(text: badge) }
-                if article.isStarred { Image(systemName: "star.fill").foregroundStyle(.orange).accessibilityLabel("已收藏") }
+                if article.isStarred {
+                    Image(systemName: "star.fill").foregroundStyle(.orange).fixedSize().accessibilityLabel("已收藏")
+                }
                 Spacer(minLength: 8)
                 ArticleDate(article: article, style: .compact).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
             }
@@ -183,10 +183,5 @@ private struct ArticleRow: View {
 
     private var rowFont: Font {
         .body
-    }
-
-    private var author: String {
-        guard let value = article.author?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return source }
-        return value
     }
 }
