@@ -54,7 +54,7 @@ def fake_sender(batch, key):
     )} for b in batch]}
 
 
-def translated_rows(blocks, *args):
+def translated_rows(blocks, *args, **kwargs):
     return translate_document(blocks, 'fake', 'Title', sender=fake_sender)
 
 
@@ -102,7 +102,7 @@ def test_cache_budget_content_invalidation_and_retry(db, monkeypatch):
     article = make_article(db)
     calls = []
 
-    def translate(blocks, key, title):
+    def translate(blocks, key, title, *, feed_name):
         calls.append(blocks)
         return translated_rows(blocks)
 
@@ -132,7 +132,7 @@ def test_failures_and_partial_retry_only_missing_blocks(db, monkeypatch):
     monkeypatch.setattr('myrss.translation.request_batch', fake_sender)
     import myrss.translation as module
     original = module.translate_document
-    monkeypatch.setattr(module, 'translate_document', lambda b, k, t: original(b, k, t, fake_sender))
+    monkeypatch.setattr(module, 'translate_document', lambda b, k, t, **kw: original(b, k, t, fake_sender, **kw))
     run_translation('first', 1, key='fake')
     db.refresh(article)
     cached = article.translation
@@ -146,7 +146,7 @@ def test_failures_and_partial_retry_only_missing_blocks(db, monkeypatch):
         requested.extend(b['index'] for b in batch)
         return fake_sender(batch, key)
 
-    monkeypatch.setattr(module, 'translate_document', lambda b, k, t: original(b, k, t, sender))
+    monkeypatch.setattr(module, 'translate_document', lambda b, k, t, **kw: original(b, k, t, sender, **kw))
     assert run_translation('second', 1, key='fake')['done'] == 1
     assert requested == [1]
 
@@ -228,7 +228,7 @@ def test_global_budget_across_feeds_and_stale_response(db, monkeypatch):
     db.refresh(second)
     assert second.translation['status'] == 'pending'
 
-    def changing(blocks, key, title):
+    def changing(blocks, key, title, *, feed_name):
         with Session(engine()) as other:
             article = other.get(Article, second.id)
             article.content_html = '<p>' + BODY * 3 + '</p>'
@@ -577,6 +577,7 @@ def test_haiku_backend_parses_fenced_json_and_reports_cost(monkeypatch):
     from myrss import translation
 
     monkeypatch.setenv("MYRSS_TRANSLATION_BACKEND", "haiku")
+    monkeypatch.setenv("MYRSS_HAIKU_TRANSPORT", "cli")
     translation.settings.cache_clear()
     calls = []
 
@@ -601,8 +602,32 @@ def test_haiku_refusal_is_an_error_not_a_translation(monkeypatch):
 
     from myrss import translation
 
+    monkeypatch.setenv("MYRSS_HAIKU_TRANSPORT", "cli")
+    translation.settings.cache_clear()
     payload = {"result": "抱歉，我无法输出全文译文。", "is_error": False, "stop_reason": "end_turn"}
     monkeypatch.setattr(translation.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(
         argv, 0, json.dumps(payload), ""))
     with pytest.raises(ValueError):
         translation.request_batch_haiku([{"index": 0, "source_text": "Hello"}], "k")
+
+
+@pytest.mark.parametrize("entry_point", ["run", "one"])
+def test_document_entry_points_supply_feed_title(db, monkeypatch, entry_point):
+    from myrss import translation
+
+    article = make_article(db)
+    db.get(Feed, article.feed_id).title = "SemiAnalysis"
+    db.commit()
+    calls = []
+
+    def document(blocks, key, title, sender=None, *, feed_name=""):
+        calls.append(feed_name)
+        return translated_rows(blocks)
+
+    monkeypatch.setattr(translation, "ensure_title", lambda *args: "done")
+    monkeypatch.setattr(translation, "translate_document", document)
+    if entry_point == "run":
+        assert run_translation("feed-context", 0, key="fake")["done"] == 1
+    else:
+        assert translation.translate_one(article.id, "fake", sender=fake_sender) == "done"
+    assert calls == ["SemiAnalysis"]

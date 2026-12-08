@@ -50,7 +50,7 @@ def test_translation_persists_spaced_html_title_and_blocks(db, monkeypatch):
     db.commit()
     monkeypatch.setattr('myrss.translation.english', lambda blocks: True)
 
-    def translated(blocks, *args):
+    def translated(blocks, *args, **kwargs):
         return [dict(block, translated_text='使用AI工具', translated_marked=(
             '[[N0]]使用[[/N0]][[N1]]AI[[/N1]][[N2]]工具[[/N2]]')) for block in blocks]
 

@@ -12,8 +12,12 @@ class Settings(BaseSettings):
     deepseek_api_key: SecretStr | None = None
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-flash"
-    # "haiku" runs batches through the local Claude CLI, so it only works on hosts that have it.
     translation_backend: Literal["deepseek", "haiku"] = "deepseek"
+    haiku_transport: Literal["api", "cli"] = "api"
+    anthropic_api_key: SecretStr | None = None
+    anthropic_base_url: str | None = None
+    anthropic_model: str | None = None
+    claude_settings: str | None = None
     claude_executable: str = "claude"
     claude_model: str = "haiku"
     chat_daily_usd: float = Field(default=5.0, ge=0)
@@ -30,6 +34,17 @@ class Settings(BaseSettings):
     translation_input_usd_per_million: float = Field(default=0.30, gt=0)
     translation_output_usd_per_million: float = Field(default=1.20, gt=0)
     translation_cache_hit_usd_per_million: float = Field(default=0.006, gt=0)
+    anthropic_input_usd_per_million: float = Field(default=1.00, gt=0)
+    anthropic_output_usd_per_million: float = Field(default=5.00, gt=0)
+    anthropic_cache_write_usd_per_million: float = Field(default=1.25, gt=0)
+    anthropic_cache_read_usd_per_million: float = Field(default=0.10, gt=0)
+    translation_batch_chars: int = Field(default=4000, ge=1000, le=20000)
+    translation_prepass_enabled: bool = True
+    translation_prepass_min_chars: int = Field(default=1200, ge=0)
+    translation_reflect_mode: Literal["off", "long", "always"] = "long"
+    translation_reflect_min_chars: int = Field(default=8000, ge=0)
+    translation_thinking_effort: Literal["none", "low", "medium"] = "low"
+    translation_batch_thinking_effort: Literal["none", "low", "medium"] = "none"
     translation_max_chars: int = Field(default=24000, ge=1000, le=100000)
     allowed_origins: list[str] = []
     worker_poll_seconds: float = Field(default=2, ge=0.1, le=60)
