@@ -152,6 +152,7 @@ def test_anthropic_tasks(config, monkeypatch, task, schema, max_tokens, effort, 
         assert request.get_header("X-api-key") == "test-key"
         assert request.get_header("Anthropic-version") == "2023-06-01"
         assert request.get_header("Content-type") == "application/json"
+        assert request.get_header("User-agent") == "myrss/0.1"
         assert timeout == 120
         return io.BytesIO(json.dumps({
             "stop_reason": "tool_use",
