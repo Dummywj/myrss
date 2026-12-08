@@ -791,7 +791,7 @@ def validate_article_brief(value):
     if not isinstance(value, dict):
         raise ValueError("invalid article brief")
     tone, entries = value.get("register_and_tone"), value.get("glossary")
-    if not isinstance(tone, str) or not tone.strip() or not isinstance(entries, list) or len(entries) > 25:
+    if not isinstance(tone, str) or not tone.strip() or not isinstance(entries, list):
         raise ValueError("invalid article brief")
     glossary, seen = [], set()
     for entry in entries:

@@ -342,11 +342,11 @@ def test_article_brief_sanitizes_entries_and_renders():
             None, {}, {"source": "empty", "target": " "},
             {"source": " GPU ", "target": "GPU", "note": " 英文惯用 "},
             {"source": "gpu", "target": " duplicate "},
-            *[{"source": str(i), "target": str(i)} for i in range(20)],
+            *[{"source": str(i), "target": str(i)} for i in range(39)],
         ],
     })
     assert len(brief["register_and_tone"]) == 400
-    assert len(brief["glossary"]) == 20
+    assert [entry["source"] for entry in brief["glossary"]] == ["GPU", *map(str, range(19))]
     assert brief["glossary"][0] == {"source": "GPU", "target": "GPU", "note": "英文惯用"}
     rendered = tr.render_article_brief("A & B", "Source", brief)
     assert rendered.startswith("<article_brief>\n<title>A &amp; B</title>\n<source>Source</source>")
