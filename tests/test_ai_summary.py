@@ -1,6 +1,6 @@
 import pytest
 
-from myrss.ai_summary import validate_summary
+from myrss.ai_summary import ensure_ai_summary, validate_summary
 
 
 def test_summary_typography():
@@ -63,7 +63,10 @@ def test_ai_summary_haiku_cli_contract(monkeypatch):
     import json
     from types import SimpleNamespace
 
-    from myrss.translation import request_batch_haiku
+    from myrss.translation import AI_SUMMARY_PROMPT, request_batch_haiku, settings
+
+    monkeypatch.setenv("MYRSS_HAIKU_TRANSPORT", "cli")
+    settings.cache_clear()
     calls = []
     def run(args, **kwargs):
         calls.append((args, kwargs))
@@ -75,5 +78,45 @@ def test_ai_summary_haiku_cli_contract(monkeypatch):
     assert "summary_html" in result
     args, kwargs = calls[0]
     assert args[args.index("--tools") + 1] == ""
-    assert "Summarize" in args[args.index("--system-prompt") + 1]
+    assert args[args.index("--system-prompt") + 1] == AI_SUMMARY_PROMPT
     assert json.loads(kwargs["input"])["text"] == "Original article"
+
+
+def test_ai_summary_haiku_api_uses_tool_and_settles_usage(translated_article, db, monkeypatch):
+    import io
+    import json
+
+    from sqlalchemy import select
+
+    from myrss import translation
+    from myrss.models import TranslationBudget
+
+    monkeypatch.setattr("myrss.ai_summary.request_batch_haiku", translation.request_batch_haiku)
+    monkeypatch.setattr(
+        translation, "anthropic_credentials", lambda: ("test-key", "https://gateway.example"),
+    )
+    monkeypatch.setenv("MYRSS_HAIKU_TRANSPORT", "api")
+    monkeypatch.setenv("MYRSS_TRANSLATION_BACKEND", "deepseek")
+    translation.settings.cache_clear()
+
+    def respond(request, timeout):
+        assert request.get_header("X-api-key") == "test-key"
+        payload = json.loads(request.data)
+        assert payload["tool_choice"] == {"type": "tool", "name": "submit_ai_summary"}
+        assert json.loads(payload["messages"][0]["content"][0]["text"]) == {
+            "title": "标题", "text": "Original",
+        }
+        return io.BytesIO(json.dumps({
+            "stop_reason": "tool_use",
+            "content": [{
+                "type": "tool_use", "name": "submit_ai_summary",
+                "input": {"summary_html": "<p>这是一篇全新的中文总结。</p>"},
+            }],
+            "usage": {"input_tokens": 100, "output_tokens": 20},
+        }).encode())
+
+    monkeypatch.setattr(translation, "urlopen", respond)
+    assert ensure_ai_summary(translated_article.id, force=True) == "done"
+    db.refresh(translated_article)
+    assert translated_article.ai_summary_html == "<p>这是一篇全新的中文总结。</p>"
+    assert db.scalar(select(TranslationBudget)).reserved_usd == pytest.approx(0.0002)
