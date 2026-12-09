@@ -447,6 +447,13 @@ public enum ArticlePresentation {
         return "\(sourceTitle) · \(author)"
     }
 
+    public static func readerMetaLine(sourceTitle: String?, author: String?, publishedAtText: String? = nil) -> String {
+        [listByline(sourceTitle: sourceTitle, author: author), publishedAtText?.trimmingCharacters(in: .whitespacesAndNewlines)]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
+
     public static func isVideo(_ article: Article) -> Bool {
         if let kind = article.mediaKind { return kind == "video" }
         return ["bilibili", "youtube", "tiktok", "douyin"].contains(article.platform?.lowercased() ?? "")

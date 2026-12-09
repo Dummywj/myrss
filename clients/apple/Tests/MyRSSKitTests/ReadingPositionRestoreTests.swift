@@ -45,7 +45,7 @@ struct ReadingPositionRestoreTests {
             let content = Self.content("scrolling")
             var headerFrame = CGRect.zero
             let view = ArticleWebView(id: content.id, html: content.html, baseURL: nil) { layout in
-                ReaderHeaderView(model: .init(title: "Scrolling full title", meta: "Author · Source", isRead: false,
+                ReaderHeaderView(model: .init(title: "Scrolling full title", meta: "Source · Author", isRead: false,
                                               isStarred: false, canOpen: true), layout: layout, titleSize: 24)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { headerFrame = $0 }
             }.environment(ConnectionModel()).frame(width: 1000, height: 700)

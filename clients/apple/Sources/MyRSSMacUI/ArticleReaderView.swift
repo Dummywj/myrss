@@ -523,9 +523,7 @@ struct ArticleReaderView: View {
     private func metaLine(_ article: Article) -> String {
         let source = library.subscriptions.first { $0.id == article.subscriptionId }?.displayTitle
             ?? ArticleHTML.browserURL(article.url)?.host ?? ""
-        let author = article.author?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let attribution = [author, source].filter { !$0.isEmpty }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-        return attribution.joined(separator: " · ")
+        return ArticlePresentation.readerMetaLine(sourceTitle: source, author: article.author)
     }
 
     @ViewBuilder private var publicationDate: some View {

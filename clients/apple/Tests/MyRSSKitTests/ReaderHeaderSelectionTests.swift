@@ -13,7 +13,7 @@ struct ReaderHeaderSelectionTests {
         try await withSharedHost {
             _ = NSApplication.shared
             let host = ReaderWebHost.isolatedForTests()
-            let model = ReaderHeaderView.Model(title: "Selectable reader title", meta: "Author · Source", badge: "Fixture",
+            let model = ReaderHeaderView.Model(title: "Selectable reader title", meta: "Source · Author", badge: "Fixture",
                                                isRead: false, isStarred: false, canOpen: true, translationLabel: "查看原文")
             let html = String(repeating: "<p>Scrollable body fixture</p>", count: 100)
             let hosting = NSHostingView(rootView: ArticleWebView(id: "header-selection-\(UUID())", html: html, baseURL: nil) { layout in
