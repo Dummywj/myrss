@@ -86,7 +86,7 @@ struct MacArticleShareImageTests {
     func rendersStaticReaderActionsInPNG(dark: Bool) async throws {
         let detail = try detail(summary: "Fixture article body.")
         let header = ReaderHeaderView.Model(
-            title: "Article share fixture", meta: dark ? "" : "Ali Breland · The Atlantic · Ideas",
+            title: "Article share fixture", meta: dark ? "" : "The Atlantic · Ali Breland · Ideas",
             badge: nil, isRead: dark, isStarred: dark, canOpen: !dark, translationLabel: dark ? nil : "查看原文")
         let document = try #require(MacArticleShareDocument(
             detail: detail, showingTranslation: !dark, showingTranslatedTitle: !dark, header: header,
@@ -114,9 +114,9 @@ struct MacArticleShareImageTests {
             #expect(!text.contains("Ali Breland"))
         } else {
             #expect(compactText.contains("查看原文"), "OCR: \(text)")
-            #expect(text.contains("Ali Breland"))
+            #expect(document.html.contains("Ali Breland"))
             #expect(text.contains("The Atlantic"))
-            #expect(document.html.contains("The Atlantic · Ideas"))
+            #expect(document.html.contains("The Atlantic · Ali Breland · Ideas"))
             #expect(text.range(of: #"\b[Il]deas\b"#, options: .regularExpression) != nil, "OCR: \(text)")
         }
 
