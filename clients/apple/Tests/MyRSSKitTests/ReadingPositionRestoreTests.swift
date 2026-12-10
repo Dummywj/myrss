@@ -59,16 +59,22 @@ struct ReadingPositionRestoreTests {
             try await Task.sleep(for: .milliseconds(500))
             let initial = headerFrame
             #expect(initial.height > 80)
-            for y in [1600, 1450, 0] {
-                _ = try await host.web.evaluateJavaScript("window.scrollTo(0,\(y));true")
+            let offscreen = host.headHeight.rounded(.up) + 1
+            for y in [1600, 1450, 30, 0] {
+                let expectedTravel = min(Double(y), offscreen)
                 // Offscreen WebKit can throttle its frame callback while other suites are drawing.
                 let deadline = ContinuousClock.now + .seconds(3)
                 repeat {
+                    if await Self.eval(host, "window.scrollY") != Double(y) {
+                        _ = try await host.web.evaluateJavaScript("window.scrollTo(0,\(y));true")
+                    }
                     hosting.layoutSubtreeIfNeeded()
-                    if abs(abs(headerFrame.minY - initial.minY) - Double(y)) < 1 { break }
+                    if host.scroll.offset == Double(y), abs(abs(headerFrame.minY - initial.minY) - expectedTravel) < 1 { break }
                     try await Task.sleep(for: .milliseconds(20))
                 } while ContinuousClock.now < deadline
-                #expect(abs(abs(headerFrame.minY - initial.minY) - Double(y)) < 1)
+                #expect(await Self.eval(host, "window.scrollY") == Double(y))
+                #expect(host.scroll.offset == Double(y))
+                #expect(abs(abs(headerFrame.minY - initial.minY) - expectedTravel) < 1)
                 #expect(headerFrame.height == initial.height)
             }
         }
@@ -144,7 +150,10 @@ struct ReadingPositionRestoreTests {
             window.displayIfNeeded()
             host.viewportDidResize()
             try await Self.waitFor(host, "cold-launch 第120段")
-            try await Task.sleep(for: .milliseconds(700))
+            for _ in 0..<30 {
+                if (await store.position(for: content.id)?.contentLength ?? 0) > 0 { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
             let maxY = await Self.eval(host, "document.documentElement.scrollHeight - window.innerHeight")
             #expect(await Self.eval(host, "window.scrollY") > maxY * 0.45)
             let durable = try #require(await store.position(for: content.id))

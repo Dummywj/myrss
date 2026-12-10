@@ -47,47 +47,45 @@ public enum ArticleHTML {
             return proxy.url!.absoluteString.replacingOccurrences(of: "&", with: "&amp;")
         }
         guard let tags = try? NSRegularExpression(pattern: "(?is)<img\\b[^>]*>") else { return html }
-        let deferredAttributes = try! NSRegularExpression(
-            pattern: #"(?is)\s+(?:loading|data-full)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)"#)
+        let attr = try! NSRegularExpression(pattern: #"(?is)\s+([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?"#)
         var result = html
         for match in tags.matches(in: html, range: NSRange(html.startIndex..., in: html)).reversed() {
             guard let range = Range(match.range, in: result) else { continue }
-            let originalTag = String(result[range])
-            var tag = originalTag
-            defer { if tag != originalTag { result.replaceSubrange(range, with: tag) } }
-            if loadEagerly {
-                tag = deferredAttributes.stringByReplacingMatches(in: tag, range: NSRange(tag.startIndex..., in: tag),
-                                                                  withTemplate: "")
+            var tag = String(result[range])
+            let attributes = attr.matches(in: tag, range: NSRange(tag.startIndex..., in: tag)).compactMap { match in
+                Range(match.range(at: 1), in: tag).map { (name: tag[$0].lowercased(), match: match) }
             }
-            let attr = try! NSRegularExpression(pattern: #"(?is)\s+(src|data-src|data-original|srcset|loading)\s*=\s*(['"])(.*?)\2"#)
-            let attributes = attr.matches(in: tag, range: NSRange(tag.startIndex..., in: tag))
-            var source: String?
-            for name in ["data-src", "data-original", "src"] {
-                if let item = attributes.first(where: { Range($0.range(at: 1), in: tag).map { tag[$0].lowercased() == name } ?? false }),
-                   let value = Range(item.range(at: 3), in: tag) { source = String(tag[value]); break }
+            let sources = ["data-src", "data-original", "src"]
+            let source = sources.lazy.compactMap { name in
+                attributes.first { $0.name == name }.flatMap { item in
+                    (2...4).lazy.compactMap { Range(item.match.range(at: $0), in: tag) }.first
+                }
+            }.first.map { tag[$0].replacingOccurrences(of: "&amp;", with: "&") }
+            let target = source.flatMap { source in
+                if isServerImagePath(source) { return source }
+                guard let url = URL(string: source, relativeTo: baseURL)?.absoluteURL else { return nil }
+                return browserURL(url.absoluteString)?.absoluteString
             }
-            guard let source else { continue }
-            let unescaped = source.replacingOccurrences(of: "&amp;", with: "&")
-            let target: String
-            if isServerImagePath(unescaped) {
-                target = unescaped
-            } else if let url = URL(string: unescaped, relativeTo: baseURL)?.absoluteURL, browserURL(url.absoluteString) != nil {
-                target = url.absoluteString
-            } else { continue }
             let size = Self.declaredSize(of: tag)
-            tag = attr.stringByReplacingMatches(in: tag, range: NSRange(tag.startIndex..., in: tag), withTemplate: "")
-            var src = proxy(target)
-            var extra = ""
-            if loadEagerly {
-                if let finalWidth { src = proxy(ImageVariants.url(target, width: finalWidth)) }
-            } else if let placeholderWidth, let finalWidth {
-                let low = proxy(ImageVariants.url(target, width: placeholderWidth))
-                let high = proxy(ImageVariants.url(target, width: finalWidth))
-                if low != high { src = low; extra += " data-full=\"\(high)\"" }
+            let hints = ["loading", "decoding", "data-full"]
+            let replaced = target == nil ? hints : hints + sources + ["srcset"]
+            for item in attributes.reversed() where replaced.contains(item.name) {
+                if let range = Range(item.match.range, in: tag) { tag.removeSubrange(range) }
             }
-            if let size { extra += " style=\"aspect-ratio:\(size.0)/\(size.1);width:\(size.0)px\"" }
-            let loading = loadEagerly ? "" : " loading=\"lazy\""
-            tag.insert(contentsOf: "\(loading) src=\"\(src)\"\(extra)", at: tag.index(tag.startIndex, offsetBy: 4))
+            var extra = loadEagerly ? "" : " loading=\"lazy\" decoding=\"async\""
+            if let target {
+                let final = finalWidth.map { proxy(ImageVariants.url(target, width: $0)) } ?? proxy(target)
+                var src = final
+                // Without a size, the placeholder can be narrower than the final image on screen.
+                if !loadEagerly, size != nil, let placeholderWidth, let finalWidth, placeholderWidth < finalWidth {
+                    let low = proxy(ImageVariants.url(target, width: placeholderWidth))
+                    if low != final { src = low; extra += " data-full=\"\(final)\"" }
+                }
+                extra += " src=\"\(src)\""
+                if let size { extra += " style=\"aspect-ratio:\(size.0)/\(size.1);width:\(size.0)px\"" }
+            }
+            tag.insert(contentsOf: extra, at: tag.index(tag.startIndex, offsetBy: 4))
+            result.replaceSubrange(range, with: tag)
         }
         return result
     }
@@ -312,7 +310,7 @@ public enum ArticleHTML {
     }
 
     /// Swaps each low-resolution placeholder for its full-size variant once that has decoded, and only for
-    /// images near the viewport. Both variants share one aspect ratio, so nothing moves.
+    /// images near the viewport. The declared dimensions determine their layout throughout.
     public static let imageUpgradeScript = """
     (function () {
       if (window.__myrssObserver) window.__myrssObserver.disconnect();
@@ -322,7 +320,11 @@ public enum ArticleHTML {
           var img = entry.target; observer.unobserve(img);
           var full = img.getAttribute('data-full'); if (!full) return;
           var pre = new Image(); pre.src = full;
-          (pre.decode ? pre.decode() : Promise.resolve()).then(function () { img.src = full; img.removeAttribute('data-full'); }, function () {});
+          (pre.decode ? pre.decode() : Promise.resolve()).then(function () {
+            if (!img.isConnected) return;
+            img.src = full;
+            img.removeAttribute('data-full');
+          }, function () {});
         });
       }, { rootMargin: '800px 0px' });
       window.__myrssObserver = observer;
@@ -341,7 +343,7 @@ public enum ArticleHTML {
         if (first < 0 && r.bottom > 1) { first = i; off = Math.max(0, -r.top); }
       });
       if (first < 0) first = Math.max(0, tops.length - 1);
-      return [tops, document.documentElement.scrollHeight - head, window.innerHeight, document.body.textContent.length, Math.max(0,y-head), first, off, window.innerWidth, document.documentElement.getAttribute('data-reader-owner') || '', document.images.length, Array.from(document.images).filter(i => { var r=i.getBoundingClientRect(); return !i.complete && r.bottom > 0 && r.top < window.innerHeight; }).length];
+      return [tops, document.documentElement.scrollHeight - head, window.innerHeight, document.body.textContent.length, Math.max(0,y-head), first, off, window.innerWidth, document.documentElement.getAttribute('data-reader-owner') || '', document.images.length, Array.from(document.images).filter(i => { if (i.complete) return false; var r=i.getBoundingClientRect(); return r.bottom > 0 && r.top < window.innerHeight; }).length];
     })()
     """
 

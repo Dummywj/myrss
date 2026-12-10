@@ -42,6 +42,9 @@ struct ReaderImageInteractionTests {
                 let proxied = try #require(components.queryItems?.first(where: { $0.name == "url" })?.value)
                 #expect(ImageVariants.original(proxied) == "/api/v1/images/\(index).png")
                 #expect(links.isEmpty, "A linked image opens the viewer instead of its enclosing link")
+                try await wait {
+                    (try? await evaluate(host, "document.querySelector('#content img').naturalWidth > 0")) as? Bool == true
+                }
             }
             #expect(sources.count == 3, "Repeated installation must not duplicate click callbacks")
         }

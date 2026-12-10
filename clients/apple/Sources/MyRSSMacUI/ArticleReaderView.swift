@@ -25,7 +25,7 @@ struct ArticleReaderView: View {
     @ScaledMetric(relativeTo: .title2) private var titleSize = 24.0
     @State private var translationOverride: (id: String, show: Bool)?
     @State private var chatPresented = false
-    @State private var chrome = ReaderChromeTracker()
+    @State private var chrome = ReaderChromeState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let barHeight: CGFloat = 40
@@ -342,16 +342,8 @@ struct ArticleReaderView: View {
     }
 
     private func updateChrome(offset: Double, maxOffset: Double?) {
-        var next = chrome
-        next.update(offset: offset, maxOffset: maxOffset, headerHeight: ReaderWebHost.shared.headHeight)
-        guard next != chrome else { return }
-        // Only the two flags are observable; skip redundant re-renders of the reader on every scroll tick.
-        let flagsChanged = next.isVisible != chrome.isVisible || next.showsTitle != chrome.showsTitle
-        if flagsChanged, !reduceMotion {
-            withAnimation(.easeInOut(duration: 0.2)) { chrome = next }
-        } else {
-            chrome = next
-        }
+        chrome.update(offset: offset, maxOffset: maxOffset, headerHeight: ReaderWebHost.shared.headHeight,
+                      animated: !reduceMotion)
     }
 
     private func headerModel(_ article: Article) -> ReaderHeaderView.Model {
