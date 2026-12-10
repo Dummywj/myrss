@@ -295,7 +295,7 @@ private struct ArticleRow: View {
                 else { Color.secondary.opacity(0.1) }
             }
             .task(id: raw) {
-                await ListImageLoadLimiter.shared.acquire()
+                guard await ListImageLoadLimiter.shared.acquire() else { return }
                 defer { Task { await ListImageLoadLimiter.shared.release() } }
                 guard !Task.isCancelled else { return }
                 coverData = try? await connection.client?.imageData(for: raw).0
