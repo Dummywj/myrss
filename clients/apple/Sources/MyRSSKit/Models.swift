@@ -464,6 +464,11 @@ public enum ArticlePresentation {
         return valid(article.coverImageURL) ?? ArticleHTML.firstImageURL(in: article.contentHtml)
     }
 
+    public static func coverThumbnailURL(for article: Article) -> String? {
+        guard let source = coverURL(for: article) else { return nil }
+        return ImageVariants.url(source, width: isVideo(article) ? 480 : 240)
+    }
+
     public static func typeBadge(for article: Article) -> String? {
         let host = ArticleHTML.browserURL(article.url)?.host?.lowercased() ?? ""
         guard article.platform?.lowercased() == "zhihu" || host == "zhihu.com" || host.hasSuffix(".zhihu.com") else { return nil }

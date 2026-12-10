@@ -7,6 +7,7 @@ struct ArticleListView: View {
     let library: LibraryModel
     let scope: ArticleScope
     @Binding var selection: String?
+    @Environment(ConnectionModel.self) private var connection
     var showsDetailBesideList = false
 
     var body: some View {
@@ -76,6 +77,9 @@ struct ArticleListView: View {
                                  filter: model.filter, revision: model.detailRevision), priority: .utility) {
             await model.prewarmCachedDetails(around: selection)
         }
+        .task(id: CoverPrewarmTrigger(last: rows.last?.id, filter: model.filter), priority: .background) {
+            await prewarmCovers(rows)
+        }
     }
 
 
@@ -85,6 +89,25 @@ struct ArticleListView: View {
         let last: String?
         let filter: ArticleFilter
         let revision: UUID
+    }
+
+    private struct CoverPrewarmTrigger: Equatable {
+        let last: String?
+        let filter: ArticleFilter
+    }
+
+    private func prewarmCovers(_ articles: [Article]) async {
+        guard let client = connection.client else { return }
+        let candidates = articles.compactMap { article -> String? in
+            guard let url = ArticlePresentation.coverThumbnailURL(for: article), ArticleCoverCache.shared.image(for: url) == nil else { return nil }
+            return url
+        }
+        for url in candidates.prefix(12) {
+            guard !Task.isCancelled else { return }
+            guard await ListImageLoadLimiter.shared.acquire() else { return }
+            _ = await ArticleCoverCache.shared.load(url, using: client)
+            await ListImageLoadLimiter.shared.release()
+        }
     }
 
     @ViewBuilder private func row(_ article: Article) -> some View {
@@ -128,7 +151,7 @@ private struct ArticleRow: View {
     let article: Article
     let sourceTitle: String?
     @Environment(ConnectionModel.self) private var connection
-    @State private var coverData: Data?
+    @State private var coverImage: CGImage?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -180,16 +203,21 @@ private struct ArticleRow: View {
     private var displayTitle: String { ArticlePresentation.displayTitle(for: article, showTranslation: true) }
 
     @ViewBuilder private var cover: some View {
-        if let raw = ArticlePresentation.coverURL(for: article) {
+        if let thumbnailURL = ArticlePresentation.coverThumbnailURL(for: article) {
             Group {
-                if let coverData, let image = UIImage(data: coverData) { Image(uiImage: image).resizable().scaledToFill() }
+                if let image = coverImage ?? ArticleCoverCache.shared.image(for: thumbnailURL) {
+                    Image(uiImage: UIImage(cgImage: image)).resizable().scaledToFill()
+                }
                 else { Color.secondary.opacity(0.1) }
             }
-            .task(id: raw) {
+            .task(id: thumbnailURL) {
+                coverImage = ArticleCoverCache.shared.image(for: thumbnailURL)
                 guard await ListImageLoadLimiter.shared.acquire() else { return }
-                defer { Task { await ListImageLoadLimiter.shared.release() } }
-                guard !Task.isCancelled else { return }
-                coverData = try? await connection.client?.imageData(for: raw).0
+                if !Task.isCancelled, let client = connection.client {
+                    _ = await ArticleCoverCache.shared.load(thumbnailURL, using: client)
+                    coverImage = ArticleCoverCache.shared.image(for: thumbnailURL)
+                }
+                await ListImageLoadLimiter.shared.release()
             }
             .accessibilityHidden(true)
         } else { Color.clear }
