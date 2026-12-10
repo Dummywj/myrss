@@ -141,6 +141,7 @@ def test_pagination_and_ownership(client, auth, db):
     # Refreshing the fixture must not move existing articles across the cursor's date.
     published_at = now() + timedelta(seconds=1)
     execute_task(claim_task(), lambda *args: result(rss(published_at=published_at)))
+    original_ids = sorted(db.scalars(select(Article.id)))
     first = client.get("/api/v1/articles?limit=2", headers=auth).json()
     # A later insert must not enter the existing pagination window.
     task_job = refresh(client, auth)
@@ -149,7 +150,7 @@ def test_pagination_and_ownership(client, auth, db):
         "/api/v1/articles", headers=auth, params={"limit": 2, "cursor": first["next_cursor"]}
     ).json()
     assert len(second["items"]) == 1 and second["next_cursor"] is None
-    assert not {a["id"] for a in first["items"]} & {a["id"] for a in second["items"]}
+    assert [a["id"] for a in first["items"] + second["items"]] == original_ids
     assert (
         client.get(
             "/api/v1/articles",
