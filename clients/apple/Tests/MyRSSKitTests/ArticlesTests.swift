@@ -24,23 +24,20 @@ struct ArticlesTests {
         #expect(model.articles.map(\.id) == ["read-newest", "a1", "unknown", "unread-older"])
     }
 
-    @Test func explicitReadDiscardsOldCursorBeforeLoadingMore() async {
-        let firstPages = RequestCounter()
+    @Test func readInAllArticlesPreservesCursorWithoutReloading() async {
         let fixture = HTTPFixture { request in
             if request.httpMethod == "PATCH" { return json(200, articleStateJSON(read: true)) }
-            if articleQuery(request)["cursor"] != nil { return json(500, problem(500, code: "stale_cursor_used", detail: "unexpected")) }
-            let refreshed = firstPages.next() > 1
-            return json(200, articlePage([articleJSON(read: refreshed)], cursor: refreshed ? "new-boundary" : "old-boundary"))
+            return json(200, articlePage([articleJSON(id: articleQuery(request)["cursor"] == nil ? "a1" : "older")], cursor: articleQuery(request)["cursor"] == nil ? "old-boundary" : nil))
         }
         defer { fixture.close() }
         let model = ArticlesModel(client: fixture.client)
         await model.reload()
         #expect(model.nextCursor == "old-boundary")
         #expect(await model.setRead(id: "a1", isRead: true))
-        #expect(model.nextCursor == nil && model.hasMore)
+        #expect(model.nextCursor == "old-boundary" && model.hasMore)
         await model.loadMore()
-        #expect(model.nextCursor == "new-boundary" && model.message == nil)
-        #expect(articleQuery(fixture.requests.last!)["cursor"] == nil)
+        #expect(model.articles.map(\.id) == ["a1", "older"] && model.message == nil)
+        #expect(articleQuery(fixture.requests.last!)["cursor"] == "old-boundary")
     }
 
     @Test(arguments: [ArticleScope.all, .subscription("sub +/="), .group("group-1"), .starred])
@@ -67,7 +64,7 @@ struct ArticlesTests {
         defer { fixture.close() }
         _ = try await fixture.client.articles()
         let query = URLComponents(url: fixture.requests[0].url!, resolvingAgainstBaseURL: false)!.queryItems!
-        #expect(query == [URLQueryItem(name: "limit", value: "50")])
+        #expect(query == [URLQueryItem(name: "limit", value: "100")])
     }
 
     @Test func followsCursorsUntilNullAndDeduplicatesLoadMore() async {
@@ -92,6 +89,27 @@ struct ArticlesTests {
         #expect(model.articles.map(\.id) == ["a1", "a2", "a3"])
         #expect(model.nextCursor == nil)
         #expect(fixture.requests.count == 3)
+    }
+
+    @Test func nearingListEndPrefetchesPageOnce() async {
+        let gate = ArticleRequestGate()
+        let fixture = ArticleHTTPFixture { request in
+            if articleQuery(request)["cursor"] != nil {
+                await gate.wait()
+                return json(200, articlePage([articleJSON(id: "a21")]))
+            }
+            return json(200, articlePage((1...20).map { articleJSON(id: "a\($0)") }, cursor: "page2"))
+        }
+        defer { fixture.close() }
+        let model = ArticlesModel(client: fixture.client)
+        await model.reload()
+        let prefetch = Task { await model.loadMoreIfNeeded(currentID: "a6") }
+        await waitForArticleRequest { fixture.requests.count == 2 }
+        await model.loadMoreIfNeeded(currentID: "a6")
+        #expect(fixture.requests.count == 2)
+        await gate.release()
+        await prefetch.value
+        #expect(model.articles.count == 21)
     }
 
     @Test func filterChangeCancelsOldPageAndRejectsItsLateCompletion() async {

@@ -15,6 +15,7 @@ struct ArticleListView: View {
         return List(selection: listSelection) {
             ForEach(rows) { article in
                 row(article)
+                    .onAppear { Task { await model.loadMoreIfNeeded(currentID: article.id) } }
                     .contextMenu { stateButtons(article) }
                     .swipeActions(edge: .leading) {
                         Button(article.isRead ? "标记未读" : "标记已读") {
@@ -33,8 +34,16 @@ struct ArticleListView: View {
             if let message = model.message {
                 ErrorBanner(message: message, retry: { Task { await model.retryLoading() } })
             } else if model.hasMore {
-                Button("加载更多") { Task { await model.loadMore() } }
-                    .frame(maxWidth: .infinity)
+                Group {
+                    if model.isLoading && !rows.isEmpty {
+                        HStack { ProgressView(); Text("正在加载旧文章…").foregroundStyle(.secondary) }
+                            .frame(maxWidth: .infinity)
+                    } else {
+                        Button("加载更多") { Task { await model.loadMore() } }
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                    .id("\(model.nextCursor ?? "loading-more")-\(rows.count)")
                     .onAppear { Task { await model.loadMore() } }
             } else if rows.isEmpty && model.hasLoaded {
                 ContentUnavailableView(model.emptyMessage, systemImage: "doc.text",
@@ -176,7 +185,12 @@ private struct ArticleRow: View {
                 if let coverData, let image = UIImage(data: coverData) { Image(uiImage: image).resizable().scaledToFill() }
                 else { Color.secondary.opacity(0.1) }
             }
-            .task(id: raw) { coverData = try? await connection.client?.imageData(for: raw).0 }
+            .task(id: raw) {
+                await ListImageLoadLimiter.shared.acquire()
+                defer { Task { await ListImageLoadLimiter.shared.release() } }
+                guard !Task.isCancelled else { return }
+                coverData = try? await connection.client?.imageData(for: raw).0
+            }
             .accessibilityHidden(true)
         } else { Color.clear }
     }

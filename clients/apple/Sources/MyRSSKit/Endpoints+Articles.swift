@@ -79,7 +79,7 @@ extension APIClient {
         return Array(merged.values.sorted(by: Article.readingOrder).prefix(count))
     }
 
-    public func articles(filter: ArticleFilter = ArticleFilter(), cursor: String? = nil, limit: Int = 50) async throws -> Page<Article> {
+    public func articles(filter: ArticleFilter = ArticleFilter(), cursor: String? = nil, limit: Int = 100) async throws -> Page<Article> {
         try await send(APIRequest(.get, "/api/v1/articles", query: filter.query + [
             URLQueryItem(name: "cursor", value: cursor),
             URLQueryItem(name: "limit", value: String(limit)),
