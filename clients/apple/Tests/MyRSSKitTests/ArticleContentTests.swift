@@ -28,6 +28,18 @@ struct ArticleContentTests {
         #expect(!ArticlePresentation.isVideo(text))
     }
 
+    @Test func listCoverVariantsMatchRowSizeAndPreserveExternalSources() throws {
+        func decode(_ extras: String) throws -> Article {
+            try JSONCoding.decoder().decode(Article.self, from: Data((String(articleJSON().dropLast()) + extras + "}").utf8))
+        }
+        let regular = try decode(#", "cover_image_url":"/api/v1/images/regular.jpg""#)
+        let video = try decode(#", "media_kind":"video", "cover_image_url":"https://rss.test/api/v1/images/video.jpg""#)
+        let external = try decode(#", "cover_image_url":"https://cdn.test/cover.jpg?x=1""#)
+        #expect(ArticlePresentation.coverThumbnailURL(for: regular) == "/api/v1/images/regular.jpg?w=240")
+        #expect(ArticlePresentation.coverThumbnailURL(for: video) == "https://rss.test/api/v1/images/video.jpg?w=480")
+        #expect(ArticlePresentation.coverThumbnailURL(for: external) == "https://cdn.test/cover.jpg?x=1")
+    }
+
     @Test func sourceURLPrefersArticleURLAndFallsBackOnlyForGitHubDigests() throws {
         func sourceURL(_ url: String?, contentType: String? = nil) throws -> String? {
             var payload = try #require(JSONSerialization.jsonObject(with: Data(articleJSON().utf8)) as? [String: Any])

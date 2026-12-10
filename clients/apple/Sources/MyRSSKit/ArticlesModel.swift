@@ -61,6 +61,7 @@ public final class ArticlesModel {
     @ObservationIgnored private var failedPatches: [String: ArticleStatePatch] = [:]
     @ObservationIgnored private var stateRetryAt: [String: Date] = [:]
     @ObservationIgnored private var invalidatedPagination: Set<ArticleFilter> = []
+    @ObservationIgnored private var prefetchedCursor: String?
 
     private struct Mutation {
         let id = UUID()
@@ -69,7 +70,7 @@ public final class ArticlesModel {
 
     public init(client: APIClient, library: LibraryModel? = nil, connection: ConnectionModel? = nil,
                 cacheLifetime: TimeInterval = 60, filterCacheLimit: Int = 20,
-                articleLimit: Int = 500, detailCacheLimit: Int = 100,
+                articleLimit: Int = 1000, detailCacheLimit: Int = 100,
                 now: @escaping () -> Date = Date.init, offlineStore: OfflineStore? = nil,
                 preferences: ClientPreferences? = nil, initialScope: ArticleScope? = nil,
                 positions: ReadingPositionStore? = nil,
@@ -366,6 +367,17 @@ public final class ArticlesModel {
         if invalidatedPagination.contains(filter) { await reload(); return }
         guard let nextCursor else { return }
         await startPage(cursor: nextCursor)
+    }
+
+    /// Starts the next page as the visible list approaches its end. Repeated row appearances
+    /// for the same boundary are coalesced while that request is in flight.
+    public func loadMoreIfNeeded(currentID: String, threshold: Int = 15) async {
+        guard threshold > 0, let index = ids.firstIndex(of: currentID),
+              ids.count - index <= threshold, let cursor = nextCursor,
+              prefetchedCursor != cursor, !isLoading else { return }
+        prefetchedCursor = cursor
+        await loadMore()
+        if prefetchedCursor == cursor { prefetchedCursor = nil }
     }
 
     public func retryLoading() async {
@@ -706,15 +718,14 @@ public final class ArticlesModel {
         details[id]?.article = value
     }
 
-    /// A read-state write changes the server's sort key. Restart pagination rather
-    /// than continuing an old boundary that could skip newly moved rows.
+    /// Only unread-filtered pagination changes membership when read state changes.
     private func invalidateReadOrderPagination() {
-        for key in Array(filters.keys) where filters[key]?.cursor != nil {
+        for key in Array(filters.keys) where key.unreadOnly && filters[key]?.cursor != nil {
             invalidatedPagination.insert(key)
             filters[key]?.cursor = nil
             filters[key]?.loadedAt = .distantPast
         }
-        if nextCursor != nil || invalidatedPagination.contains(filter) {
+        if filter.unreadOnly && (nextCursor != nil || invalidatedPagination.contains(filter)) {
             invalidatedPagination.insert(filter)
             cancelLoading()
             nextCursor = nil
