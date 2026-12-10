@@ -85,9 +85,24 @@ struct ProgressiveImageMarkupTests {
     }
 
     @Test func placeholderFirstThenFullVariant() {
-        let proxied = ArticleHTML.proxyImages(in: #"<img src="/api/v1/images/ab.webp">"#, placeholderWidth: 480, finalWidth: 960)
+        let proxied = ArticleHTML.proxyImages(in: #"<img src="/api/v1/images/ab.webp" data-w="1200" data-h="800">"#,
+                                             placeholderWidth: 480, finalWidth: 960)
         #expect(proxied.contains("w%3D480"))
         #expect(proxied.contains("data-full=") && proxied.contains("w%3D960"))
+    }
+
+    @Test func readerImagesUseAsyncLazyLoadingAndOnlyOneSizeWhenDimensionsAreMissing() {
+        let source = #"<img src=/api/v1/images/ab.webp loading=eager decoding="sync">"#
+        let proxied = ArticleHTML.proxyImages(in: source, placeholderWidth: 480, finalWidth: 960)
+        #expect(proxied.contains("w%3D960"))
+        #expect(proxied.contains(#"loading="lazy" decoding="async""#))
+        for marker in ["eager", "data-full", "w%3D480"] {
+            #expect(!proxied.contains(marker))
+        }
+        #expect(!proxied.contains(#"decoding="sync""#))
+        let export = ArticleHTML.proxyImages(in: source, finalWidth: 960, loadEagerly: true)
+        #expect(!export.contains("loading="))
+        #expect(!export.contains("decoding="))
     }
 
     @Test func noUpgradeWhenBothVariantsAreTheSame() {

@@ -64,7 +64,7 @@ struct ArticleWebView<Header: View>: View {
     }
 }
 
-/// Reads the scroll offset itself, so scrolling re-renders only this small view and never the reader.
+/// Observes the native header's placement only while it moves across the viewport.
 private struct HeaderOverlay<Content: View>: View {
     let scroll: ReaderScrollState
     let host: ReaderWebHost
@@ -72,7 +72,7 @@ private struct HeaderOverlay<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        HeaderPlacement(y: scroll.reserve - scroll.offset) { measuredHeader }
+        HeaderPlacement(y: scroll.headerY) { measuredHeader }
     }
 
     private var measuredHeader: some View {
@@ -171,7 +171,7 @@ private final class ReaderWebContainerView: UIView {
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         // The native web view yields to the floating card and header buttons.
         if findBarHitRegion?.contains(point) == true { return false }
-        let headerPoint = CGPoint(x: point.x, y: point.y - host.scroll.reserve + host.scroll.offset)
+        let headerPoint = CGPoint(x: point.x, y: point.y - host.scroll.headerY)
         if actionFrames.contains(where: { $0.contains(headerPoint) }) { return false }
         return super.point(inside: point, with: event)
     }

@@ -44,7 +44,8 @@ struct ImageSchemeRegressionTests {
                 try await Task.sleep(for: .milliseconds(100))
             }
             #expect(loaded == 2, "images decoded by WebKit")
-            #expect(fixture.requests.contains { $0.url?.path == prefix + "/api/v1/images/" + first && $0.url?.query == "w=480" })
+            #expect(fixture.requests.contains { $0.url?.path == prefix + "/api/v1/images/" + first && $0.url?.query == "w=1440" })
+            #expect(!fixture.requests.contains { $0.url?.query == "w=480" })
         }
     }
 }

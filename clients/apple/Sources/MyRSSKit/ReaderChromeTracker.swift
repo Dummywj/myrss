@@ -55,10 +55,26 @@ extension ReaderChromeTracker {
     public static let reporterScript = """
     (function () {
       var queued = false;
+      var root = document.documentElement;
+      var maxY = 0, lastY, lastMaxY, lastOwner;
+      function measureLimit() {
+        maxY = Math.max(0, root.scrollHeight - window.innerHeight);
+      }
+      measureLimit();
+      var observer = new ResizeObserver(measureLimit);
+      observer.observe(root);
+      observer.observe(document.body);
+      addEventListener('resize', measureLimit, { passive: true });
+
       function report() {
         queued = false;
-        var root = document.documentElement;
-        window.webkit.messageHandlers.reader.postMessage([window.scrollY, Math.max(0, root.scrollHeight - window.innerHeight)]);
+        var y = window.scrollY;
+        var owner = root.getAttribute('data-reader-owner');
+        if (y === lastY && maxY === lastMaxY && owner === lastOwner) return;
+        lastY = y;
+        lastMaxY = maxY;
+        lastOwner = owner;
+        window.webkit.messageHandlers.reader.postMessage([y, maxY]);
       }
       addEventListener('scroll', function () { if (!queued) { queued = true; setTimeout(report, 16); } }, { passive: true });
     })();

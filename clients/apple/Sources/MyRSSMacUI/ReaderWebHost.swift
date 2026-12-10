@@ -1,17 +1,7 @@
 import MyRSSKit
 import MyRSSSharedUI
-import Observation
 import SwiftUI
 import WebKit
-
-/// Scroll position of the reader's web content, read by the native header overlay only.
-@MainActor @Observable
-final class ReaderScrollState {
-    /// Content offset (0 at the top of the article).
-    var offset = 0.0
-    /// Space the web view reserves above the document (status bar and navigation bar on iPhone).
-    var reserve = 0.0
-}
 
 struct ReaderWebContent: Equatable {
     var id: String
@@ -84,7 +74,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var documentOwner = UUID().uuidString
     private(set) var headHeight = 0.0
     private var canSave = false
-    private var saveTask: Task<Void, Never>?
+    private let positionDebounce = ReaderPositionDebounce()
     private var restoreGeneration = 0
     private var readerOwnsPosition = false
     private var interactionGeneration = 0
@@ -137,6 +127,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     func setHeadHeight(_ height: Double) {
         guard height.isFinite, abs(height - headHeight) >= 0.5 else { return }
         headHeight = height
+        scroll.headerHeight = height
         if templateReady { run(ArticleHTML.headHeightScript(height)) }
         viewportDidResize()
     }
@@ -372,7 +363,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     /// Save where the reader is now. The script is queued before any later body swap, so it sees this article.
     func flushPosition(immediateSync: Bool = false, completion: (@MainActor () -> Void)? = nil) {
         trace("flush-request")
-        saveTask?.cancel()
+        positionDebounce.cancel()
         guard canSave, hasUsableNativeViewport, let id = articleID, let store = positions else { completion?(); return }
         let owner = documentOwner
         // The result may arrive after apply advances the host. Match the DOM's owner at
@@ -404,12 +395,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     private func scheduleSave() {
         guard canSave else { return }
-        saveTask?.cancel()
-        saveTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(700))
-            guard !Task.isCancelled else { return }
-            self?.flushPosition()
-        }
+        positionDebounce.schedule { [weak self] in self?.flushPosition() }
     }
 
     private func restore(_ saved: ReadingPosition?, generation: Int) {

@@ -55,7 +55,7 @@ struct ArticleWebView<Header: View>: View {
     }
 }
 
-/// Reads the scroll offset itself, so scrolling re-renders only this small view and never the reader.
+/// Observes the native header's placement only while it moves across the viewport.
 private struct HeaderOverlay<Content: View>: View {
     let scroll: ReaderScrollState
     let host: ReaderWebHost
@@ -64,7 +64,7 @@ private struct HeaderOverlay<Content: View>: View {
 
     var body: some View {
         // AppKit has no top reserve. Preserve the selectable header's native wheel-bridge geometry.
-        measuredHeader.offset(y: scroll.reserve - scroll.offset)
+        measuredHeader.offset(y: scroll.headerY)
     }
 
     private var measuredHeader: some View {
