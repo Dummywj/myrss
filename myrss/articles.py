@@ -4,6 +4,7 @@ from fastapi import APIRouter
 from pydantic import StrictBool, model_validator
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import load_only
 
 from myrss.auth import DB, Owner
 from myrss.display import CONTENT_LABELS
@@ -31,6 +32,24 @@ from myrss.schemas import (
 from myrss.service import cursor_decode, cursor_encode, lock_owner, owned
 
 router = APIRouter(prefix="/api/v1")
+ARTICLE_JSON_FIELDS = (
+    "id",
+    "feed_id",
+    "title",
+    "title_zh",
+    "summary_zh",
+    "url",
+    "author",
+    "published_at",
+    "first_seen_at",
+    "cover_image_url",
+    "media_kind",
+    "platform",
+    "content_type",
+    "content_extent",
+    "fulltext_error",
+)
+SUMMARY_BODY_LIMIT = 2000
 
 
 class StatePatch(Write):
@@ -95,44 +114,30 @@ def article_query(owner, *, subscription_id=None, group_ids=None):
     return query
 
 
-def list_summary(article):
-    """The source summary shared by list serialization and translation."""
+def summary_uses_body(article):
     from myrss.aggregator import stub
 
-    if article.content_source == "web" and article.content_extent == "full" and stub(article.summary):
-        return (article.content_text or "")[:2000]
+    return (
+        article.content_source == "web" and article.content_extent == "full" and stub(article.summary)
+    )
+
+
+def list_summary(article):
+    """The source summary shared by list serialization and translation."""
+    if summary_uses_body(article):
+        return (article.content_text or "")[:SUMMARY_BODY_LIMIT]
     return article.summary
 
 
-def article_json(row, detail=False):
+def article_json(row, detail=False, *, summary=None):
     article, state, subscription, reading_position = row
-    value = {
-        k: getattr(article, k)
-        for k in (
-            "id",
-            "feed_id",
-            "title",
-            "title_zh",
-            "summary_zh",
-            "url",
-            "author",
-            "published_at",
-            "first_seen_at",
-            "summary",
-            "cover_image_url",
-            "media_kind",
-            "platform",
-            "content_type",
-            "content_extent",
-            "fulltext_error",
-        )
-    }
+    value = {k: getattr(article, k) for k in ARTICLE_JSON_FIELDS}
     from myrss.zh_spacing import space_zh_text
 
     if article.content_type != COLUMN_LESSON_CONTENT_TYPE:
         value["title_zh"] = space_zh_text(value["title_zh"])
         value["summary_zh"] = space_zh_text(value["summary_zh"])
-    value["summary"] = list_summary(article)
+    value["summary"] = list_summary(article) if summary is None else summary
     value.update(
         content_type_label=CONTENT_LABELS.get(article.content_type, article.content_type),
         subscription_id=subscription.id if subscription else None,
@@ -152,6 +157,22 @@ def article_json(row, detail=False):
             value["content_html_zh"] += ('<section data-ai-summary="1"><h2>Haiku 总结</h2>'
                                          + article.ai_summary_html + "</section>")
     return value
+
+
+def list_article_json(db, rows):
+    fallback_ids = [article.id for article, _, _, _ in rows if summary_uses_body(article)]
+    body_summaries = {}
+    if fallback_ids:
+        # Fetch bounded excerpts only for stubs on the returned page.
+        excerpts = db.execute(
+            select(Article.id, func.substr(Article.content_text, 1, SUMMARY_BODY_LIMIT)).where(
+                Article.id.in_(fallback_ids)
+            )
+        )
+        body_summaries = {article_id: excerpt or "" for article_id, excerpt in excerpts}
+    return [
+        article_json(row, summary=body_summaries.get(row[0].id, row[0].summary)) for row in rows
+    ]
 
 
 def visible_article(db, owner, ident):
@@ -189,7 +210,14 @@ def articles(
             if expanded == descendants:
                 break
             descendants = expanded
-    stmt = article_query(owner, subscription_id=subscription_id, group_ids=descendants)
+    stmt = article_query(owner, subscription_id=subscription_id, group_ids=descendants).options(
+        load_only(
+            *(getattr(Article, field) for field in ARTICLE_JSON_FIELDS),
+            Article.summary,
+            Article.content_source,
+            raiseload=True,
+        )
+    )
     if is_starred is True:
         stmt = stmt.where(ArticleState.is_starred.is_(True))
     else:
@@ -201,21 +229,15 @@ def articles(
     if subscription_id:
         owned(db, Subscription, subscription_id, owner)
     binding = [owner, "articles", subscription_id, group_id, is_read, is_starred]
-    last = cursor_decode(cursor, binding)
-    state_version = db.scalar(
-        select(func.max(ArticleState.updated_at)).where(
-            ArticleState.owner_id == owner,
-        )
-    )
-    version = state_version.isoformat() if state_version else None
-    read_order = func.coalesce(ArticleState.is_read, False)
     upper = now()
-    if last is not None:
+    if cursor is not None:
+        last = cursor_decode(cursor, binding)
         try:
-            if last["v"] != 2 or last["state"] != version or type(last["read"]) is not bool:
+            if last["v"] != 3:
                 raise ValueError()
             upper = datetime.fromisoformat(last["upper"])
-            time = datetime.fromisoformat(last["published"]) if last["published"] else None
+            published = last["published"]
+            time = datetime.fromisoformat(published) if published is not None else None
             if not upper.tzinfo or (time and not time.tzinfo) or not isinstance(last["id"], str):
                 raise ValueError()
         except (KeyError, ValueError, TypeError):
@@ -229,33 +251,26 @@ def articles(
             if time
             else and_(Article.published_at.is_(None), Article.id > last["id"])
         )
-        stmt = stmt.where(
-            or_(
-                False if last["read"] else read_order.is_(True),
-                and_(read_order == last["read"], later_time),
-            )
-        )
+        stmt = stmt.where(later_time)
     stmt = (
         stmt.where(Article.first_seen_at <= upper)
-        .order_by(read_order.asc(), Article.published_at.desc().nulls_last(), Article.id.asc())
+        .order_by(Article.published_at.desc().nulls_last(), Article.id.asc())
         .limit(limit + 1)
     )
     rows = list(db.execute(stmt))
     next_cursor = None
     if len(rows) > limit:
-        tail, state, _, _ = rows[limit - 1]
+        tail = rows[limit - 1][0]
         next_cursor = cursor_encode(
             binding,
             {
-                "v": 2,
-                "state": version,
+                "v": 3,
                 "upper": upper.isoformat(),
                 "published": tail.published_at.isoformat() if tail.published_at else None,
-                "read": state.is_read if state else False,
                 "id": tail.id,
             },
         )
-    return {"items": [article_json(row) for row in rows[:limit]], "next_cursor": next_cursor}
+    return {"items": list_article_json(db, rows[:limit]), "next_cursor": next_cursor}
 
 
 @router.get("/articles/{article_id}", response_model=ArticleDetail)
