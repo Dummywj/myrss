@@ -5,9 +5,9 @@ from typing import Annotated
 from fastapi import APIRouter, Header, Query, Response
 from sqlalchemy import select
 
+from myrss import imagestore
 from myrss.auth import DB, Owner
 from myrss.errors import Problem
-from myrss.imagestore import MEDIA_TYPES, NAME, read, snap_width, variant
 from myrss.models import ArticleImage
 
 router = APIRouter(prefix="/api/v1")
@@ -15,28 +15,38 @@ HEADERS = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-a
 IMAGE_RESPONSES = {
     200: {
         "description": "Stored image bytes (JPEG, PNG, GIF, WebP or AVIF)",
-        "content": {m: {"schema": {"type": "string", "format": "binary"}} for m in MEDIA_TYPES.values()},
+        "content": {
+            media: {"schema": {"type": "string", "format": "binary"}}
+            for media in imagestore.MEDIA_TYPES.values()
+        },
     },
     404: {"description": "Image not stored"},
 }
 
 
 def serve(name, width=None, if_none_match=None):
-    data = read(name)
-    if data is None:
+    source = imagestore.path_for(name)
+    if source is None or not source.is_file():
         raise Problem(404, "image_not_found", "图片不存在")
-    sha, ext = NAME.match(name).groups()
+    sha, ext = name.rsplit(".", 1)
     etag = f'"{sha}"'
+    variant_path = data = None
     if width is not None:
-        resized = variant(name, snap_width(width))
+        snapped = imagestore.snap_width(width)
+        resized = imagestore.variant(name, snapped)
         if resized is not None:
-            data, ext = resized
-            etag = f'"{sha}-w{snap_width(width)}.{ext}"'
+            variant_path, data = resized
+            ext = variant_path.suffix[1:]
+            etag = f'"{sha}-w{snapped}.{ext}"'
     headers = {**HEADERS, "ETag": etag}
     candidates = {value.strip().removeprefix("W/") for value in (if_none_match or "").split(",")}
     if etag in candidates or "*" in candidates:
         return Response(status_code=304, headers=headers)
-    kind = MEDIA_TYPES[ext]
+    if data is None:
+        data = variant_path.read_bytes() if variant_path else imagestore.read(name)
+        if data is None:
+            raise Problem(404, "image_not_found", "图片不存在")
+    kind = imagestore.MEDIA_TYPES[ext]
     if kind == "image/svg+xml":
         # SVG may embed script; the sandbox CSP keeps it inert even if opened directly.
         headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'"

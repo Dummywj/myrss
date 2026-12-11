@@ -73,6 +73,7 @@ def main():
     article_import.add_argument("--published-at")
     commands.add_parser("pipeline-report", help="Admin: article counts by group and stage")
     commands.add_parser("pipeline-run", help="Admin: advance every due article, then exit")
+    commands.add_parser("prewarm-covers", help="Generate missing thumbnails for stored article covers")
     fulltext = commands.add_parser("fulltext-backfill", help="Explicitly extract existing summary-only articles")
     fulltext.add_argument("--feed-id")
     fulltext.add_argument("--limit", type=int, default=100)
@@ -197,6 +198,12 @@ def main():
         if args.command == "pipeline-run":
             pipeline.drain()
         print(json.dumps(pipeline.report(), ensure_ascii=False, default=str))
+        return
+    if args.command == "prewarm-covers":
+        from myrss.cover_thumbnails import prewarm_covers
+
+        with Session(engine()) as db:
+            print(json.dumps(prewarm_covers(db)))
         return
     if args.command == "translation-backfill":
         from myrss.translation import backfill

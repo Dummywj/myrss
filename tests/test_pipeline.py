@@ -1,9 +1,11 @@
+import io
 from datetime import timedelta
 
 import pytest
+from PIL import Image
 from sqlalchemy import select
 
-from myrss import pipeline
+from myrss import imagestore, pipeline
 from myrss.imagestore import ImageFailure
 from myrss.models import Article, ArticleImage, Feed, Subscription, User, now
 
@@ -65,14 +67,22 @@ def flaky():
     return ImageFailure(False, {"code": "http_error", "message": "HTTP 503", "http_status": 503})
 
 
+def large_jpeg():
+    with io.BytesIO() as buffer:
+        Image.new("RGB", (1000, 500), "blue").save(buffer, "JPEG")
+        return buffer.getvalue(), "image/jpeg"
+
+
 def test_new_articles_start_hidden(db, feed):
     article = make(db, feed, "<p>" + ZH + "</p>")
     assert article.stage == "discovered"
 
 
 def test_chinese_article_runs_to_published_with_localized_images(db, feed, downloads):
-    body = f'<p>{ZH}</p><p><img src="https://img.example.com/a.png"></p><p>{ZH}English</p>'
-    article = make(db, feed, body, cover_image_url="https://img.example.com/a.png")
+    url = "https://img.example.com/a.jpg"
+    downloads.responses[url] = large_jpeg()
+    body = f'<p>{ZH}</p><p><img src="{url}"></p><p>{ZH}English</p>'
+    article = make(db, feed, body, cover_image_url=url)
     pipeline.advance(article.id)
     db.expire_all()
     article = db.get(Article, article.id)
@@ -82,9 +92,13 @@ def test_chinese_article_runs_to_published_with_localized_images(db, feed, downl
     assert article.cover_image_url.startswith("/api/v1/images/")
     # Typography pass ran on Chinese text: CJK/Latin spacing.
     assert "内容足够长" in article.content_html and "。 English" in article.content_html or "English" in article.content_html
-    assert downloads.calls == ["https://img.example.com/a.png"]
+    assert downloads.calls == [url]
     rows = list(db.scalars(select(ArticleImage)))
     assert len(rows) == 1 and rows[0].status == "stored" and rows[0].is_cover
+    original = imagestore.path_for(article.cover_image_url.rsplit("/", 1)[1])
+    with Image.open(original.with_suffix(".w240.jpg")) as thumbnail:
+        assert thumbnail.width == 240
+    assert not original.with_suffix(".w480.jpg").exists()
 
 
 def test_advance_is_idempotent_and_resumable(db, feed, downloads):
@@ -109,6 +123,7 @@ def test_advance_is_idempotent_and_resumable(db, feed, downloads):
 
 def test_permanently_missing_image_is_removed_and_article_continues(db, feed, downloads):
     downloads.responses["https://img.example.com/gone.png"] = gone()
+    downloads.responses["https://img.example.com/ok.png"] = large_jpeg()
     body = f'<p>{ZH}</p><p>before <img src="https://img.example.com/gone.png"> after</p>'
     body += '<img src="https://img.example.com/ok.png">'
     article = make(db, feed, body)
@@ -121,6 +136,8 @@ def test_permanently_missing_image_is_removed_and_article_continues(db, feed, do
     statuses = {r.source_url.rsplit("/", 1)[1]: r.status for r in db.scalars(select(ArticleImage))}
     assert statuses == {"gone.png": "removed", "ok.png": "stored"}
     assert article.cover_image_url.startswith("/api/v1/images/")
+    original = imagestore.path_for(article.cover_image_url.rsplit("/", 1)[1])
+    assert original.with_suffix(".w240.jpg").is_file()
 
 
 def test_transient_image_failure_blocks_publish_then_resolves(db, feed, downloads):
@@ -212,12 +229,34 @@ def test_body_recovers_after_retry(db, feed, monkeypatch):
 
 
 def test_video_uses_description_and_cover(db, feed, downloads):
+    url = "https://i0.hdslb.com/c.jpg"
+    downloads.responses[url] = large_jpeg()
     article = make(db, feed, "<p>视频简介</p>", media_kind="video", content_extent=None,
-                   content_text="视频简介", cover_image_url="https://i0.hdslb.com/c.jpg")
+                   content_text="视频简介", cover_image_url=url)
     pipeline.advance(article.id)
     db.expire_all()
     stored = db.get(Article, article.id)
     assert stored.stage == "published" and stored.cover_image_url.startswith("/api/v1/images/")
+    original = imagestore.path_for(stored.cover_image_url.rsplit("/", 1)[1])
+    for width in (240, 480):
+        with Image.open(original.with_suffix(f".w{width}.jpg")) as thumbnail:
+            assert thumbnail.width == width
+
+
+def test_thumbnail_failure_still_publishes_with_stored_cover(db, feed, downloads, monkeypatch):
+    url = "https://img.example.com/a.jpg"
+    data, content_type = downloads.responses[url] = large_jpeg()
+
+    def fail(name, width):
+        raise RuntimeError("cannot generate thumbnail")
+
+    monkeypatch.setattr(imagestore, "variant", fail)
+    article = make(db, feed, f"<p>{ZH}</p>", cover_image_url=url)
+    pipeline.advance(article.id)
+    assert stage(db, article) == "published"
+    assert imagestore.read(article.cover_image_url.rsplit("/", 1)[1]) == data
+    row = db.scalar(select(ArticleImage))
+    assert row.status == "stored" and row.content_type == content_type
 
 
 def test_publish_gate_blocks_incomplete_articles(db, feed, downloads):

@@ -12,7 +12,7 @@ from PIL import Image, ImageOps
 
 from myrss.collector import FetchError, fetch
 from myrss.config import settings
-from myrss.display import image_referer
+from myrss.display import LOCAL_IMAGE_PREFIX, image_referer
 from myrss.errors import Problem
 
 EXTENSIONS = {
@@ -43,13 +43,13 @@ def root():
 
 def path_for(name):
     """Resolve a stored file name; anything not matching <sha256>.<ext> is rejected."""
-    if not NAME.match(name):
+    if not NAME.fullmatch(name):
         return None
     return root() / name[:2] / name
 
 
 def local_url(sha, ext):
-    return f"/api/v1/images/{sha}.{ext}"
+    return f"{LOCAL_IMAGE_PREFIX}{sha}.{ext}"
 
 
 def store(data, content_type):
@@ -96,13 +96,15 @@ def encode(image, ext):
     return out.getvalue(), "jpg"
 
 
-def variant(name, width):
-    """Resized copy of a stored image as (bytes, ext), cached beside the original.
+def variant(name, width) -> tuple[Path, bytes | None] | None:
+    """Return (variant path, newly encoded bytes), with no byte reads on a cache hit.
 
+    The caller checks that the original exists. On a cache miss, the encoded bytes
+    are available even if writing them to disk fails.
     Returns None when the original should be served: formats we do not resize, animated
     images, images already no wider than the target (never upscale), and undecodable files.
     """
-    match = NAME.match(name)
+    match = NAME.fullmatch(name)
     if match is None or match[2] not in VARIANT_EXTENSIONS:
         return None
     sha, ext = match.groups()
@@ -110,7 +112,7 @@ def variant(name, width):
     for candidate in VARIANT_EXTENSIONS[ext]:
         cached = source.with_name(f"{sha}.w{width}.{candidate}")
         if cached.is_file():
-            return cached.read_bytes(), candidate
+            return cached, None
     try:
         with Image.open(source) as opened:
             if getattr(opened, "n_frames", 1) > 1:
@@ -122,11 +124,12 @@ def variant(name, width):
             data, used = encode(image, ext)
     except (OSError, ValueError, Image.DecompressionBombError):
         return None
+    target = source.with_name(f"{sha}.w{width}.{used}")
     try:
-        write_atomic(source.with_name(f"{sha}.w{width}.{used}"), data)
+        write_atomic(target, data)
     except OSError:
         pass  # a read-only or full volume only costs the cache, not the response
-    return data, used
+    return target, data
 
 
 def read(name):

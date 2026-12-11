@@ -26,7 +26,7 @@ from myrss.columns import (
 )
 from myrss.db import engine
 from myrss.display import sanitize_html
-from myrss.imagestore import read
+from myrss.imagestore import path_for, read
 from myrss.models import (
     Article,
     ArticleFeed,
@@ -206,8 +206,9 @@ def test_publish_lesson_stores_local_images_and_updates_cover(db, tmp_path, clie
         )
     )
     image = Image.new("RGB", (4, 3), "blue")
-    image.save(png)
-    image.save(webp, "WEBP")
+    large = Image.new("RGB", (800, 600), "blue")
+    large.save(png)
+    large.save(webp, "WEBP")
     image.save(jpeg)
     image.save(gif)
     image.save(avif)
@@ -238,6 +239,10 @@ def test_publish_lesson_stores_local_images_and_updates_cover(db, tmp_path, clie
     assert body.xpath(".//figure/img/@title") == ["Diagram title"]
     assert body.xpath(".//figcaption/text()") == ["Diagram"]
     assert article.cover_image_url == urls[0]
+    cover = path_for(urls[0].rsplit("/", 1)[1])
+    with Image.open(cover.with_suffix(".w240.jpg")) as thumbnail:
+        assert thumbnail.size == (240, 180)
+    assert not path_for(urls[1].rsplit("/", 1)[1]).with_suffix(".w240.webp").exists()
     assert article.content_html_zh == article.content_html
     response = client.get(urls[0], headers=auth)
     assert response.status_code == 200
