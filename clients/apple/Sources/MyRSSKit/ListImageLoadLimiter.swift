@@ -2,7 +2,25 @@ import Foundation
 
 /// Keeps list thumbnail requests from occupying every connection while scrolling.
 public actor ListImageLoadLimiter {
-    public static let shared = ListImageLoadLimiter(limit: 5)
+    public static let shared = ListImageLoadLimiter()
+
+    public enum Priority: Sendable {
+        case visible, prefetch
+    }
+
+    /// A shared load can become visible even before it reaches the network queue.
+    public final class Request: @unchecked Sendable {
+        private let lock = NSLock()
+        private var priority: Priority
+
+        public init(priority: Priority) { self.priority = priority }
+
+        fileprivate var isVisible: Bool { lock.withLock { priority == .visible } }
+
+        public func promoteToVisible() {
+            lock.withLock { priority = .visible }
+        }
+    }
 
     private let limit: Int
     private var active = 0
@@ -10,14 +28,20 @@ public actor ListImageLoadLimiter {
 
     private struct Waiter {
         let id: UUID
+        let request: Request
         let continuation: CheckedContinuation<Bool, Never>
     }
 
-    public init(limit: Int) {
+    public init(limit: Int = 10) {
         self.limit = max(1, limit)
     }
 
-    public func acquire() async -> Bool {
+    public func acquire(priority: Priority = .visible) async -> Bool {
+        await acquire(Request(priority: priority))
+    }
+
+    public func acquire(_ request: Request) async -> Bool {
+        guard !Task.isCancelled else { return false }
         if active < limit {
             active += 1
             return true
@@ -25,7 +49,7 @@ public actor ListImageLoadLimiter {
         let id = UUID()
         let acquired = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                waiters.append(Waiter(id: id, continuation: continuation))
+                waiters.append(Waiter(id: id, request: request, continuation: continuation))
             }
         } onCancel: {
             Task { await self.cancelWaiter(id: id) }
@@ -42,7 +66,8 @@ public actor ListImageLoadLimiter {
             active -= 1
             return
         }
-        waiters.removeFirst().continuation.resume(returning: true)
+        let index = waiters.firstIndex { $0.request.isVisible } ?? 0
+        waiters.remove(at: index).continuation.resume(returning: true)
     }
 
     private func cancelWaiter(id: UUID) {

@@ -89,9 +89,8 @@ public final class APIClient: Sendable {
         return url.scheme?.lowercased() == "https" && ["hdslb.com", "zhimg.com"].contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
-    /// Server-stored images (relative `/api/v1/images/...` or the same path on the API host) and CDN images
-    /// use the authenticated API; ordinary images never receive credentials.
-    public func imageData(for source: String) async throws -> (Data, String) {
+    /// Looks up cached image bytes without starting a network request.
+    public func cachedImageData(for source: String) async -> (Data, String)? {
         if let cached = await images.value(for: source) { return cached }
         let canonical = ImageVariants.original(source)
         let wantedWidth = ImageVariants.width(of: source)
@@ -106,6 +105,14 @@ public final class APIClient: Sendable {
             await images.insert(stored.data, mime: mime, for: source)
             return (stored.data, mime)
         }
+        return nil
+    }
+
+    /// Server-stored images (relative `/api/v1/images/...` or the same path on the API host) and CDN images
+    /// use the authenticated API; ordinary images never receive credentials.
+    public func imageData(for source: String) async throws -> (Data, String) {
+        if let cached = await cachedImageData(for: source) { return cached }
+        try Task.checkCancellation()
         do {
             let loaded = try await fetchImage(source)
             await store(loaded, for: source)
