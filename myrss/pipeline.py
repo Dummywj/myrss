@@ -304,6 +304,7 @@ def retarget_translation(article, old_html, new_html):
 
 
 def step_assets(ident):
+    from myrss.cover_thumbnails import prewarm_cover
     from myrss.models import ArticleImage
 
     with Session(engine()) as db:
@@ -354,8 +355,11 @@ def step_assets(ident):
         if not article.cover_image_url:
             first = next((s for s in sources if s in mapping), None)
             article.cover_image_url = mapping.get(first) if first else None
+        cover_args = (article.cover_image_url, article.media_kind, article.platform,
+                      article.content_type, article.url)
         retarget_translation(article, old_html, new_html)
         db.commit()
+    prewarm_cover(*cover_args)
     set_stage(ident, "body_ready", "assets_ready")
 
 

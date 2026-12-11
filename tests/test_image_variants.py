@@ -1,9 +1,14 @@
 import io
+import json
+from pathlib import Path
 
 import pytest
 from PIL import Image
 
+from myrss import imagestore
+from myrss.cli import main
 from myrss.imagestore import root, snap_width, store
+from myrss.models import Article, Feed
 
 
 def make(size, fmt, mode="RGB", color="red"):
@@ -37,6 +42,58 @@ def test_resize_snaps_and_caches(client, auth):
     second = client.get(f"/api/v1/images/{name}?w=450", headers=auth)
     assert second.content == first.content and cached.stat().st_mtime_ns == stamp
     assert len(list(cached.parent.glob(f"{sha}.w*"))) == 1
+
+
+def test_cached_variant_serves_without_opening_original(client, auth, monkeypatch):
+    name, _ = put(make((1000, 500), "JPEG"), "image/jpeg")
+    thumbnail = make((240, 120), "JPEG")
+    original = imagestore.path_for(name)
+    original.with_suffix(".w240.jpg").write_bytes(thumbnail)
+    read_bytes = Path.read_bytes
+
+    def reject_original(path):
+        assert path != original, "read the original image"
+        return read_bytes(path)
+
+    def unexpected_read(*args):
+        pytest.fail("opened the original image")
+
+    monkeypatch.setattr(Path, "read_bytes", reject_original)
+    monkeypatch.setattr(imagestore, "read", unexpected_read)
+    monkeypatch.setattr(Image, "open", unexpected_read)
+    response = client.get(f"/api/v1/images/{name}?w=240", headers=auth)
+    assert response.status_code == 200
+    assert response.content == thumbnail
+
+
+@pytest.mark.parametrize("width", [None, 240])
+def test_conditional_request_skips_reads_and_requires_original(client, auth, monkeypatch, width):
+    name, sha = put(make((1000, 500), "PNG"), "image/png")
+    original = imagestore.path_for(name)
+    cached = original.with_suffix(".w240.jpg")
+    cached.write_bytes(make((240, 120), "JPEG"))
+    etag = f'"{sha}-w240.jpg"' if width else f'"{sha}"'
+    url = f"/api/v1/images/{name}" + (f"?w={width}" if width else "")
+    read_bytes = Path.read_bytes
+
+    def reject_image_reads(path):
+        assert path not in {original, cached}, "read image bytes for a conditional request"
+        return read_bytes(path)
+
+    def unexpected_open(*args):
+        pytest.fail("opened an image for a conditional request")
+
+    monkeypatch.setattr(Path, "read_bytes", reject_image_reads)
+    monkeypatch.setattr(imagestore, "read", unexpected_open)
+    monkeypatch.setattr(Image, "open", unexpected_open)
+    response = client.get(url, headers=auth | {"If-None-Match": f'"old", W/{etag}'})
+    assert response.status_code == 304 and not response.content
+    assert response.headers["etag"] == etag
+
+    original.unlink()
+    assert cached.is_file()
+    assert client.get(url, headers=auth | {"If-None-Match": etag}).status_code == 404
+    assert client.get(url, headers=auth | {"If-None-Match": "*"}).status_code == 404
 
 
 def test_no_upscale_serves_original(client, auth):
@@ -114,3 +171,44 @@ def test_unwritable_cache_still_serves_resized(client, auth, monkeypatch):
     response = client.get(f"/api/v1/images/{name}?w=240", headers=auth)
     assert response.status_code == 200
     assert Image.open(io.BytesIO(response.content)).width == 240
+
+
+def test_prewarm_covers_cli_is_idempotent(db, monkeypatch, capsys):
+    standard, _ = put(make((1000, 500), "JPEG"), "image/jpeg")
+    video, _ = put(make((1200, 600), "JPEG"), "image/jpeg")
+    small, _ = put(make((100, 50), "JPEG"), "image/jpeg")
+    missing = f"{'a' * 64}.jpg"
+    base = "/api/v1/images/"
+    feed = Feed(feed_url="https://example.com/feed")
+    db.add(feed)
+    db.flush()
+    for index, (cover, url) in enumerate([
+        (base + standard, None),
+        (base + video, None),
+        (base + video, "https://www.youtube.com/watch?v=example"),
+        (base + small, None),
+        (base + missing, None),
+        (base + "invalid.jpg", None),
+        ("https://example.com/external.jpg", None),
+        (None, None),
+    ]):
+        db.add(Article(feed_id=feed.id, dedupe_key=str(index), title="Title", summary="",
+                       cover_image_url=cover, url=url))
+    db.commit()
+    cached = imagestore.path_for(standard).with_suffix(".w240.jpg")
+    cached.write_bytes(make((240, 120), "JPEG"))
+    monkeypatch.setattr("sys.argv", ["myrss", "prewarm-covers"])
+
+    main()
+    summary = {"total": 5, "already_cached": 1, "generated": 2,
+               "skipped_no_resize": 1, "missing": 1, "failed": 0}
+    assert json.loads(capsys.readouterr().out) == summary
+    generated = [imagestore.path_for(video).with_suffix(f".w{width}.jpg") for width in (240, 480)]
+    for path, width in zip(generated, (240, 480), strict=True):
+        with Image.open(path) as thumbnail:
+            assert thumbnail.width == width
+    mtimes = {path: path.stat().st_mtime_ns for path in [cached, *generated]}
+
+    main()
+    assert json.loads(capsys.readouterr().out) == summary | {"already_cached": 3, "generated": 0}
+    assert all(path.stat().st_mtime_ns == stamp for path, stamp in mtimes.items())

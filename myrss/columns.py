@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from myrss import imagestore
 from myrss.column_markdown import render_markdown
 from myrss.config import settings
+from myrss.cover_thumbnails import prewarm_cover
 from myrss.display import first_image, is_local_image_url, sanitize_html
 from myrss.models import (
     COLUMN_LESSON_CONTENT_TYPE,
@@ -297,6 +298,7 @@ def publish_lesson(
         if action == "created":
             db.add(ArticleFeed(article_id=article.id, feed_id=feed.id))
             db.flush()
+    prewarm_cover(article.cover_image_url)
     return {
         "action": action, "article_id": article.id, "slug": slug, "lesson": lesson_number,
         "title": title, "dedupe_key": dedupe_key,
