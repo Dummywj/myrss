@@ -8,7 +8,7 @@ import Testing
 /// the token is read programmatically and never printed.
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["MYRSS_LIVE"] == "1"))
 struct LiveImageTests {
-    static let server = "https://120.26.210.200/myrss"
+    static let server = "https://local.xinsuanzhiqing.com/myrss"
 
     /// Mirrors what WebKit does with the attribute and what ReaderWebHost's scheme handler does with the URL.
     static func resolve(_ attribute: String) -> String? {
