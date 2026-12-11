@@ -33,6 +33,70 @@ struct ArticleCoverCacheTests {
         #expect(fixture.requests.count == 1)
     }
 
+    @Test func concurrentLoadsShareOneRequestAndDecode() async throws {
+        let png = try makePNG()
+        let gate = ArticleRequestGate()
+        let fixture = ArticleHTTPFixture { _ in
+            await gate.wait()
+            return (200, ["Content-Type": "image/png"], png)
+        }
+        defer { fixture.close() }
+        let cache = ArticleCoverCache()
+        let url = "https://covers.test/\(UUID().uuidString).png"
+
+        let first = Task { await cache.load(url, using: fixture.client) }
+        for _ in 0..<1000 where await cache.waiterCount(for: url) == 0 { await Task.yield() }
+        let rest = (0..<8).map { _ in Task { await cache.load(url, using: fixture.client) } }
+        for _ in 0..<1000 where await cache.waiterCount(for: url) < 9 { await Task.yield() }
+        #expect(await cache.waiterCount(for: url) == 9)
+        await gate.release()
+
+        #expect(await first.value)
+        for task in rest { #expect(await task.value) }
+        #expect(fixture.requests.count == 1)
+        #expect(cache.image(for: url) != nil)
+    }
+
+    @Test func apiMemoryCacheHitLoadsWhileNetworkLimiterIsFull() async throws {
+        let png = try makePNG()
+        let fixture = ArticleHTTPFixture { _ in (200, ["Content-Type": "image/png"], png) }
+        defer { fixture.close() }
+        let url = "https://covers.test/\(UUID().uuidString).png"
+        _ = try await fixture.client.imageData(for: url)
+        let limiter = ListImageLoadLimiter(limit: 1)
+        #expect(await limiter.acquire())
+        let cache = ArticleCoverCache(limiter: limiter)
+
+        #expect(await cache.load(url, using: fixture.client))
+        #expect(cache.image(for: url) != nil)
+        #expect(await limiter.activeCount == 1)
+        await limiter.release()
+        #expect(fixture.requests.count == 1)
+    }
+
+    @Test func diskCacheHitLoadsWhileNetworkLimiterIsFull() async throws {
+        let png = try makePNG()
+        let fixture = ArticleHTTPFixture { _ in (200, ["Content-Type": "image/png"], png) }
+        defer { fixture.close() }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("cover-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = "https://covers.test/\(UUID().uuidString).png"
+        let warmClient = APIClient(endpoint: testEndpoint, token: "test-token", session: fixture.session,
+                                   imageCacheDirectory: directory)
+        _ = try await warmClient.imageData(for: url)
+        let coldClient = APIClient(endpoint: testEndpoint, token: "test-token", session: fixture.session,
+                                   imageCacheDirectory: directory)
+        let limiter = ListImageLoadLimiter(limit: 1)
+        #expect(await limiter.acquire())
+        let cache = ArticleCoverCache(limiter: limiter)
+
+        #expect(await cache.load(url, using: coldClient))
+        #expect(cache.image(for: url) != nil)
+        #expect(await limiter.activeCount == 1)
+        await limiter.release()
+        #expect(fixture.requests.count == 1)
+    }
+
     private func makePNG() throws -> Data {
         let pixel = Data(repeating: 0xFF, count: 2 * 2 * 4)
         let provider = try #require(CGDataProvider(data: pixel as CFData))

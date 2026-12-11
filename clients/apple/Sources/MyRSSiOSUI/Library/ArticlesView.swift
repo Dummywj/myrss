@@ -8,15 +8,22 @@ struct ArticleListView: View {
     let scope: ArticleScope
     @Binding var selection: String?
     @Environment(ConnectionModel.self) private var connection
+    @State private var coverPrefetchPosition: ArticleCoverPrefetchPosition?
     var showsDetailBesideList = false
 
     var body: some View {
-        let rows = model.articles
+        let filter = model.filter
+        let rows = filter.scope == scope ? model.articles : []
+        let coverStart = coverPrefetchPosition?.startIndex(for: filter, firstID: rows.first?.id) ?? 0
         let listSelection: Binding<String?>? = nil
         return List(selection: listSelection) {
-            ForEach(rows) { article in
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, article in
                 row(article)
-                    .onAppear { Task { await model.loadMoreIfNeeded(currentID: article.id) } }
+                    .onAppear {
+                        coverPrefetchPosition = ArticleCoverPrefetchPosition(
+                            rowIndex: index, filter: filter, firstID: rows.first?.id)
+                        Task { await model.loadMoreIfNeeded(currentID: article.id) }
+                    }
                     .contextMenu { stateButtons(article) }
                     .swipeActions(edge: .leading) {
                         Button(article.isRead ? "标记未读" : "标记已读") {
@@ -77,8 +84,10 @@ struct ArticleListView: View {
                                  filter: model.filter, revision: model.detailRevision), priority: .utility) {
             await model.prewarmCachedDetails(around: selection)
         }
-        .task(id: CoverPrewarmTrigger(last: rows.last?.id, filter: model.filter), priority: .background) {
-            await prewarmCovers(rows)
+        .task(id: CoverPrewarmTrigger(first: rows.first?.id, last: rows.last?.id,
+                                      count: rows.count, filter: filter, start: coverStart), priority: .utility) {
+            guard let client = connection.client else { return }
+            await ArticleCoverCache.shared.prefetch(rows, from: coverStart, using: client)
         }
     }
 
@@ -92,22 +101,11 @@ struct ArticleListView: View {
     }
 
     private struct CoverPrewarmTrigger: Equatable {
+        let first: String?
         let last: String?
+        let count: Int
         let filter: ArticleFilter
-    }
-
-    private func prewarmCovers(_ articles: [Article]) async {
-        guard let client = connection.client else { return }
-        let candidates = articles.compactMap { article -> String? in
-            guard let url = ArticlePresentation.coverThumbnailURL(for: article), ArticleCoverCache.shared.image(for: url) == nil else { return nil }
-            return url
-        }
-        for url in candidates.prefix(12) {
-            guard !Task.isCancelled else { return }
-            guard await ListImageLoadLimiter.shared.acquire() else { return }
-            _ = await ArticleCoverCache.shared.load(url, using: client)
-            await ListImageLoadLimiter.shared.release()
-        }
+        let start: Int
     }
 
     @ViewBuilder private func row(_ article: Article) -> some View {
@@ -151,7 +149,7 @@ private struct ArticleRow: View {
     let article: Article
     let sourceTitle: String?
     @Environment(ConnectionModel.self) private var connection
-    @State private var coverImage: CGImage?
+    @State private var coverImage: (url: String, image: CGImage)?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -205,19 +203,22 @@ private struct ArticleRow: View {
     @ViewBuilder private var cover: some View {
         if let thumbnailURL = ArticlePresentation.coverThumbnailURL(for: article) {
             Group {
-                if let image = coverImage ?? ArticleCoverCache.shared.image(for: thumbnailURL) {
+                if let image = ArticleCoverCache.shared.image(for: thumbnailURL)
+                    ?? (coverImage?.url == thumbnailURL ? coverImage?.image : nil) {
                     Image(uiImage: UIImage(cgImage: image)).resizable().scaledToFill()
                 }
                 else { Color.secondary.opacity(0.1) }
             }
             .task(id: thumbnailURL) {
-                coverImage = ArticleCoverCache.shared.image(for: thumbnailURL)
-                guard await ListImageLoadLimiter.shared.acquire() else { return }
-                if !Task.isCancelled, let client = connection.client {
-                    _ = await ArticleCoverCache.shared.load(thumbnailURL, using: client)
-                    coverImage = ArticleCoverCache.shared.image(for: thumbnailURL)
+                let cache = ArticleCoverCache.shared
+                if let image = cache.image(for: thumbnailURL) {
+                    coverImage = (thumbnailURL, image)
+                    return
                 }
-                await ListImageLoadLimiter.shared.release()
+                guard let client = connection.client,
+                      await cache.load(thumbnailURL, using: client),
+                      !Task.isCancelled, let image = cache.image(for: thumbnailURL) else { return }
+                coverImage = (thumbnailURL, image)
             }
             .accessibilityHidden(true)
         } else { Color.clear }
