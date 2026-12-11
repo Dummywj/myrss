@@ -8,7 +8,7 @@
 
 | 用途 | 主机与目录 | 分支或版本 | 使用方式 |
 | --- | --- | --- | --- |
-| Apple 客户端开发 | Mac：`/Users/cherrywj/Desktop/20-venture/myrss` | 每项任务的 `feat/apple-<topic>` 等分支 | 修改 `clients/apple/`，构建和真实 App 验收 |
+| Apple 客户端开发 | Mac：`/Users/cherrywj/Developer/myrss` | 每项任务的 `feat/apple-<topic>` 等分支 | 修改 `clients/apple/`，构建和真实 App 验收 |
 | 服务端开发 | 服务器：`/home/yuweijie/projects/myrss-rsshub` | 每项任务的 `feat/server-<topic>` 等分支 | 采集、翻译、API 与 Worker |
 | Git 同步基线 | 服务器：`/home/yuweijie/projects/myrss` | `main` | 获取与检查集成结果，不在此实现功能或部署 |
 | 生产部署 | 服务器：`/home/yuweijie/projects/myrss-deploy` | detached HEAD，固定已审查 SHA | 仅部署与运行；更新前记录旧 SHA、备份和回滚步骤 |
