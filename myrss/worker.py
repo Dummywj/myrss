@@ -296,11 +296,11 @@ def extract_scheduled_articles(claimed, parsed):
         return parsed
 
 
-def preserve_extracted_body(db, feed_id, entry):
+def preserve_extracted_body(db, feed_id, entry, *, existing_article=None):
     """A feed summary cannot downgrade an already extracted full article."""
     from myrss.models import Article
 
-    existing = db.scalar(select(Article).where(
+    existing = existing_article or db.scalar(select(Article).where(
         Article.feed_id == feed_id, Article.dedupe_key == entry["dedupe_key"]
     ))
     if existing and existing.stage in LOCKED_STAGES:
@@ -431,7 +431,9 @@ def store_entries(db, feed_id, entries):
                 db.execute(
                     update(Article)
                     .where(Article.id == existing.id)
-                    .values(**preserve_extracted_body(db, existing.feed_id, entry))
+                    .values(**preserve_extracted_body(
+                        db, existing.feed_id, entry, existing_article=existing,
+                    ))
                 )
                 continue
         if watermark is not None:

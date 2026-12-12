@@ -55,7 +55,9 @@ class Settings(BaseSettings):
     trusted_rsshub_id: str = "internal-rsshub"
     trusted_rsshub_url: str | None = None
     trusted_rsshub_alias_host: str = "rsshub.app"
-    trusted_rsshub_route_prefixes: list[str] = ["/zhihu", "/bilibili", "/github", "/anthropic", "/openai"]
+    trusted_rsshub_route_prefixes: list[str] = [
+        "/zhihu", "/bilibili", "/github", "/anthropic", "/anthropic-sources", "/openai",
+    ]
 
 
 @lru_cache

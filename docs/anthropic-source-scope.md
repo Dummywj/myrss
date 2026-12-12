@@ -56,16 +56,47 @@ The newest distinct targets for the other six columns are:
 - Transformer Circuits: `https://transformer-circuits.pub/2026/december-update/index.html`.
 - Claude articles: `https://claude.com/resources/articles/giving-defenders-the-advantage-in-the-ai-transition`.
 
-## Read-only route rehearsal
+## Route implementation and read-only rehearsal
 
 The production Compose project was not changed. A GET against its running RSSHub container showed that `/anthropic/engineering?limit=100`, `/anthropic/research?limit=100`, and `/anthropic/news?limit=100` each return 24 items due to the configured route cap. `/claude/blog?limit=100` returned 11 items. `https://claude.dev/rss.xml` returned 23 entries, and `https://transformer-circuits.pub/feed.xml` returned HTTP 200 with Atom content. The ordinary alignment feed guesses (`/feed/`, `/feed.xml`, `/rss.xml`, `/atom.xml`, and `/index.xml`) returned 404.
 
-The existing RSSHub image has routes for Anthropic engineering, research, news, and Claude articles. It has no alignment route, no Claude.dev route, and no distinct Institute or Features route. The Anthropic research route mixes research and Institute entries. Consequently the present image cannot represent the eight requested columns as stable subscriptions or guarantee all initial targets from its bounded route responses. This needs RSSHub route coverage and an automated sandbox preflight that verifies exact target URLs before any subscription or import changes are made.
+`compose.yaml` mounts `rsshub/routes-user` read-only into the existing pinned RSSHub image. The private `anthropic-sources` namespace provides research with Engineering and Institute entries excluded, merged Features and Institute listings, and Alignment Science Blog. The built-in routes remain in use for Engineering, News, and Claude articles. Claude.dev and Transformer Circuits use their native RSS/Atom feeds. The new route prefix is allowed only by the existing internal RSSHub URL and alias checks in the worker.
+
+`scripts/anthropic-sources.json` is the exact initial target manifest. `myrss anthropic-initial-import --owner-id <id>` fetches each RSS source, checks every expected canonical URL and date, and previews the import. Add `--apply` to store only those manifest URLs through the normal article storage function. Engineering and Claude.dev use the inclusive one-year start cutoff. The other feeds use a cutoff at the selected latest article. The News subscription and its existing visible article are validated and reused without changing their subscription or reading state. Stored articles continue through the existing full-text, image, Haiku translation, and publication pipeline.
 
 ## Release conditions
 
 - Preserve the existing News subscription and article state. Reuse its visible newest target by canonical URL.
 - Use `feeds.collect_since` at 2025-12-13 00:00:00 Asia/Singapore for the first-year sources. Keep exact target URL checks alongside the inclusive cutoff so same-day entries and unrelated history cannot leak into the first import.
 - Run normal RSS collection and full-text, translation, and publication stages. Do not call the one-off script's synchronous extraction path for this source set.
-- Exercise import and repeated collection only against a dedicated database whose name ends in `_test`. Check canonical URL deduplication, ArticleFeed attachment, retained ArticleState, full body and image preservation, and navigation removal before preparing the release.
+- Exercise route requests, exact URL selection, import, and repeated collection only against an isolated RSSHub container and a dedicated database whose name ends in `_test`. Check canonical URL deduplication, ArticleFeed attachment, retained ArticleState, full body and image preservation, and navigation removal before preparing the release.
 - Before any production import, take the normal project backup in `/home/yuweijie/projects/myrss-deploy`, record the reviewed `main` SHA and rollback SHA, then use only the existing `myrss` Compose project. Production collection and translation remain pending the user's deployment instruction and completion of translation task A.
+
+## Deployment handoff
+
+This change has no database migration. After review and the user's deployment instruction, deploy the reviewed `main` SHA from `/home/yuweijie/projects/myrss-deploy`:
+
+```sh
+cd /home/yuweijie/projects/myrss-deploy
+git rev-parse HEAD
+./scripts/backup.sh
+git checkout --detach <reviewed-main-sha>
+docker compose -p myrss up -d --build api worker rsshub
+docker compose -p myrss ps
+```
+
+The first command records the rollback SHA. Keep the printed backup path from `backup.sh`. The feature route is mounted read-only and RSSHub stays on its existing private network. Check `/anthropic-sources/research`, `/anthropic-sources/features-institute`, and `/anthropic-sources/alignment` with GET requests before collection.
+
+After task A is live and the user authorizes collection, preview the import from the existing worker container:
+
+```sh
+docker compose -p myrss exec -T worker myrss anthropic-initial-import --owner-id <owner-id>
+```
+
+Apply only when its seven source counts and the existing News visibility match the manifest:
+
+```sh
+docker compose -p myrss exec -T worker myrss anthropic-initial-import --owner-id <owner-id> --apply
+```
+
+To roll code back before import, check out the recorded rollback SHA and run the same Compose command. After import, code rollback does not delete collected articles, translations, reading states, or images. The import is idempotent and limited to the manifest URLs. It can be rerun after restoring a reviewed code SHA if needed.

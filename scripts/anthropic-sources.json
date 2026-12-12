@@ -1,0 +1,98 @@
+{
+  "sources": [
+    {
+      "key": "engineering",
+      "url": "https://rsshub.app/anthropic/engineering?limit=100",
+      "title": "Anthropic Engineering",
+      "group": "Anthropic Engineering",
+      "since": "2025-12-13T00:00:00+08:00",
+      "targets": [
+        "https://www.anthropic.com/research/migrating-api-to-rust",
+        "https://www.anthropic.com/research/building-strong-safety-evaluations",
+        "https://www.anthropic.com/research/components-of-agent-memory",
+        "https://www.anthropic.com/research/redesigning-source-control",
+        "https://www.anthropic.com/research/how-we-contain-claude",
+        "https://www.anthropic.com/research/april-23-postmortem",
+        "https://www.anthropic.com/research/managed-agents",
+        "https://www.anthropic.com/research/claude-code-auto-mode",
+        "https://www.anthropic.com/research/harness-design-long-running-apps",
+        "https://www.anthropic.com/research/eval-awareness-browsecomp",
+        "https://www.anthropic.com/research/infrastructure-noise",
+        "https://www.anthropic.com/research/building-c-compiler",
+        "https://www.anthropic.com/research/AI-resistant-technical-evaluations",
+        "https://www.anthropic.com/research/demystifying-evals-for-ai-agents"
+      ]
+    },
+    {
+      "key": "claude-dev",
+      "url": "https://claude.dev/rss.xml",
+      "title": "Claude.dev",
+      "group": "Claude Developers",
+      "since": "2025-12-13T00:00:00+08:00",
+      "targets": [
+        "https://claude.dev/blog/unhobbling-agent-harnesses/",
+        "https://claude.dev/blog/our-prs-doubled-every-45-days/",
+        "https://claude.dev/blog/the-work-after-you-open-a-pr/",
+        "https://claude.dev/blog/chaos-loop-claude-docs-launch/",
+        "https://claude.dev/blog/how-the-claude-code-team-thinks-about-verification/",
+        "https://claude.dev/blog/which-claude-model-should-you-build-with/",
+        "https://claude.dev/blog/safely-scaling-multi-agent-teams-with-fable-5-2/",
+        "https://claude.dev/blog/solving-code-review-at-anthropic/",
+        "https://claude.dev/blog/building-effective-agent-automations/",
+        "https://claude.dev/blog/claude-code-in-the-cloud/",
+        "https://claude.dev/blog/getting-started-with-claude-code-mods/",
+        "https://claude.dev/blog/building-with-claude-sonnet-5-5/",
+        "https://claude.dev/blog/automating-eval-design-and-hillclimbing/",
+        "https://claude.dev/blog/what-a-task-costs-on-opus-5-5/",
+        "https://claude.dev/blog/spending-your-effort/",
+        "https://claude.dev/blog/how-we-made-claude-ai-faster/",
+        "https://claude.dev/blog/getting-the-most-out-of-opus-5-5/",
+        "https://claude.dev/blog/the-new-rules-of-context-engineering-for-claude-5-generation-models/",
+        "https://claude.dev/blog/lessons-from-building-claude-code-how-we-use-skills/",
+        "https://claude.dev/blog/a-harness-for-every-task-dynamic-workflows-in-claude-code/",
+        "https://claude.dev/blog/using-claude-code-the-unreasonable-effectiveness-of-html/",
+        "https://claude.dev/blog/lessons-from-building-claude-code-prompt-caching-is-everything/",
+        "https://claude.dev/blog/seeing-like-an-agent/"
+      ]
+    },
+    {
+      "key": "research",
+      "url": "https://rsshub.app/anthropic-sources/research?limit=100",
+      "title": "Anthropic Research",
+      "group": "Anthropic Research",
+      "targets": ["https://www.anthropic.com/research/acceleration-in-ai-capabilities"]
+    },
+    {
+      "key": "features-institute",
+      "url": "https://rsshub.app/anthropic-sources/features-institute?limit=100",
+      "title": "Anthropic Features and Institute",
+      "group": "Anthropic Features and Institute",
+      "targets": ["https://institute.anthropic.com/your-thoughts-on-ai/"]
+    },
+    {
+      "key": "alignment",
+      "url": "https://rsshub.app/anthropic-sources/alignment?limit=100",
+      "title": "Alignment Science Blog",
+      "group": "Anthropic Alignment",
+      "targets": ["https://alignment.anthropic.com/2026/pretraining-misalignment/"]
+    },
+    {
+      "key": "transformer-circuits",
+      "url": "https://transformer-circuits.pub/feed.xml",
+      "title": "Transformer Circuits",
+      "group": "Transformer Circuits",
+      "targets": ["https://transformer-circuits.pub/2026/december-update/index.html"]
+    },
+    {
+      "key": "claude-articles",
+      "url": "https://rsshub.app/claude/blog?limit=100",
+      "title": "Claude Articles",
+      "group": "Claude Articles",
+      "targets": ["https://claude.com/resources/articles/giving-defenders-the-advantage-in-the-ai-transition"]
+    }
+  ],
+  "existing_news": {
+    "target": "https://www.anthropic.com/news/risk-report-updates",
+    "group": "Anthropic News"
+  }
+}
