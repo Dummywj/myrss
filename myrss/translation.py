@@ -408,10 +408,15 @@ def request_data(batch):
         return {"summaries": [{"index": b["index"], "summary": b["source_text"]} for b in batch]}
     if batch and batch[0].get("_title_batch"):
         return {"titles": [{"index": b["index"], "title": b["source_text"]} for b in batch]}
-    data = {"blocks": [{"index": b["index"], "source_text": b["source_text"]} for b in batch]}
+    data = {"blocks": [
+        {"index": b["index"], "source_text": b["source_text"],
+         **({"linked_slots": b["linked_slots"]} if b.get("linked_slots") else {})}
+        for b in batch
+    ]}
     if batch and "article_title" in batch[0]:
         data.update(article_title=batch[0]["article_title"],
-                    previous_context=batch[0].get("previous_context", ""))
+                    previous_context=batch[0].get("previous_context", ""),
+                    previous_zh=batch[0].get("previous_zh", ""))
     return data
 
 
@@ -481,7 +486,13 @@ def _anthropic_user_content(task, batch, first):
             ]
     elif task == "_body":
         previous = first.get("previous_zh", "")
-        previous_context_block = f"<previous_zh>\n{escape(previous, quote=False)}\n</previous_zh>\n" if previous else ""
+        previous_source = first.get("previous_context", "")
+        previous_context_block = (
+            f"<previous_source>\n{escape(previous_source, quote=False)}\n</previous_source>\n"
+            if previous_source else ""
+        )
+        if previous:
+            previous_context_block += f"<previous_zh>\n{escape(previous, quote=False)}\n</previous_zh>\n"
         user_text = BATCH_TRANSLATE_USER_TEMPLATE.format(
             previous_context_block=previous_context_block,
             blocks_json=json.dumps(request_data(batch)["blocks"], ensure_ascii=False),
@@ -623,6 +634,30 @@ def validate(value, batch):
                 or not translated.strip() or len(translated) > 16000
                 or re.search(r"<[^>]+>", translated)):
             raise ValueError("invalid translation")
+        source_row = next((b for b in batch if b["index"] == index), {})
+        source = source_row.get("marked_source", source_row.get("source_text", ""))
+        source_slots = {match[1]: match[2] for match in SLOT.finditer(source)}
+        translated_slots = {match[1]: match[2] for match in SLOT.finditer(translated)}
+        if source_slots:
+            source_parts = [source_slots.get(slot, "") for slot in source_slots]
+            translated_parts = [translated_slots.get(slot, "") for slot in source_slots]
+        else:
+            source_parts = [source]
+            translated_parts = [translated]
+        number_pattern = r"\d+(?:[.,]\d+)*"
+
+        def normalized_numbers(text_):
+            return sorted(
+                (number.lstrip("0") or "0") if number.isdigit() else number
+                for number in re.findall(number_pattern, text_)
+            )
+
+        numbers_match = all(
+            normalized_numbers(source_part) == normalized_numbers(translated_part)
+            for source_part, translated_part in zip(source_parts, translated_parts, strict=True)
+        )
+        if not numbers_match:
+            raise ValueError("numbers changed or moved")
         # Numbers and proper names can legitimately remain unchanged.
         label = MARKER.sub("", translated)
         # Non-prose blocks (names, numbers, formulas, table cells, title-like labels) may carry
@@ -844,7 +879,11 @@ def _document_batches(blocks, max_chars, max_blocks=None):
 
 
 def _marked_source_rows(blocks):
-    return [{"index": row["index"], "source_text": row["marked_source"]} for row in blocks]
+    return [
+        {"index": row["index"], "source_text": row["marked_source"],
+         **({"linked_slots": row["linked_slots"]} if row.get("linked_slots") else {})}
+        for row in blocks
+    ]
 
 
 def _store_translation(row, translated):
@@ -852,19 +891,77 @@ def _store_translation(row, translated):
     row["translated_text"] = space_zh_text(MARKER.sub("", translated))
 
 
+def _repair_marker_slots(batch, key, sender, drafts):
+    """Ask Haiku once to repair a response whose text-slot structure is invalid."""
+    review = [{
+        "_review_patch": True,
+        "article_brief": batch[0].get("article_brief", "") or _article_tags(
+            batch[0].get("article_title", ""), batch[0].get("feed_name", ""),
+        ),
+        "source_blocks": [
+            {"index": row["index"], "source_text": row["source_text"],
+             **({"linked_slots": row["linked_slots"]} if row.get("linked_slots") else {})}
+            for row in batch
+        ],
+        "draft_blocks": [
+            {"index": row["index"], "translated_text": drafts[row["index"]]}
+            for row in batch
+        ],
+    }]
+    response = sender(review, key)
+    if not isinstance(response, dict) or not isinstance(response.get("patches"), list):
+        raise ValueError("invalid marker repair response")
+    targets = {row["index"]: row for row in batch}
+    repaired = {}
+    for patch in response["patches"]:
+        if not isinstance(patch, dict):
+            continue
+        index, revised = patch.get("index"), patch.get("revised_text")
+        if type(index) is not int or index not in targets or not isinstance(revised, str):
+            continue
+        try:
+            value = validate({"blocks": [{"index": index, "translated_text": revised}]}, [targets[index]])[index]
+            validate_markers(targets[index]["source_text"], value)
+        except ValueError:
+            continue
+        repaired[index] = value
+    return repaired
+
+
 def _translate_document_batch(batch, key, sender, targets, previous_zh):
     """Validate a batch atomically and split rejected batches down to individual blocks."""
     request = [
-        {**row, "previous_zh": previous_zh,
-         "previous_context": row["previous_context"] + "\nPrevious Chinese: " + previous_zh}
+        {**row, "previous_zh": previous_zh}
         for row in batch
     ]
+    repair_attempted = False
     for attempt in range(3):
         try:
             values = validate(sender(request, key), batch)
+            invalid_markers = []
             for row in batch:
-                validate_markers(row["source_text"], values[row["index"]])
+                try:
+                    validate_markers(row["source_text"], values[row["index"]])
+                except ValueError:
+                    invalid_markers.append(row["index"])
+            repaired = {}
+            if invalid_markers:
+                if not repair_attempted:
+                    repair_attempted = True
+                    repaired = _repair_marker_slots(batch, key, sender, values)
+                    for index in invalid_markers:
+                        if index in repaired:
+                            values[index] = repaired[index]
+                if any(index not in repaired for index in invalid_markers):
+                    raise ValueError("marker repair incomplete")
         except BudgetExceeded:
+            raise
+        except HTTPError as exc:
+            if 400 <= exc.code < 500 and exc.code not in {408, 409, 425, 429}:
+                raise
+            if attempt < 2:
+                time.sleep(attempt + 1)
+                continue
             raise
         except Exception:
             if attempt < 2:
@@ -881,24 +978,33 @@ def _translate_document_batch(batch, key, sender, targets, previous_zh):
     return _translate_document_batch(batch[middle:], key, sender, targets, previous_zh)
 
 
-def _split_marked_block(marked, max_chars):
+def _split_marked_block(marked, max_chars, linked_slots=()):
     """Keep original slot IDs while splitting source text into request-sized fragments."""
     fragments = []
+    linked_slots = set(linked_slots)
     for ident, text_ in SLOT.findall(marked):
         opening, closing = f"[[N{ident}]]", f"[[/N{ident}]]"
         capacity = max_chars - len(opening) - len(closing)
         while len(text_) > capacity:
             spaces = list(re.finditer(r"\s+", text_[:capacity]))
             end = spaces[-1].end() if spaces and spaces[-1].end() >= capacity // 2 else capacity
-            fragments.append({"index": len(fragments), "marked_source": opening + text_[:end] + closing})
+            fragment = {"index": len(fragments), "marked_source": opening + text_[:end] + closing}
+            if int(ident) in linked_slots:
+                fragment["linked_slots"] = [int(ident)]
+            fragments.append(fragment)
             text_ = text_[end:]
         if text_:
-            fragments.append({"index": len(fragments), "marked_source": opening + text_ + closing})
+            fragment = {"index": len(fragments), "marked_source": opening + text_ + closing}
+            if int(ident) in linked_slots:
+                fragment["linked_slots"] = [int(ident)]
+            fragments.append(fragment)
     return fragments
 
 
 def _translate_oversized_block(row, key, sender, max_chars, context, previous_zh):
-    fragments = _split_marked_block(row["marked_source"], max_chars)
+    fragments = _split_marked_block(
+        row["marked_source"], max_chars, row.get("linked_slots", ()),
+    )
     targets = {fragment["index"]: fragment for fragment in fragments}
     original_previous = previous_zh
     for rows in _document_batches(fragments, max_chars, 30):
@@ -1023,6 +1129,12 @@ def translate_document(
     except BudgetExceeded:
         for row in result:
             row["budget_exhausted"] = True
+        return result
+    except HTTPError as exc:
+        if 400 <= exc.code < 500 and exc.code not in {408, 409, 425, 429}:
+            log.warning("translation_request_rejected status=%s", exc.code)
+        else:
+            log.warning("translation_request_unavailable status=%s", exc.code)
         return result
     if enable_reflect and all(row.get("translated_marked") for row in result):
         _reflect_document(result, key, sender, article_brief or _article_tags(title, feed_name))

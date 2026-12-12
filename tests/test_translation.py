@@ -48,8 +48,13 @@ def fake_sender(batch, key):
         return {"summaries": [{"index": b["index"], "summary_zh": "摘要"} for b in batch]}
     if batch and batch[0].get("_title_batch"):
         return {"titles": [{"index": b["index"], "title_zh": "中文标题"} for b in batch]}
+    def translate_slot(match):
+        numbers = re.findall(r"\d+(?:[.,]\d+)*(?:%|[xX])?", match[2])
+        body = "研究结果及其意义。" + (" " + " ".join(numbers) if numbers else "")
+        return f"[[N{match[1]}]]{body}[[/N{match[1]}]]"
+
     return {"blocks": [{"index": b["index"], "translated_text": (
-        re.sub(r"(\[\[N\d+\]\]).*?(\[\[/N\d+\]\])", r"\1研究结果及其意义。\2",
+        re.sub(r"\[\[N(\d+)\]\](.*?)\[\[/N\1\]\]", translate_slot,
                b["source_text"], flags=re.S) if "[[N" in b["source_text"] else "研究结果及其意义。"
     )} for b in batch]}
 
