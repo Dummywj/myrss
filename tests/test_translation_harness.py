@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 
 import pytest
+from lxml import html
 from sqlalchemy import select
 
 from myrss import translation as tr
@@ -12,7 +13,7 @@ from myrss import translation_prompts as prompts
 from myrss.config import Settings
 from myrss.models import TranslationBudget
 from myrss.translation import credentials as translation_credentials
-from myrss.translation_dom import MARKER, prepare
+from myrss.translation_dom import MARKER, prepare, render
 
 
 @pytest.fixture
@@ -213,6 +214,56 @@ def test_translation_context_includes_previous_source_and_translation(config):
          "previous_context": "The first result.", "previous_zh": "第一项结果。"})[0]["text"]
     assert "<previous_source>\nThe first result.\n</previous_source>" in text
     assert "<previous_zh>\n第一项结果。\n</previous_zh>" in text
+
+
+def test_invalid_nested_slots_get_one_targeted_haiku_repair(config):
+    source = '<p>Before <a href="/spec">the memory model</a> matters.</p>'
+    _, rows, _ = prepare(source)
+    calls = []
+
+    def sender(batch, key):
+        if batch[0].get("_review_patch"):
+            calls.append("repair")
+            return {"patches": [{
+                "index": 0,
+                "revised_text": "[[N0]]此前提[[/N0]][[N1]]内存模型[[/N1]][[N2]]很重要。[[/N2]]",
+                "reason": "占位符顺序错误",
+            }]}
+        calls.append("body")
+        return {"blocks": [{
+            "index": 0,
+            "translated_text": "[[N2]]很重要[[/N2]][[N0]]此前提[[/N0]][[N1]]内存模型[[/N1]]",
+        }]}
+
+    translated = tr.translate_document(rows, "key", "Nested guide", sender=sender)
+    assert calls == ["body", "repair"]
+    assert tr.status(translated) == "done"
+    rendered = html.fragment_fromstring(render(source, translated), create_parent="div")
+    link, = rendered.xpath(".//a")
+    assert link.get("href") == "/spec"
+    assert "内存模型" in "".join(link.itertext())
+
+
+def test_rejected_marker_repair_keeps_article_untranslated(config, monkeypatch):
+    _, rows, _ = prepare("<p>Before <strong>the result</strong> matters.</p>")
+    calls = []
+    monkeypatch.setattr(tr.time, "sleep", lambda _: None)
+
+    def sender(batch, key):
+        if batch[0].get("_review_patch"):
+            calls.append("repair")
+            return {"patches": [{"index": 0, "revised_text": "[[N99]]坏修复[[/N99]]", "reason": "错误"}]}
+        calls.append("body")
+        return {"blocks": [{
+            "index": 0,
+            "translated_text": "[[N2]]很重要[[/N2]][[N0]]此前提[[/N0]][[N1]]结果[[/N1]]",
+        }]}
+
+    translated = tr.translate_document(rows, "key", "Nested guide", sender=sender)
+    assert calls == ["body", "repair", "body", "body"]
+    assert tr.status(translated) == "failed"
+    assert all(row["translated_text"] is None for row in translated)
+    assert all(not row.get("translated_marked") for row in translated)
 
 
 def test_linked_slot_metadata_survives_harness_serialization(config):

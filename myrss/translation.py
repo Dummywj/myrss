@@ -891,17 +891,69 @@ def _store_translation(row, translated):
     row["translated_text"] = space_zh_text(MARKER.sub("", translated))
 
 
+def _repair_marker_slots(batch, key, sender, drafts):
+    """Ask Haiku once to repair a response whose text-slot structure is invalid."""
+    review = [{
+        "_review_patch": True,
+        "article_brief": batch[0].get("article_brief", "") or _article_tags(
+            batch[0].get("article_title", ""), batch[0].get("feed_name", ""),
+        ),
+        "source_blocks": [
+            {"index": row["index"], "source_text": row["source_text"],
+             **({"linked_slots": row["linked_slots"]} if row.get("linked_slots") else {})}
+            for row in batch
+        ],
+        "draft_blocks": [
+            {"index": row["index"], "translated_text": drafts[row["index"]]}
+            for row in batch
+        ],
+    }]
+    response = sender(review, key)
+    if not isinstance(response, dict) or not isinstance(response.get("patches"), list):
+        raise ValueError("invalid marker repair response")
+    targets = {row["index"]: row for row in batch}
+    repaired = {}
+    for patch in response["patches"]:
+        if not isinstance(patch, dict):
+            continue
+        index, revised = patch.get("index"), patch.get("revised_text")
+        if type(index) is not int or index not in targets or not isinstance(revised, str):
+            continue
+        try:
+            value = validate({"blocks": [{"index": index, "translated_text": revised}]}, [targets[index]])[index]
+            validate_markers(targets[index]["source_text"], value)
+        except ValueError:
+            continue
+        repaired[index] = value
+    return repaired
+
+
 def _translate_document_batch(batch, key, sender, targets, previous_zh):
     """Validate a batch atomically and split rejected batches down to individual blocks."""
     request = [
         {**row, "previous_zh": previous_zh}
         for row in batch
     ]
+    repair_attempted = False
     for attempt in range(3):
         try:
             values = validate(sender(request, key), batch)
+            invalid_markers = []
             for row in batch:
-                validate_markers(row["source_text"], values[row["index"]])
+                try:
+                    validate_markers(row["source_text"], values[row["index"]])
+                except ValueError:
+                    invalid_markers.append(row["index"])
+            repaired = {}
+            if invalid_markers:
+                if not repair_attempted:
+                    repair_attempted = True
+                    repaired = _repair_marker_slots(batch, key, sender, values)
+                    for index in invalid_markers:
+                        if index in repaired:
+                            values[index] = repaired[index]
+                if any(index not in repaired for index in invalid_markers):
+                    raise ValueError("marker repair incomplete")
         except BudgetExceeded:
             raise
         except HTTPError as exc:
