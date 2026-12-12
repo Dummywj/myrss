@@ -205,6 +205,116 @@ def test_anthropic_tasks(config, monkeypatch, task, schema, max_tokens, effort, 
             assert json.loads(content) == {"candidates": [], "validation_error": "Invalid project"}
 
 
+def test_translation_context_includes_previous_source_and_translation(config):
+    text = tr._anthropic_user_content("_body", [{
+        "index": 0, "source_text": "[[N0]]The second result.[[/N0]]",
+        "previous_context": "The first result.", "previous_zh": "第一项结果。",
+    }], {"index": 0, "source_text": "[[N0]]The second result.[[/N0]]",
+         "previous_context": "The first result.", "previous_zh": "第一项结果。"})[0]["text"]
+    assert "<previous_source>\nThe first result.\n</previous_source>" in text
+    assert "<previous_zh>\n第一项结果。\n</previous_zh>" in text
+
+
+def test_linked_slot_metadata_survives_harness_serialization(config):
+    _, rows, _ = prepare('<p>See <a href="/guide">the <em>compiler guide</em></a> now.</p>')
+    assert rows[0]["linked_slots"] == [1, 2]
+    wire_row = tr._marked_source_rows(rows)[0]
+    assert wire_row["linked_slots"] == [1, 2]
+    assert tr.request_data([wire_row])["blocks"][0]["linked_slots"] == [1, 2]
+    fragments = tr._split_marked_block(rows[0]["marked_source"], 1000, rows[0]["linked_slots"])
+    assert all(fragment["linked_slots"] == [int(MARKER.search(fragment["marked_source"])[2])]
+               for fragment in fragments if "linked_slots" in fragment)
+
+
+@pytest.mark.parametrize("translation", [
+    "[[N0]]在 2042 年发布[[/N0]]",
+    "[[N0]]在 2025 年发布 2025[[/N0]]",
+    "[[N0]]版本 2025[[/N0]][[N1]]有 3.2 倍提升[[/N1]]",
+])
+def test_translation_rejects_changed_omitted_repeated_or_moved_numbers(config, translation):
+    source = "[[N0]]Released in 2025[[/N0]][[N1]]with a 3.2.1 improvement[[/N1]]"
+    batch = [{"index": 0, "source_text": source}]
+    with pytest.raises(ValueError, match="numbers changed or moved"):
+        tr.validate({"blocks": [{"index": 0, "translated_text": translation}]}, batch)
+
+
+def test_translation_preserves_number_sequences(config):
+    source = "[[N0]]Released in 2025[[/N0]][[N1]]with a 3.2x improvement[[/N1]]"
+    batch = [{"index": 0, "source_text": source}]
+    value = "[[N0]]于 2025 年发布[[/N0]][[N1]]提升了 3.2x[[/N1]]"
+    assert tr.validate({"blocks": [{"index": 0, "translated_text": value}]}, batch)[0] == value
+
+
+def test_translation_allows_reordered_date_components_and_keeps_versions(config):
+    source = "[[N0]]Published 2025-03-12[[/N0]][[N1]]in version 3.2.1[[/N1]]"
+    batch = [{"index": 0, "source_text": source}]
+    value = "[[N0]]于 3 月 12 日（2025 年）发布[[/N0]][[N1]]版本为 3.2.1[[/N1]]"
+    assert tr.validate({"blocks": [{"index": 0, "translated_text": value}]}, batch)[0] == value
+
+
+def test_translation_allows_localizing_units_without_changing_digits(config):
+    source = "[[N0]]throughput improved 3.2x[[/N0]]"
+    value = "[[N0]]吞吐量提升了 3.2 倍[[/N0]]"
+    assert tr.validate({"blocks": [{"index": 0, "translated_text": value}]},
+                       [{"index": 0, "source_text": source}])[0] == value
+
+
+def test_translation_prompt_resolves_ambiguous_words_from_context(config):
+    assert "结合完整句子、文章主题和搭配判断词义" in prompts.BATCH_TRANSLATE_SYSTEM_PROMPT
+    assert "书名优先采用公认的官方中文名" in prompts.BATCH_TRANSLATE_SYSTEM_PROMPT
+    assert "book leave" not in prompts.BATCH_TRANSLATE_SYSTEM_PROMPT
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 404])
+def test_permanent_provider_4xx_stops_document_without_retries(config, code):
+    _, rows, _ = prepare("<p>First paragraph.</p><p>Second paragraph.</p>")
+    calls = []
+
+    def sender(batch, key):
+        calls.append(batch)
+        raise HTTPError("https://gateway.example", code, "provider", None, None)
+
+    translated = tr.translate_document(rows, "key", "Title", sender=sender)
+    assert len(calls) == 1
+    assert tr.status(translated) == "failed"
+    assert all(row["translated_text"] is None for row in translated)
+    assert all(not row.get("translated_marked") for row in translated)
+
+
+@pytest.mark.parametrize("code", [408, 429, 500, 503])
+def test_transient_provider_errors_retry_before_succeeding(config, monkeypatch, code):
+    _, rows, _ = prepare("<p>First paragraph.</p>")
+    calls, delays = [], []
+
+    def sender(batch, key):
+        calls.append(batch)
+        if len(calls) == 1:
+            raise HTTPError("https://gateway.example", code, "provider", None, None)
+        return _drafts(batch)
+
+    monkeypatch.setattr(tr.time, "sleep", delays.append)
+    translated = tr.translate_document(rows, "key", "Title", sender=sender)
+    assert len(calls) == 2
+    assert delays == [1]
+    assert tr.status(translated) == "done"
+
+
+def test_exhausted_rate_limit_does_not_split_or_repeat_the_document(config, monkeypatch):
+    _, rows, _ = prepare("<p>First paragraph.</p><p>Second paragraph.</p>")
+    calls, delays = [], []
+
+    def sender(batch, key):
+        calls.append(batch)
+        raise HTTPError("https://gateway.example", 429, "provider", None, None)
+
+    monkeypatch.setattr(tr.time, "sleep", delays.append)
+    translated = tr.translate_document(rows, "key", "Title", sender=sender)
+    assert len(calls) == 3
+    assert delays == [1, 2]
+    assert tr.status(translated) == "failed"
+    assert all(row["translated_text"] is None for row in translated)
+
+
 @pytest.mark.parametrize(("stop_reason", "block"), [
     ("max_tokens", {"type": "tool_use", "name": "submit_translations", "input": {}}),
     ("tool_use", {"type": "tool_use", "name": "submit_translations", "input": "truncated"}),
@@ -378,7 +488,8 @@ def test_resumed_translation_restores_context_from_completed_prefix(config):
     previous_source = " ".join(row["source_text"] for row in rows[:2])[-1500:]
     assert request["index"] == 2
     assert request["previous_zh"] == previous_zh
-    assert request["previous_context"] == f"{previous_source}\nPrevious Chinese: {previous_zh}"
+    assert request["previous_context"] == previous_source
+    assert request["previous_zh"] == previous_zh
     assert translated[2]["translated_text"] == "初稿"
 
 

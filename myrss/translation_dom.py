@@ -26,6 +26,7 @@ def prepare(content):
     root = html.fragment_fromstring(content or "", create_parent="div")
     groups = []
     slots = []
+    linked_slots = set()
     # XPath text() returns text and tails in reading order, including comment tails.
     for text_node in root.xpath(".//text()"):
         node = text_node.getparent()
@@ -47,6 +48,8 @@ def prepare(content):
         for piece in pieces:
             ident = len(slots)
             slots.append((node, attribute, piece))
+            if any(a.tag == "a" for a in ancestry):
+                linked_slots.add(ident)
             groups[-1][1].append((ident, piece))
     rows = []
     for owner, entries in groups:
@@ -55,13 +58,19 @@ def prepare(content):
             segment = f"[[N{ident}]]{value}[[/N{ident}]]"
             if marked and len(marked) + len(segment) > 6000:
                 rows.append({"index": len(rows), "source_text": plain,
-                             "marked_source": marked, "translated_text": None})
+                             "marked_source": marked, "translated_text": None,
+                             "linked_slots": [ident for ident, _ in entries
+                                              if ident in linked_slots
+                                              and f"[[N{ident}]]" in marked]})
                 marked, plain = "", ""
             marked += segment
             plain += value
         if marked:
             rows.append({"index": len(rows), "source_text": plain,
-                         "marked_source": marked, "translated_text": None})
+                         "marked_source": marked, "translated_text": None,
+                         "linked_slots": [ident for ident, _ in entries
+                                          if ident in linked_slots
+                                          and f"[[N{ident}]]" in marked]})
         owner.set("data-block-index", str(len(rows) - 1))
     return root, rows, slots
 
