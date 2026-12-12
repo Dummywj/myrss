@@ -50,7 +50,9 @@ Compose 中的 `rsshub` 使用官方无 Chromium 镜像，固定为 `ghcr.io/diy
 
 宿主机上的进程可以通过桥接 IP 访问 RSSHub，外部机器不能通过服务器地址访问未发布的 1200 端口。隔离边界依赖 Docker 的默认桥接转发策略；部署前应核实没有为容器网段开放直接路由或绕过 Docker 的防火墙规则。RSSHub 不保存任何凭据或 Cookie。不要设置 `internal: true`，否则 RSSHub 无法从公开站点获取内容。
 
-Worker 的 `MYRSS_TRUSTED_RSSHUB_ID` 标识实例；`MYRSS_TRUSTED_RSSHUB_URL` 必须是精确的 scheme、主机和端口（默认 `http://rsshub:1200`）；`MYRSS_TRUSTED_RSSHUB_ALIAS_HOST` 默认为 `rsshub.app`；`MYRSS_TRUSTED_RSSHUB_ROUTE_PREFIXES` 是 JSON 数组，默认 `["/zhihu","/bilibili","/github"]`。只有公开别名主机、默认 URL 端口和白名单路径同时匹配时才连接内部实例，路径编码与 `/rsshub/transform` 不享受例外。其他 URL 继续走公网 DNS 和 80/443 端口检查。重定向逐跳检查，同实例保留白名单约束，离开实例后重新执行公网校验。
+Worker 的 `MYRSS_TRUSTED_RSSHUB_ID` 标识实例；`MYRSS_TRUSTED_RSSHUB_URL` 必须是精确的 scheme、主机和端口（默认 `http://rsshub:1200`）；`MYRSS_TRUSTED_RSSHUB_ALIAS_HOST` 默认为 `rsshub.app`；`MYRSS_TRUSTED_RSSHUB_ROUTE_PREFIXES` 是 JSON 数组，默认包含 `/zhihu`、`/bilibili`、`/github`、`/anthropic`、`/anthropic-sources` 与 `/openai`。只有公开别名主机、默认 URL 端口和白名单路径同时匹配时才连接内部实例，路径编码与 `/rsshub/transform` 不享受例外。其他 URL 继续走公网 DNS 和 80/443 端口检查。重定向逐跳检查，同实例保留白名单约束，离开实例后重新执行公网校验。
+
+Anthropic 来源使用 `rsshub/routes-user/anthropic-sources.mjs` 私有路由。Compose 将该目录以只读方式挂载为 `/app/routes-user`，使用 RSSHub 支持的 `USER_ROUTES_PATH` 自动加载。原生 RSS 的 Claude.dev 与 Transformer Circuits 直接订阅其官方 feed。
 
 ## 自动化验证
 

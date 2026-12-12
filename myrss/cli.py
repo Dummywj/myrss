@@ -73,6 +73,11 @@ def main():
     article_import.add_argument("--published-at")
     commands.add_parser("pipeline-report", help="Admin: article counts by group and stage")
     commands.add_parser("pipeline-run", help="Admin: advance every due article, then exit")
+    anthropic_import = commands.add_parser(
+        "anthropic-initial-import", help="Admin: preview or import the exact Anthropic source manifest"
+    )
+    anthropic_import.add_argument("--owner-id", required=True)
+    anthropic_import.add_argument("--apply", action="store_true")
     commands.add_parser("prewarm-covers", help="Generate missing thumbnails for stored article covers")
     fulltext = commands.add_parser("fulltext-backfill", help="Explicitly extract existing summary-only articles")
     fulltext.add_argument("--feed-id")
@@ -198,6 +203,16 @@ def main():
         if args.command == "pipeline-run":
             pipeline.drain()
         print(json.dumps(pipeline.report(), ensure_ascii=False, default=str))
+        return
+    if args.command == "anthropic-initial-import":
+        from myrss.anthropic_sources import import_sources
+
+        try:
+            with Session(engine()) as db:
+                result = import_sources(db, args.owner_id, apply=args.apply)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=False, default=str))
         return
     if args.command == "prewarm-covers":
         from myrss.cover_thumbnails import prewarm_covers

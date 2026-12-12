@@ -82,7 +82,10 @@ def redirect(location):
     )
 
 
-@pytest.mark.parametrize("path", ["/zhihu/hot", "/bilibili/popular/all", "/github/trending"])
+@pytest.mark.parametrize(
+    "path",
+    ["/zhihu/hot", "/bilibili/popular/all", "/github/trending", "/anthropic-sources/research"],
+)
 def test_whitelisted_alias_connects_pinned_private_instance(network, path):
     connected, resolved, requests, responses, sni = network
     responses.append(ok_response())
