@@ -1,7 +1,7 @@
 """Exact-scope first import for Anthropic RSS and native feeds."""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import select
@@ -49,6 +49,23 @@ def initial_cutoff(source, selected):
     if source.get("since"):
         return datetime.fromisoformat(source["since"]).astimezone(UTC)
     return min(entry["published_at"] for entry in selected)
+
+
+def feed_for_source(db, source):
+    urls = [source["url"], *source.get("legacy_urls", [])]
+    feeds = list(db.scalars(select(Feed).where(Feed.feed_url.in_(urls))))
+    feed = next((value for value in feeds if value.feed_url == source["url"]), None)
+    if feed is None and feeds:
+        feed = feeds[0]
+        feed.feed_url = source["url"]
+        feed.etag = None
+        feed.last_modified = None
+    elif feed is not None:
+        for legacy_feed in feeds:
+            if legacy_feed is not feed:
+                legacy_feed.etag = None
+                legacy_feed.last_modified = None
+    return feed
 
 
 def visible_article(db, owner_id, url):
@@ -100,7 +117,8 @@ def import_sources(db: Session, owner_id, *, apply=False, manifest_path=MANIFEST
 
     added = 0
     for source, parsed, entries in additions:
-        feed = db.scalar(select(Feed).where(Feed.feed_url == source["url"]))
+        feed = feed_for_source(db, source)
+        is_new_feed = feed is None
         if feed is None:
             cutoff = initial_cutoff(source, entries)
             feed = Feed(feed_url=source["url"], title=parsed["title"], collect_since=cutoff)
@@ -128,7 +146,10 @@ def import_sources(db: Session, owner_id, *, apply=False, manifest_path=MANIFEST
                 next_refresh_at=now(),
             )
             db.add(owner_subscription)
-        added += store_entries(db, feed.id, entries)
+        selected_urls = {canonical_url(entry["url"]) for entry in entries}
+        added += store_entries(db, feed.id, entries, allowlisted_urls=selected_urls)
+        if is_new_feed and not source.get("since"):
+            feed.collect_since = initial_cutoff(source, entries) + timedelta(microseconds=1)
 
     db.commit()
     return {"mode": "applied", "sources": reports, "new_articles": added}

@@ -85,9 +85,10 @@
     },
     {
       "key": "claude-articles",
-      "url": "https://rsshub.app/claude/blog?limit=100",
+      "url": "https://claude.com/resources/articles/rss.xml",
       "title": "Claude Articles",
       "group": "Claude Articles",
+      "legacy_urls": ["https://rsshub.app/claude/blog?limit=100"],
       "targets": ["https://claude.com/resources/articles/giving-defenders-the-advantage-in-the-ai-transition"]
     }
   ],
