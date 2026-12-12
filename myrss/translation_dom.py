@@ -12,6 +12,10 @@ BLOCKS = {"p", "li", "blockquote", "figcaption", "td", "th", "caption",
 MARKER = re.compile(r"\[\[(/?)N(\d+)\]\]")
 
 
+class StructureValidationError(ValueError):
+    """A translated block changed the source text-node marker structure."""
+
+
 def fingerprint(content):
     return hashlib.sha256(("zh-dom-v1:" + (content or "")).encode()).hexdigest()
 
@@ -78,11 +82,11 @@ def prepare(content):
 def validate_markers(source, translated):
     expected = MARKER.findall(source)
     if MARKER.findall(translated) != expected:
-        raise ValueError("damaged or reordered text placeholders")
+        raise StructureValidationError("damaged or reordered text placeholders")
     pattern = r"\[\[N(\d+)\]\](.*?)\[\[/N\1\]\]"
     matches = list(re.finditer(pattern, translated, re.S))
     if re.sub(pattern, "", translated, flags=re.S).strip():
-        raise ValueError("text outside placeholders")
+        raise StructureValidationError("text outside placeholders")
     for match in matches:
         original = re.search(r"\[\[N" + match[1] + r"\]\](.*?)\[\[/N" + match[1]
                              + r"\]\]", source, re.S)[1]
@@ -91,7 +95,7 @@ def validate_markers(source, translated):
         absorbed = (original.strip().lower() in {"the", "a", "an"}
                     and any(m[2].strip() for m in matches))
         if original.strip() and not match[2].strip() and not absorbed:
-            raise ValueError("missing translated text node")
+            raise StructureValidationError("missing translated text node")
     return {int(m[1]): m[2] for m in matches}
 
 

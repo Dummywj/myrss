@@ -11,7 +11,7 @@ from sqlalchemy import select
 from myrss import translation as tr
 from myrss import translation_prompts as prompts
 from myrss.config import Settings
-from myrss.models import TranslationBudget
+from myrss.models import Article, Feed, TranslationBudget
 from myrss.translation import credentials as translation_credentials
 from myrss.translation_dom import MARKER, prepare, render
 
@@ -123,6 +123,8 @@ def test_model_aliases(config, alias, expected):
     ("_body", prompts.BATCH_TRANSLATE_TOOL_SCHEMA, 12000, None,
      {"blocks": [{"index": 1, "translated_text": "[[N1]]中文[[/N1]]"}]}),
     ("_review_patch", prompts.REFLECT_TOOL_SCHEMA, 8192, "low", {"patches": []}),
+    ("_inline_recovery", prompts.INLINE_RECOVERY_TOOL_SCHEMA, 8192, "low",
+     {"translations": []}),
     ("_title_batch", prompts.TITLE_TOOL_SCHEMA, 4096, None, {"titles": [{"index": 1, "title_zh": "标题"}]}),
     ("_summary_batch", prompts.SUMMARY_TOOL_SCHEMA, 4096, None,
      {"summaries": [{"index": 1, "summary_zh": "摘要"}]}),
@@ -140,6 +142,7 @@ def test_anthropic_tasks(config, monkeypatch, task, schema, max_tokens, effort, 
         "index": 1, "article_title": "Headline", "feed_name": "Source",
         "source_text": "[]" if task == "_github_digest" else source_rows[0]["source_text"],
         "source_blocks": source_rows, "draft_blocks": draft_rows, "article_brief": brief,
+        "recovery_context": {"paragraphs": []},
         "previous_zh": "上一批", "_github_digest_retry_error": "Invalid project",
     }
     if task != "_body":
@@ -178,6 +181,8 @@ def test_anthropic_tasks(config, monkeypatch, task, schema, max_tokens, effort, 
     assert payload["tool_choice"] == {"type": "tool", "name": schema["name"]}
     assert payload["max_tokens"] == max_tokens
     assert payload["system"][0]["cache_control"] == {"type": "ephemeral"}
+    if task == "_inline_recovery":
+        assert payload["system"][0]["text"] == prompts.INLINE_RECOVERY_PROMPT
     if effort:
         assert payload["thinking"] == {"type": "adaptive"}
         assert payload["output_config"] == {"effort": effort}
@@ -196,6 +201,11 @@ def test_anthropic_tasks(config, monkeypatch, task, schema, max_tokens, effort, 
                 f"<source_blocks>\n{json.dumps(source_rows)}\n</source_blocks>\n\n"
                 f"<draft_blocks>\n{json.dumps(draft_rows, ensure_ascii=False)}\n</draft_blocks>"
             )},
+        ]
+    elif task == "_inline_recovery":
+        assert parts == [
+            {"type": "text", "text": brief, "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": json.dumps(row["recovery_context"], ensure_ascii=False)},
         ]
     else:
         assert len(parts) == 1 and "cache_control" not in parts[0]
@@ -222,13 +232,13 @@ def test_invalid_nested_slots_get_one_targeted_haiku_repair(config):
     calls = []
 
     def sender(batch, key):
-        if batch[0].get("_review_patch"):
+        if batch[0].get("_inline_recovery"):
             calls.append("repair")
-            return {"patches": [{
-                "index": 0,
-                "revised_text": "[[N0]]此前提[[/N0]][[N1]]内存模型[[/N1]][[N2]]很重要。[[/N2]]",
-                "reason": "占位符顺序错误",
-            }]}
+            return {"translations": [{"index": 0, "slots": [
+                {"slot_id": 0, "translated_text": "此前提"},
+                {"slot_id": 1, "translated_text": "内存模型"},
+                {"slot_id": 2, "translated_text": "很重要。"},
+            ]}]}
         calls.append("body")
         return {"blocks": [{
             "index": 0,
@@ -250,9 +260,11 @@ def test_rejected_marker_repair_keeps_article_untranslated(config, monkeypatch):
     monkeypatch.setattr(tr.time, "sleep", lambda _: None)
 
     def sender(batch, key):
-        if batch[0].get("_review_patch"):
+        if batch[0].get("_inline_recovery"):
             calls.append("repair")
-            return {"patches": [{"index": 0, "revised_text": "[[N99]]坏修复[[/N99]]", "reason": "错误"}]}
+            return {"translations": [{"index": 0, "slots": [
+                {"slot_id": 99, "translated_text": "坏修复"},
+            ]}]}
         calls.append("body")
         return {"blocks": [{
             "index": 0,
@@ -260,10 +272,516 @@ def test_rejected_marker_repair_keeps_article_untranslated(config, monkeypatch):
         }]}
 
     translated = tr.translate_document(rows, "key", "Nested guide", sender=sender)
-    assert calls == ["body", "repair", "body", "body"]
+    assert calls == ["body", "repair"]
     assert tr.status(translated) == "failed"
     assert all(row["translated_text"] is None for row in translated)
     assert all(not row.get("translated_marked") for row in translated)
+
+
+def test_inline_recovery_rejects_number_changes_and_non_haiku_backend(config):
+    _, rows, _ = prepare("<p>Version <strong>12</strong> remains current.</p>")
+    calls = []
+
+    def sender(batch, key):
+        if batch[0].get("_inline_recovery"):
+            calls.append("recovery")
+            return {"translations": [{"index": 0, "slots": [
+                {"slot_id": 0, "translated_text": "版本"},
+                {"slot_id": 1, "translated_text": "13"},
+                {"slot_id": 2, "translated_text": "仍然有效。"},
+            ]}]}
+        if batch[0].get("_review_patch"):
+            calls.append("legacy_review")
+            return {"patches": []}
+        calls.append("body")
+        return {"blocks": [{
+            "index": 0,
+            "translated_text": "[[N0]]版本[[/N0]][[N1]]12[[/N1]]",
+        }]}
+
+    translated = tr.translate_document(rows, "key", "Title", sender=sender)
+    assert calls == ["body", "recovery"]
+    assert tr.status(translated) == "failed"
+
+    config.translation_backend = "deepseek"
+    calls.clear()
+    translated = tr.translate_document(rows, "key", "Title", sender=sender)
+    assert "recovery" not in calls
+    assert tr.status(translated) == "failed"
+
+
+def test_pure_number_failure_and_malformed_envelope_do_not_recover(config):
+    _, rows, _ = prepare("<p>Version <strong>12</strong> remains current.</p>")
+    calls = []
+
+    def wrong_number(batch, key):
+        calls.append("body")
+        return {"blocks": [{
+            "index": batch[0]["index"],
+            "translated_text": (
+                "[[N0]]版本[[/N0]][[N1]]13[[/N1]][[N2]]仍然有效。[[/N2]]"
+            ),
+        }]}
+
+    translated = tr.translate_document(rows, "key", "Title", sender=wrong_number)
+    assert calls == ["body"] * 3
+    assert tr.status(translated) == "failed"
+
+    calls.clear()
+
+    def malformed(batch, key):
+        calls.append("body")
+        return {"blocks": []}
+
+    translated = tr.translate_document(rows, "key", "Title", sender=malformed)
+    assert calls == ["body"] * 3
+    assert tr.status(translated) == "failed"
+
+
+@pytest.mark.parametrize("corruption", ["reordered", "duplicate", "extra", "marker_payload"])
+def test_inline_recovery_rejects_unsafe_slot_rows(config, corruption):
+    _, rows, _ = prepare("<p>Begin <a href='/x'>the detail</a> now.</p>")
+    calls = []
+
+    def sender(batch, key):
+        first = batch[0]
+        if first.get("_inline_recovery"):
+            calls.append("recovery")
+            paragraph, = first["recovery_context"]["paragraphs"]
+            slots = [{"slot_id": row["slot_id"], "translated_text": "中文"}
+                     for row in paragraph["source_slots"]]
+            if corruption == "reordered":
+                slots.reverse()
+            elif corruption == "duplicate":
+                slots[-1]["slot_id"] = slots[0]["slot_id"]
+            elif corruption == "extra":
+                slots.append({"slot_id": 999, "translated_text": "多余"})
+            else:
+                slots[1]["translated_text"] = "[[N999]]嵌入标记"
+            return {"translations": [{"index": paragraph["index"], "slots": slots}]}
+        calls.append("body")
+        return {"blocks": [{"index": first["index"],
+                            "translated_text": "[[N999]]损坏[[/N999]]"}]}
+
+    translated = tr.translate_document(rows, "key", "Title", sender=sender)
+    assert calls == ["body", "recovery"]
+    assert tr.status(translated) == "failed"
+
+
+def test_structural_and_number_failure_keeps_valid_batch_sibling(config):
+    source = ('<p>Use <a href="/guide">the guide</a> today.</p>'
+              '<p>Version <a href="/version">12</a> remains current.</p>')
+    _, rows, _ = prepare(source)
+    calls = []
+
+    def sender(batch, key):
+        first = batch[0]
+        if first.get("_inline_recovery"):
+            calls.append("recovery")
+            paragraph, = first["recovery_context"]["paragraphs"]
+            return {"translations": [{"index": paragraph["index"], "slots": [
+                {"slot_id": slot["slot_id"],
+                 "translated_text": "13" if "12" in slot["source_text"] else "中文"}
+                for slot in paragraph["source_slots"]
+            ]}]}
+        calls.append("body")
+        responses = []
+        for row in batch:
+            if row["index"] == 1:
+                responses.append({"index": 1, "translated_text": "[[N0]]版本[[/N0]]"})
+            else:
+                responses.extend(_drafts([row])["blocks"])
+        return {"blocks": responses}
+
+    translated = tr.translate_document(rows, "key", "Title", sender=sender)
+    assert calls == ["body", "recovery"]
+    assert translated[0]["translated_marked"]
+    assert not translated[1].get("translated_marked")
+    assert tr.status(translated) == "partial"
+
+def test_inline_recovery_preserves_chinese_context_and_original_markup(config):
+    source = ('<p class="lead">We now analyze '
+              '<a href="/impact" title="impact">the direct '
+              '<em data-kind="term">impact</em></a> after measuring 12 units.</p>')
+    _, rows, _ = prepare(source)
+    calls = []
+
+    def sender(batch, key):
+        first = batch[0]
+        if first.get("_inline_recovery"):
+            calls.append("recovery")
+            paragraph, = first["recovery_context"]["paragraphs"]
+            assert [slot["linked"] for slot in paragraph["source_slots"]] == [False, True, True, False]
+            return {"translations": [{
+                "index": 0,
+                "slots": [
+                    {"slot_id": 0, "translated_text": "我们现在分析"},
+                    {"slot_id": 1, "translated_text": "直接"},
+                    {"slot_id": 2, "translated_text": "影响"},
+                    {"slot_id": 3, "translated_text": "，测量了 12 个单位后。"},
+                ],
+            }]}
+        calls.append("body")
+        return {"blocks": [{
+            "index": first["index"],
+            "translated_text": (
+                "[[N3]]，测量了 12 个单位后[[/N3]][[N0]]现在分析[[/N0]]"
+                "[[N1]]直接[[/N1]][[N2]]影响[[/N2]]"
+            ),
+        }]}
+
+    translated = tr.translate_document(rows, "key", "Impact", sender=sender)
+    assert calls == ["body", "recovery"]
+    assert tr.status(translated) == "done"
+    rendered = html.fragment_fromstring(render(source, translated), create_parent="div")
+    paragraph, = rendered.xpath("./p")
+    assert paragraph.get("class") == "lead"
+    link, = rendered.xpath(".//a")
+    emphasis, = rendered.xpath(".//em")
+    assert link.attrib == {"href": "/impact", "title": "impact"}
+    assert emphasis.get("data-kind") == "term"
+    assert "直接" in "".join(link.itertext()) and "影响" in "".join(emphasis.itertext())
+    assert render(source, translated) == (
+        '<p class="lead">我们现在分析<a href="/impact" title="impact">直接'
+        '<em data-kind="term">影响</em></a>，测量了 12 个单位后。</p>'
+    )
+
+
+def test_inline_recovery_is_bounded_for_near_complete_long_checkpoint(config):
+    content = "".join(
+        "<p>The result links <a href='/x'>details</a> clearly.</p>" for _ in range(138)
+    )
+    _, rows, _ = prepare(content)
+    for row in rows[:120]:
+        row["translated_marked"] = tr.SLOT.sub(
+            lambda match: f"[[N{match[1]}]]中文[[/N{match[1]}]]", row["marked_source"],
+        )
+        row["translated_text"] = "中文" * len(tr.SLOT.findall(row["marked_source"]))
+    calls = {"body": 0, "recovery": 0}
+
+    def sender(batch, key):
+        if batch[0].get("_inline_recovery"):
+            calls["recovery"] += 1
+            return {"translations": [{
+                "index": paragraph["index"],
+                "slots": [{"slot_id": slot["slot_id"], "translated_text": "中文"}
+                          for slot in paragraph["source_slots"]],
+            } for paragraph in batch[0]["recovery_context"]["paragraphs"]]}
+        calls["body"] += 1
+        return {"blocks": [{
+            "index": row["index"],
+            "translated_text": "[[N999]]损坏标记[[/N999]]",
+        } for row in batch]}
+
+    translated = tr.translate_document(rows, "key", "Long article", sender=sender)
+    assert calls["body"] == 1
+    assert calls["recovery"] == 1
+    assert sum(bool(row.get("translated_marked")) for row in translated) == 138
+    assert tr.status(translated) == "done"
+
+
+def test_translate_one_resumes_near_complete_checkpoint_with_inline_recovery(
+    db, config, monkeypatch,
+):
+    config.translation_prepass_enabled = False
+    config.translation_reflect_mode = "off"
+    content = "".join(
+        '<p>The result links <a href="/details" title="details">details</a> clearly.</p>'
+        for _ in range(138)
+    )
+    feed = Feed(feed_url="https://example.com/feed")
+    db.add(feed)
+    db.flush()
+    article = Article(feed_id=feed.id, dedupe_key="inline-recovery", title="Impact study",
+                      content_html=content, summary="Research summary")
+    db.add(article)
+    db.flush()
+    _, checkpoint, _ = prepare(content)
+    for row in checkpoint[:136]:
+        row["translated_marked"] = tr.SLOT.sub(
+            lambda match: f"[[N{match[1]}]]中文[[/N{match[1]}]]", row["marked_source"],
+        )
+        row["translated_text"] = tr.SLOT.sub("中文", row["translated_marked"])
+    article.translation = {
+        "fingerprint": tr.dom_fingerprint(content), "lang": "zh-CN",
+        "status": "partial", "blocks": checkpoint,
+    }
+    db.commit()
+    calls = {"title": 0, "body": 0, "recovery": 0}
+
+    def sender(batch, key):
+        first = batch[0]
+        if first.get("_title_batch"):
+            calls["title"] += 1
+            return {"titles": [{"index": row["index"], "title_zh": "影响研究"}
+                               for row in batch]}
+        if first.get("_inline_recovery"):
+            calls["recovery"] += 1
+            return {"translations": [{
+                "index": paragraph["index"],
+                "slots": [{"slot_id": slot["slot_id"], "translated_text": "中文"}
+                          for slot in paragraph["source_slots"]],
+            } for paragraph in first["recovery_context"]["paragraphs"]]}
+        calls["body"] += 1
+        return {"blocks": [{
+            "index": row["index"], "translated_text": "[[N999]]结构损坏[[/N999]]",
+        } for row in batch]}
+
+    monkeypatch.setattr(tr, "limited_request", sender)
+    assert tr.translate_one(article.id, "key") == "done"
+    db.refresh(article)
+    assert calls == {"title": 0, "body": 1, "recovery": 1}
+    assert article.translation["status"] == "done"
+    assert article.content_html_zh.count('href="/details"') == 138
+    assert 'title="details"' in article.content_html_zh
+    assert tr.dom_fingerprint(article.content_html) == article.translation["fingerprint"]
+
+
+def test_translate_one_preserves_successes_when_recovery_budget_exhausts_then_resumes(
+    db, config, monkeypatch,
+):
+    config.translation_prepass_enabled = False
+    config.translation_reflect_mode = "off"
+    content = ('<p>The researchers compare system behavior and record the first result.</p>'
+               '<p>Middle <a href="/middle">linked text</a> continues for the research team.</p>'
+               '<p>Last <a href="/last">linked text</a> continues with the final result.</p>')
+    feed = Feed(feed_url="https://example.com/feed")
+    db.add(feed)
+    db.flush()
+    article = Article(feed_id=feed.id, dedupe_key="inline-resume", title="Title",
+                      content_html=content, summary="Research summary")
+    db.add(article)
+    db.flush()
+    _, checkpoint, _ = prepare(content)
+    checkpoint[0]["translated_marked"] = "[[N0]]已完成。[[/N0]]"
+    checkpoint[0]["translated_text"] = "已完成。"
+    article.translation = {
+        "fingerprint": tr.dom_fingerprint(content), "lang": "zh-CN",
+        "status": "partial", "blocks": checkpoint,
+    }
+    db.commit()
+    calls = []
+    interrupt = True
+
+    def sender(batch, key):
+        nonlocal interrupt
+        first = batch[0]
+        if first.get("_inline_recovery"):
+            calls.append("recovery")
+            if interrupt:
+                interrupt = False
+                raise tr.BudgetExceeded()
+            pytest.fail("completed source blocks should not request recovery on resume")
+        calls.append("body")
+        response = []
+        for row in batch:
+            if row["index"] == 2 and interrupt:
+                translated = "[[N999]]damaged[[/N999]]"
+            else:
+                translated = tr.SLOT.sub(
+                    lambda match: f"[[N{match[1]}]]中文[[/N{match[1]}]]", row["source_text"],
+                )
+            response.append({"index": row["index"], "translated_text": translated})
+        return {"blocks": response}
+
+    monkeypatch.setattr(tr, "limited_request", sender)
+    assert tr.translate_one(article.id, "key") == "partial"
+    db.refresh(article)
+    saved = article.translation["blocks"]
+    assert saved[0]["translated_text"] == "已完成。"
+    assert saved[1]["translated_text"] == "中文中文中文"
+    assert not saved[2].get("translated_marked")
+    assert calls == ["body", "recovery"]
+
+    assert tr.translate_one(article.id, "key") == "done"
+    db.refresh(article)
+    assert calls == ["body", "recovery", "body"]
+    assert article.content_html_zh.count("href=") == 2
+
+
+@pytest.mark.parametrize("failure", [
+    URLError("provider unavailable"),
+    TimeoutError("provider timeout"),
+    tr.ProviderResponseError("provider refusal"),
+])
+def test_translate_one_persists_prior_batches_after_terminal_provider_error(
+    db, config, monkeypatch, failure,
+):
+    config.translation_batch_chars = 1000
+    config.translation_prepass_enabled = False
+    config.translation_reflect_mode = "off"
+    paragraph = "The researchers explain how the system works and why its results matter. " * 5
+    content = "".join(f"<p>{paragraph}</p>" for _ in range(3))
+    feed = Feed(feed_url="https://example.com/feed")
+    db.add(feed)
+    db.flush()
+    article = Article(feed_id=feed.id, dedupe_key="transport-resume", title="Title",
+                      content_html=content, summary="Research summary")
+    db.add(article)
+    db.commit()
+    calls = []
+    terminal = True
+
+    def sender(batch, key):
+        nonlocal terminal
+        calls.append([row["index"] for row in batch])
+        if terminal and len(calls) == 2:
+            terminal = False
+            raise failure
+        return _drafts(batch)
+
+    monkeypatch.setattr(tr, "limited_request", sender)
+    assert tr.translate_one(article.id, "key") == "partial"
+    db.refresh(article)
+    saved = article.translation["blocks"]
+    assert saved[0].get("translated_marked")
+    assert saved[1].get("translated_marked")
+    assert not saved[2].get("translated_marked")
+    assert calls == [[0, 1], [2]]
+
+    calls.clear()
+    assert tr.translate_one(article.id, "key") == "done"
+    db.refresh(article)
+    assert calls == [[2]]
+
+
+@pytest.mark.parametrize("failure", [
+    HTTPError("https://gateway.example", 429, "rate limited", None, None),
+    TimeoutError("provider timeout"),
+    tr.ProviderResponseError("refusal"),
+])
+def test_provider_failures_never_trigger_inline_recovery(config, monkeypatch, failure):
+    _, rows, _ = prepare("<p>Outside <a href='/x'>linked text</a> inside.</p>")
+    calls = []
+    monkeypatch.setattr(tr.time, "sleep", lambda _: None)
+
+    def sender(batch, key):
+        calls.append("recovery" if batch[0].get("_inline_recovery") else "body")
+        raise failure
+
+    translated = tr.translate_document(rows, "key", "Title", sender=sender)
+    expected_body_calls = 1 if isinstance(failure, tr.ProviderResponseError) else 3
+    assert calls == ["body"] * expected_body_calls
+    assert "recovery" not in calls
+    assert tr.status(translated) == "failed"
+
+
+def test_mixed_provider_failure_history_disables_structural_recovery(config, monkeypatch):
+    _, rows, _ = prepare("<p>Outside <a href='/x'>linked text</a> inside.</p>")
+    calls = []
+    monkeypatch.setattr(tr.time, "sleep", lambda _: None)
+
+    def sender(batch, key):
+        if batch[0].get("_inline_recovery"):
+            calls.append("recovery")
+            return {"patches": []}
+        calls.append("body")
+        if len(calls) == 1:
+            raise TimeoutError("provider timeout")
+        return {"blocks": [{
+            "index": batch[0]["index"],
+            "translated_text": "[[N99]]结构损坏[[/N99]]",
+        }]}
+
+    translated = tr.translate_document(rows, "key", "Title", sender=sender)
+    assert calls == ["body", "body"]
+    assert tr.status(translated) == "failed"
+
+
+def test_limited_request_rate_limit_is_not_retried_by_document_harness(config, monkeypatch):
+    _, rows, _ = prepare("<p>Outside <a href='/x'>linked text</a> inside.</p>")
+    requests = []
+
+    def limited_sender(batch, key):
+        requests.append(batch)
+        raise HTTPError("https://gateway.example", 429, "rate limited", None, None)
+
+    monkeypatch.setattr(tr, "budgeted_request", limited_sender)
+    monkeypatch.setattr(tr, "backoff_sleep", lambda _: None)
+    translated = tr.translate_document(rows, "key", "Title", sender=tr.limited_request)
+    assert len(requests) == 6
+    assert tr.status(translated) == "failed"
+
+
+@pytest.mark.parametrize("failure", [
+    HTTPError("https://gateway.example", 429, "rate limited", None, None),
+    TimeoutError("provider timeout"),
+])
+def test_limited_body_transport_history_fuses_later_structural_recovery(
+    config, monkeypatch, failure,
+):
+    _, rows, _ = prepare("<p>Before <a href='/x'>linked words</a> after.</p>")
+    dispatches = []
+    monkeypatch.setattr(tr, "backoff_sleep", lambda _: None)
+
+    def budgeted(batch, key):
+        first = batch[0]
+        dispatches.append("recovery" if first.get("_inline_recovery") else "body")
+        if len(dispatches) == 1:
+            raise failure
+        return {"blocks": [{
+            "index": row["index"], "translated_text": "[[N999]]坏标记[[/N999]]",
+        } for row in batch]}
+
+    monkeypatch.setattr(tr, "budgeted_request", budgeted)
+    translated = tr.translate_document(rows, "key", "Title", sender=tr.limited_request)
+    assert dispatches == ["body", "body"]
+    assert tr.status(translated) == "failed"
+
+
+@pytest.mark.parametrize("failure", [
+    HTTPError("https://gateway.example", 429, "rate limited", None, None),
+    TimeoutError("provider timeout"),
+])
+def test_limited_recovery_has_one_gated_provider_dispatch(config, monkeypatch, failure):
+    _, rows, _ = prepare("<p>Before <a href='/x'>linked words</a> after.</p>")
+    dispatches = []
+    monkeypatch.setattr(tr, "backoff_sleep", lambda _: None)
+
+    def budgeted(batch, key):
+        first = batch[0]
+        dispatches.append("recovery" if first.get("_inline_recovery") else "body")
+        if first.get("_inline_recovery"):
+            raise failure
+        return {"blocks": [{
+            "index": row["index"], "translated_text": "[[N999]]坏标记[[/N999]]",
+        } for row in batch]}
+
+    monkeypatch.setattr(tr, "budgeted_request", budgeted)
+    translated = tr.translate_document(rows, "key", "Title", sender=tr.limited_request)
+    assert dispatches == ["body", "recovery"]
+    assert tr.status(translated) == "failed"
+
+
+def test_prepass_transport_failure_fuses_later_inline_recovery(config, monkeypatch):
+    config.translation_prepass_min_chars = 0
+    config.translation_reflect_mode = "off"
+    _, rows, _ = prepare("<p>Before <a href='/x'>linked words</a> after.</p>")
+    dispatches = []
+    monkeypatch.setattr(tr, "backoff_sleep", lambda _: None)
+
+    def budgeted(batch, key):
+        first = batch[0]
+        kind = "prepass" if first.get("_article_brief") else (
+            "recovery" if first.get("_inline_recovery") else "body"
+        )
+        dispatches.append(kind)
+        if kind == "prepass" and dispatches.count("prepass") == 1:
+            raise HTTPError("https://gateway.example", 429, "rate limited", None, None)
+        if kind == "prepass":
+            return {"register_and_tone": "研究稿", "glossary": []}
+        if kind == "recovery":
+            return {"translations": []}
+        return {"blocks": [{
+            "index": row["index"], "translated_text": "[[N999]]损坏[[/N999]]",
+        } for row in batch]}
+
+    monkeypatch.setattr(tr, "budgeted_request", budgeted)
+    translated = tr.translate_document(
+        rows, "key", "Title", sender=tr.limited_request, enable_prepass=True,
+    )
+    assert dispatches == ["prepass", "prepass", "body"]
+    assert tr.status(translated) == "failed"
 
 
 def test_linked_slot_metadata_survives_harness_serialization(config):
@@ -380,6 +898,59 @@ def test_incomplete_anthropic_responses_still_report_usage(config, monkeypatch, 
     with pytest.raises(ValueError, match="incomplete response"):
         tr.request_batch_haiku([{"index": 0, "source_text": "Hello"}], None, usage.append)
     assert usage == [{"provider": "anthropic", "output_tokens": 100}]
+
+
+def test_anthropic_refusal_wins_over_tool_data(config, monkeypatch):
+    monkeypatch.setattr(tr, "anthropic_credentials", lambda: ("test-key", "https://gateway.example"))
+    monkeypatch.setattr(tr, "urlopen", lambda *a, **k: io.BytesIO(json.dumps({
+        "stop_reason": "refusal",
+        "content": [{"type": "tool_use", "name": "submit_translations",
+                     "input": {"blocks": [{"index": 0, "translated_text": "中文"}]}}],
+    }).encode()))
+    with pytest.raises(tr.ProviderResponseError, match="provider refusal"):
+        tr.request_batch_haiku([{"index": 0, "source_text": "Hello"}], None)
+
+
+def test_haiku_cli_timeout_is_a_provider_failure(config, monkeypatch):
+    import subprocess
+
+    config.haiku_transport = "cli"
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired("claude", 300)
+
+    monkeypatch.setattr(tr.subprocess, "run", timeout)
+    with pytest.raises(tr.ProviderResponseError, match="CLI timeout"):
+        tr.request_batch_haiku([{"index": 0, "source_text": "Hello"}], "claude-cli")
+
+
+def test_haiku_cli_inline_recovery_uses_plain_structured_slots(config, monkeypatch):
+    import subprocess
+
+    config.haiku_transport = "cli"
+    recovery_context = {"paragraphs": [{
+        "index": 4, "paragraph": "Read <guide> today.",
+        "source_slots": [{"slot_id": 2, "source_text": "Read ", "linked": False}],
+    }]}
+    output = {"translations": [{"index": 4, "slots": [
+        {"slot_id": 2, "translated_text": "阅读"},
+    ]}]}
+    calls = []
+
+    def respond(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return subprocess.CompletedProcess(
+            argv, 0,
+            stdout=json.dumps({"result": json.dumps(output, ensure_ascii=False),
+                               "stop_reason": "end_turn"}),
+        )
+
+    monkeypatch.setattr(tr.subprocess, "run", respond)
+    batch = [{"_inline_recovery": True, "recovery_context": recovery_context}]
+    assert tr.request_batch_haiku(batch, "claude-cli") == output
+    argv, kwargs = calls[0]
+    assert "submit_inline_recovery" in argv[argv.index("--system-prompt") + 1]
+    assert json.loads(kwargs["input"]) == recovery_context
 
 
 def test_default_effort_and_batch_override_apply_to_the_right_stage(config, monkeypatch):

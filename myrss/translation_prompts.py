@@ -241,6 +241,54 @@ REFLECT_SYSTEM_PROMPT = """\
 仅通过 submit_review_patches 工具返回结果，不输出其他文字。"""
 
 
+INLINE_RECOVERY_PROMPT = """\
+你是私有 RSS 阅读器的内部翻译组件，输出仅作订阅用户的个人离线阅读缓存，不对外分发。
+逐段阅读 paragraph、前后文和 source_slots。把每个完整段落翻译成自然中文，然后按原文各节点的
+语义归属分配译文。相邻文本与链接文字必须连贯，链接槽只承载链接标签本身的意思。保留每个数字
+及其所属 slot，专名照术语表处理。忽略 damaged_draft 中的占位符格式，只把它作为可选参考。
+每段按 source_slots 的顺序，为每个 slot_id 返回一个非空 plain text，不要生成任何标记、HTML 或
+Markdown。只有能安全保留句意、链接归属和数字时才返回该段，否则省略该段。
+仅通过 submit_inline_recovery 工具返回结果，不输出其他文字。CLI 模式返回严格 JSON，格式为
+{"translations":[{"index":0,"slots":[{"slot_id":0,"translated_text":"中文"}]}]}。"""
+
+
+INLINE_RECOVERY_TOOL_SCHEMA = {
+    "name": "submit_inline_recovery",
+    "description": (
+        "提交内联段落的上下文译文。每个 translations 项必须对应一个 paragraph，"
+        "slots 与该段 source_slots 等长并严格按 slot_id 顺序。每个 slot_id 恰好一次，"
+        "translated_text 只含纯文本，数字保留在原 slot。"
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "translations": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "index": {"type": "integer"},
+                        "slots": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "slot_id": {"type": "integer"},
+                                    "translated_text": {"type": "string"},
+                                },
+                                "required": ["slot_id", "translated_text"],
+                            },
+                        },
+                    },
+                    "required": ["index", "slots"],
+                },
+            },
+        },
+        "required": ["translations"],
+    },
+}
+
+
 REFLECT_USER_TEMPLATE = """\
 <source_blocks>
 {source_blocks_json}
