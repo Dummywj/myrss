@@ -12,10 +12,6 @@ BLOCKS = {"p", "li", "blockquote", "figcaption", "td", "th", "caption",
 MARKER = re.compile(r"\[\[(/?)N(\d+)\]\]")
 
 
-class StructureValidationError(ValueError):
-    """A translated block changed the source text-node marker structure."""
-
-
 def fingerprint(content):
     return hashlib.sha256(("zh-dom-v1:" + (content or "")).encode()).hexdigest()
 
@@ -30,7 +26,6 @@ def prepare(content):
     root = html.fragment_fromstring(content or "", create_parent="div")
     groups = []
     slots = []
-    linked_slots = set()
     # XPath text() returns text and tails in reading order, including comment tails.
     for text_node in root.xpath(".//text()"):
         node = text_node.getparent()
@@ -52,8 +47,6 @@ def prepare(content):
         for piece in pieces:
             ident = len(slots)
             slots.append((node, attribute, piece))
-            if any(a.tag == "a" for a in ancestry):
-                linked_slots.add(ident)
             groups[-1][1].append((ident, piece))
     rows = []
     for owner, entries in groups:
@@ -62,42 +55,34 @@ def prepare(content):
             segment = f"[[N{ident}]]{value}[[/N{ident}]]"
             if marked and len(marked) + len(segment) > 6000:
                 rows.append({"index": len(rows), "source_text": plain,
-                             "marked_source": marked, "translated_text": None,
-                             "linked_slots": [ident for ident, _ in entries
-                                              if ident in linked_slots
-                                              and f"[[N{ident}]]" in marked]})
+                             "marked_source": marked, "translated_text": None})
                 marked, plain = "", ""
             marked += segment
             plain += value
         if marked:
             rows.append({"index": len(rows), "source_text": plain,
-                         "marked_source": marked, "translated_text": None,
-                         "linked_slots": [ident for ident, _ in entries
-                                          if ident in linked_slots
-                                          and f"[[N{ident}]]" in marked]})
+                         "marked_source": marked, "translated_text": None})
         owner.set("data-block-index", str(len(rows) - 1))
     return root, rows, slots
 
 
-def validate_markers(source, translated, linked_slots=()):
+def validate_markers(source, translated):
     expected = MARKER.findall(source)
     if MARKER.findall(translated) != expected:
-        raise StructureValidationError("damaged or reordered text placeholders")
+        raise ValueError("damaged or reordered text placeholders")
     pattern = r"\[\[N(\d+)\]\](.*?)\[\[/N\1\]\]"
     matches = list(re.finditer(pattern, translated, re.S))
     if re.sub(pattern, "", translated, flags=re.S).strip():
-        raise StructureValidationError("text outside placeholders")
-    linked_slots = set(linked_slots)
+        raise ValueError("text outside placeholders")
     for match in matches:
         original = re.search(r"\[\[N" + match[1] + r"\]\](.*?)\[\[/N" + match[1]
                              + r"\]\]", source, re.S)[1]
         # Chinese often absorbs a leading "The"/"A" into the next slot; tolerate that only
         # for short fragments while the block as a whole still carries translated text.
-        absorbed = (int(match[1]) not in linked_slots
-                    and original.strip().lower() in {"the", "a", "an"}
+        absorbed = (original.strip().lower() in {"the", "a", "an"}
                     and any(m[2].strip() for m in matches))
         if original.strip() and not match[2].strip() and not absorbed:
-            raise StructureValidationError("missing translated text node")
+            raise ValueError("missing translated text node")
     return {int(m[1]): m[2] for m in matches}
 
 

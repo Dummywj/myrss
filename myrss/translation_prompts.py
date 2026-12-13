@@ -32,8 +32,7 @@ PROPER_NOUNS_PROMPT = """Proper nouns: keep the original English form for names 
 
 SYSTEM_PROMPT = (
         'Translate a contiguous article section into natural, fluent Simplified Chinese prose. '
-        'Use the article title, previous_context (preceding source text), and previous_zh '
-        '(preceding Chinese translation) for meaning and consistent terminology. '
+        'Use the article title and previous context for meaning and consistent terminology. '
         'Read the whole section before writing. Restructure adjacent clauses across text slots '
         'into idiomatic Chinese while keeping marker order. Avoid English grammatical '
         'calques, unnecessary pronouns and mechanical literal wording. Use cohesive, '
@@ -41,9 +40,6 @@ SYSTEM_PROMPT = (
         'Put exactly one space between CJK characters and adjacent Latin letters or digits '
         '(for example, 使用 AI 工具 and 3000 美元), including across slot markers. '
         'Preserve URLs and code unchanged. '
-        'Preserve every number in its block, including version separators. Numbers may move '
-        'between adjacent prose slots for natural word order. For any linked_slots, keep '
-        'each link label and its numbers in the original slot, with surrounding prose outside. '
         'For example, [[N0]]This keeps the [[/N0]][[N1]]reading experience[[/N1]]'
         '[[N2]] fast and predictable.[[/N2]] should become '
         '[[N0]]这样，[[/N0]][[N1]]阅读体验[[/N1]][[N2]]就能保持流畅稳定。[[/N2]]。 '
@@ -145,18 +141,12 @@ BATCH_TRANSLATE_SYSTEM_PROMPT = """\
 示例——原文 "In every technological revolution, there is a moment when the government starts paying attention"
 错误译法：「在每一次技术革命中，总会有一个时刻让政府觉醒并开始关注」
 正确译法：「每场技术革命都会走到政府开始高度关注的节点」
-结合完整句子、文章主题和搭配判断词义，不要把相邻单词机械拼成固定术语；多义词按当前语境翻译，书名优先采用公认的官方中文名。
 
 ## 术语规范
 - AI、GPU、CPU、API、LLM、HBM、FP8、FLOPs、SDK 等技术缩写保留英文。
 - 人名/机构名/芯片代号按 <article_brief> 术语表处理，全篇锁死，不得自行改动。
 - CJK 与相邻英文/数字之间加一个半角空格（使用 AI 工具、3000 美元、HBM3e 容量）。
-- URL、代码片段和阿拉伯数字逐项保留，不能改成中文数字、遗漏或重复；倍、百分比等单位可按中文习惯表达。版本号中的数字及分隔点保持原样。
-- 跨 batch 翻译时，先读 previous_source 与 previous_zh。用它们消解代词、缩写和术语指代，不要把前文内容再次译入当前段落。
-
-## 完整性与链接
-- 每个 block 都要完整翻译，保留原有因果、条件、否定、比较、数量和句子顺序。列表逐项对应，不合并、遗漏或重复条目。
-- 输入 block 若带 linked_slots，列出的标记对应链接文字。只根据该标记内的原文翻译链接标签，不把相邻文本的意思移进或移出链接标签；链接目标仍由原网页保留。
+- URL、代码片段、数字原样保留，不翻译、不删改。
 
 ## 占位符规则（严格执行，零容忍）
 每个文本块含若干 [[N数字]]…[[/N数字]] 标记对，对应原始 HTML 的文本节点。
@@ -164,8 +154,7 @@ BATCH_TRANSLATE_SYSTEM_PROMPT = """\
 1. 每对标记原样保留，顺序与源文完全一致，不遗漏，不新增。
 2. 译文全部写在标记内部，标记外不得有任何字符（包括空格、标点）。
 3. 允许跨相邻标记重组以获得地道中文；不允许合并或拆分标记对。
-4. 每个标记内必须有非空内容（短功能词如 "the" 允许吸收进相邻标记）。若输入含 linked_slots，则链接标记内不得吸收相邻标记的实义内容。
-5. 阿拉伯数字在同一 block 内逐项保留，可随中文语序在相邻普通槽之间移动。链接标签中的数字保留在所属链接槽。单位可自然翻译，版本号保持原样。
+4. 每个标记内必须有非空内容（短功能词如 "the" 允许吸收进相邻标记）。
 
 示例：
   源文：[[N0]]This keeps the [[/N0]][[N1]]reading experience[[/N1]][[N2]] fast and predictable.[[/N2]]
@@ -199,7 +188,6 @@ BATCH_TRANSLATE_TOOL_SCHEMA = {
         "blocks 数组长度和 index 值必须与输入完全一致，不遗漏，不新增。"
         "translated_text：含完整 [[N…]] 标记的译文字符串；"
         "标记顺序与源文一致；标记外无任何字符；每个标记内有非空内容。"
-        "同一 block 的阿拉伯数字逐项保留，版本号原样保留。linked_slots 内保留原链接标签及其数字。"
     ),
     "input_schema": {
         "type": "object",
@@ -239,60 +227,9 @@ REFLECT_SYSTEM_PROMPT = """\
 3. 占位符或数字错误（标记顺序错乱、数字改变）
 4. 严重翻译腔（读起来明显像机器逐词映射）
 
-保留每段的标记顺序和全部数字。数字可随语序在相邻普通槽之间移动。linked_slots 内保留对应
-链接标签及其数字，周围语义留在链接外。
 判断标准从严：已准确自然的段落绝不返回，不因风格偏好无谓改写。
 无问题时返回空 patches 数组。
 仅通过 submit_review_patches 工具返回结果，不输出其他文字。"""
-
-
-INLINE_RECOVERY_PROMPT = """\
-你是私有 RSS 阅读器的内部翻译组件，输出仅作订阅用户的个人离线阅读缓存，不对外分发。
-逐段阅读 paragraph、前后文和 source_slots。把每个完整段落翻译成自然中文，然后按原文各节点的
-语义归属分配译文。相邻文本与链接文字必须连贯，链接槽只承载链接标签本身的意思及数字。逐项保留
-每段数字，包括版本号的分隔点。数字可随语序在相邻普通槽之间移动。专名照术语表处理。
-忽略 damaged_draft 中的占位符格式，只把它作为可选参考。
-每段按 source_slots 的顺序，为每个 slot_id 返回一个非空 plain text，不要生成任何标记、HTML 或
-Markdown。只有能安全保留句意、链接归属和数字时才返回该段，否则省略该段。
-仅通过 submit_inline_recovery 工具返回结果，不输出其他文字。CLI 模式返回严格 JSON，格式为
-{"translations":[{"index":0,"slots":[{"slot_id":0,"translated_text":"中文"}]}]}。"""
-
-
-INLINE_RECOVERY_TOOL_SCHEMA = {
-    "name": "submit_inline_recovery",
-    "description": (
-        "提交内联段落的上下文译文。每个 translations 项必须对应一个 paragraph，"
-        "slots 与该段 source_slots 等长并严格按 slot_id 顺序。每个 slot_id 恰好一次，"
-        "translated_text 只含纯文本，逐项保留段落中的数字，链接槽保留所属链接标签及数字。"
-    ),
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "translations": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "index": {"type": "integer"},
-                        "slots": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "slot_id": {"type": "integer"},
-                                    "translated_text": {"type": "string"},
-                                },
-                                "required": ["slot_id", "translated_text"],
-                            },
-                        },
-                    },
-                    "required": ["index", "slots"],
-                },
-            },
-        },
-        "required": ["translations"],
-    },
-}
 
 
 REFLECT_USER_TEMPLATE = """\
