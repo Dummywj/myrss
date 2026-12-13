@@ -12,8 +12,6 @@ from sqlalchemy.orm import Session
 from myrss.auth import digest
 from myrss.db import engine
 from myrss.models import ApiToken, User, now
-from myrss.translation_replay import add_parser as add_replay_parser
-from myrss.translation_replay import dispatch as replay_dispatch
 
 
 def run_column(args):
@@ -46,21 +44,6 @@ def run_column(args):
             )
         db.commit()
         return result
-
-
-def format_check_report(report):
-    lines = [f"{report['id']}  {report['title']}",
-             f"status={report['status']}  blocks={report['blocks']}  translated={report['translated']}  "
-             f"blocking={report['blocking_count']}  warnings={report['warning_count']}  "
-             f"plain_text={len(report['plain_text_blocks'])}"]
-    if report["untranslated"]:
-        lines.append(f"untranslated blocks: {report['untranslated']}")
-    if report["plain_text_blocks"]:
-        lines.append(f"plain-text blocks: {report['plain_text_blocks']}")
-    for block, issues in report["issues"].items():
-        for issue in issues:
-            lines.append(f"  block {block}  [{issue['level']}] {issue['check']}: {issue['detail']}")
-    return "\n".join(lines)
 
 
 def main():
@@ -118,16 +101,6 @@ def main():
     related_mode.add_argument("--dry-run", action="store_true")
     related_mode.add_argument("--apply", action="store_true")
     related.add_argument("--backup-path")
-    check = commands.add_parser("translation-check", help="Admin: run translation checks over a stored article")
-    check.add_argument("--article", required=True)
-    check.add_argument("--json", action="store_true")
-    review = commands.add_parser(
-        "translation-review", help="Admin: list articles needing translation review (read-only)")
-    review.add_argument("--limit", type=int, default=50)
-    review.add_argument("--warn-threshold", type=int, default=10,
-                        help="Also list translated articles with more warnings than this")
-    review.add_argument("--json", action="store_true")
-    replay = add_replay_parser(commands)
     retranslate = commands.add_parser("translation-redo", help="Admin: discard and redo translation of given articles")
     retranslate.add_argument("articles", nargs="+")
     retranslate.add_argument("--backup-dir", required=True)
@@ -282,35 +255,6 @@ def main():
             parser.error(str(exc))
         print(json.dumps(result, ensure_ascii=False))
         return
-    if args.command == "translation-check":
-        from myrss.translation import check_article
-
-        try:
-            report = check_article(args.article)
-        except LookupError as exc:
-            parser.error(str(exc))
-        if args.json:
-            print(json.dumps(report, ensure_ascii=False))
-        else:
-            print(format_check_report(report))
-        return
-    if args.command == "translation-review":
-        from myrss.translation import review_articles
-
-        if args.limit < 1:
-            parser.error("--limit must be positive")
-        rows = review_articles(args.limit, args.warn_threshold)
-        if args.json:
-            print(json.dumps(rows, ensure_ascii=False))
-        else:
-            for row in rows:
-                print(f"{row['id']}  {row['status']:<8}  warnings={row['warnings']:<3} "
-                      f"plain={row['plain_text_blocks']:<3} untranslated={row['untranslated']:<3} "
-                      f"{row['title']}")
-            print(f"{len(rows)} article(s)")
-        return
-    if args.command == "translation-replay":
-        sys.exit(replay_dispatch(args, replay))
     if args.command == "translation-redo":
         from myrss.translation import redo
 

@@ -1,6 +1,5 @@
 """Bounded, cached translation; never invoked by reads or manual refresh."""
 
-import contextvars
 import hashlib
 import json
 import logging
@@ -36,18 +35,6 @@ from myrss.models import (
     TranslationRun,
 )
 from myrss.schedule import latest_slot
-from myrss.translation_checks import (
-    SLOT as SLOT,
-)
-from myrss.translation_checks import (
-    absorb_outside as absorb_outside,
-)
-from myrss.translation_checks import (
-    blocking,
-    blocks_report,
-    run_block_checks,
-    run_checks,
-)
 from myrss.translation_dom import MARKER, prepare, render, validate_markers
 from myrss.translation_dom import fingerprint as dom_fingerprint
 from myrss.translation_prompts import (
@@ -60,9 +47,6 @@ from myrss.translation_prompts import (
     BATCH_TRANSLATE_TOOL_SCHEMA,
     BATCH_TRANSLATE_USER_TEMPLATE,
     GITHUB_DIGEST_TOOL_SCHEMA,
-    PLAIN_BLOCK_SYSTEM_PROMPT,
-    PLAIN_BLOCK_TOOL_SCHEMA,
-    PLAIN_BLOCK_USER_TEMPLATE,
     PREPASS_SYSTEM_PROMPT,
     PREPASS_TOOL_SCHEMA,
     PREPASS_USER_TEMPLATE,
@@ -424,9 +408,6 @@ def request_data(batch):
         return {"summaries": [{"index": b["index"], "summary": b["source_text"]} for b in batch]}
     if batch and batch[0].get("_title_batch"):
         return {"titles": [{"index": b["index"], "title": b["source_text"]} for b in batch]}
-    if batch and batch[0].get("_plain_block"):
-        return {"article_title": batch[0].get("article_title", ""),
-                "previous_zh": batch[0].get("previous_zh", ""), "text": batch[0]["source_text"]}
     data = {"blocks": [{"index": b["index"], "source_text": b["source_text"]} for b in batch]}
     if batch and "article_title" in batch[0]:
         data.update(article_title=batch[0]["article_title"],
@@ -447,8 +428,7 @@ def request_batch(batch, key, usage_callback=None):
                 HAIKU_PREAMBLE + SUMMARY_PROMPT if batch and batch[0].get("_summary_batch") else
                 HAIKU_PREAMBLE + GITHUB_DIGEST_PROMPT if batch and batch[0].get("_github_digest") else
                 HAIKU_PREAMBLE + TITLE_PROMPT
-                if batch and batch[0].get("_title_batch") else
-                PLAIN_BLOCK_JSON_PROMPT if batch and batch[0].get("_plain_block") else SYSTEM_PROMPT)},
+                if batch and batch[0].get("_title_batch") else SYSTEM_PROMPT)},
             {"role": "user", "content": json.dumps(request_data(batch), ensure_ascii=False)},
         ],
     }
@@ -467,10 +447,6 @@ def request_batch(batch, key, usage_callback=None):
     return json.loads(choice["message"]["content"])
 
 
-PLAIN_BLOCK_JSON_PROMPT = (
-    PLAIN_BLOCK_SYSTEM_PROMPT.rsplit("\n\n", 1)[0]
-    + '\n\n仅返回 JSON：{"translated_text":"中文译文"}，不含其他字段。')
-
 _ANTHROPIC_TASKS = {
     "_article_brief": (PREPASS_SYSTEM_PROMPT, PREPASS_TOOL_SCHEMA, 4096, "translation_thinking_effort"),
     "_review_patch": (REFLECT_SYSTEM_PROMPT, REFLECT_TOOL_SCHEMA, 8192, "translation_thinking_effort"),
@@ -479,9 +455,6 @@ _ANTHROPIC_TASKS = {
     "_ai_summary": (AI_SUMMARY_PROMPT, AI_SUMMARY_TOOL_SCHEMA, 4096, "translation_thinking_effort"),
     "_github_digest": (
         HAIKU_PREAMBLE + GITHUB_DIGEST_PROMPT, GITHUB_DIGEST_TOOL_SCHEMA, 8192, "translation_thinking_effort",
-    ),
-    "_plain_block": (
-        PLAIN_BLOCK_SYSTEM_PROMPT, PLAIN_BLOCK_TOOL_SCHEMA, 8192, "translation_batch_thinking_effort",
     ),
     "_body": (
         BATCH_TRANSLATE_SYSTEM_PROMPT, BATCH_TRANSLATE_TOOL_SCHEMA, 12000, "translation_batch_thinking_effort",
@@ -506,19 +479,13 @@ def _anthropic_user_content(task, batch, first):
                 {"type": "text", "text": brief, "cache_control": {"type": "ephemeral"}},
                 {"type": "text", "text": user_text},
             ]
-    elif task in {"_body", "_plain_block"}:
+    elif task == "_body":
         previous = first.get("previous_zh", "")
         previous_context_block = f"<previous_zh>\n{escape(previous, quote=False)}\n</previous_zh>\n" if previous else ""
-        if task == "_plain_block":
-            user_text = PLAIN_BLOCK_USER_TEMPLATE.format(
-                previous_context_block=previous_context_block,
-                text=json.dumps(first["source_text"], ensure_ascii=False),
-            )
-        else:
-            user_text = BATCH_TRANSLATE_USER_TEMPLATE.format(
-                previous_context_block=previous_context_block,
-                blocks_json=json.dumps(request_data(batch)["blocks"], ensure_ascii=False),
-            )
+        user_text = BATCH_TRANSLATE_USER_TEMPLATE.format(
+            previous_context_block=previous_context_block,
+            blocks_json=json.dumps(request_data(batch)["blocks"], ensure_ascii=False),
+        )
         if brief := first.get("article_brief"):
             return [
                 {"type": "text", "text": brief, "cache_control": {"type": "ephemeral"}},
@@ -596,9 +563,7 @@ def _request_batch_haiku_cli(batch, key, usage_callback=None):
              AI_SUMMARY_PROMPT if batch and batch[0].get("_ai_summary") else
              HAIKU_PREAMBLE + GITHUB_DIGEST_PROMPT if batch and batch[0].get("_github_digest") else
              SUMMARY_PROMPT if batch and batch[0].get("_summary_batch") else
-             TITLE_PROMPT if batch and batch[0].get("_title_batch") else
-             HAIKU_PREAMBLE + PLAIN_BLOCK_JSON_PROMPT if batch and batch[0].get("_plain_block") else
-             HAIKU_PREAMBLE + SYSTEM_PROMPT)],
+             TITLE_PROMPT if batch and batch[0].get("_title_batch") else HAIKU_PREAMBLE + SYSTEM_PROMPT)],
         input=json.dumps(request_data(batch), ensure_ascii=False),
         capture_output=True, text=True, timeout=300, check=False,
     )
@@ -613,15 +578,39 @@ def _request_batch_haiku_cli(batch, key, usage_callback=None):
     return json.loads(text_)
 
 
-def validate(value, batch, warnings=None):
-    """Raise ValueError on envelope problems or blocking issues; warning-level issues are
-    appended to ``warnings`` (when given) and never reject the translation."""
+SLOT = re.compile(r"\[\[N(\d+)\]\](.*?)\[\[/N\1\]\]", re.S)
+
+
+def absorb_outside(translated):
+    """Chinese often needs a word after the last slot ("...由 X 提供"); fold stray text into the
+    nearest slot so nothing is lost and order is kept. Fully slot-free text is left as is."""
+    found = list(SLOT.finditer(translated))
+    if not found:
+        return translated
+    pieces, cursor = [], 0
+    for i, match in enumerate(found):
+        lead = translated[cursor:match.start()]
+        body = match.group(2)
+        if lead.strip():
+            body = lead + body if i == 0 else body
+            if i > 0:
+                pieces[-1] = pieces[-1].replace(f"[[/N{found[i - 1].group(1)}]]",
+                                                lead + f"[[/N{found[i - 1].group(1)}]]")
+        pieces.append(f"[[N{match.group(1)}]]{body}[[/N{match.group(1)}]]")
+        cursor = match.end()
+    tail = translated[cursor:]
+    if tail.strip():
+        last = found[-1].group(1)
+        pieces[-1] = pieces[-1].replace(f"[[/N{last}]]", tail + f"[[/N{last}]]")
+    return "".join(pieces)
+
+
+def validate(value, batch):
     if not isinstance(value, dict) or set(value) != {"blocks"}:
         raise ValueError("invalid envelope")
     rows = value["blocks"]
     if not isinstance(rows, list) or len(rows) != len(batch):
         raise ValueError("missing blocks")
-    sources = {b["index"]: b for b in batch}
     result = {}
     for row in rows:
         # Extra keys (the model sometimes echoes source_text) are harmless; missing ones are not.
@@ -630,13 +619,31 @@ def validate(value, batch, warnings=None):
         index, translated = row["index"], row["translated_text"]
         if isinstance(translated, str):
             translated = absorb_outside(translated)
-        if type(index) is not int or index in result:
+        if (type(index) is not int or index in result or not isinstance(translated, str)
+                or not translated.strip() or len(translated) > 16000
+                or re.search(r"<[^>]+>", translated)):
             raise ValueError("invalid translation")
-        issues = run_block_checks(sources.get(index, {"index": index}), translated)
-        if failed := blocking(issues):
-            raise ValueError(failed[0].detail)
-        if warnings is not None:
-            warnings.extend(issues)
+        # Numbers and proper names can legitimately remain unchanged.
+        label = MARKER.sub("", translated)
+        # Non-prose blocks (names, numbers, formulas, table cells, title-like labels) may carry
+        # no Chinese. Judge the content, not equality: the model often reformats punctuation.
+        bare = re.sub(r"(?:https?://|www\.)\S+", " ", label)
+        tokens = [w for w in re.findall(r"[A-Za-z][\w'’-]*", bare) if len(w) >= 3]
+        capitals = sum(w[0].isupper() for w in tokens)
+        # One token is an identifier or name; up to three must all be capitalized so a short
+        # untranslated sentence ("This works fine") fails; longer labels need a majority.
+        title_case = len(tokens) <= 1 or (
+            capitals == len(tokens) if len(tokens) <= 3 else capitals * 2 >= len(tokens))
+        # Product and identifier labels with digits (GCC：div32, clang 21) keep their Latin text.
+        lowercase_words = [w for w in tokens if w.isalpha() and w.islower()]
+        title_case = title_case or (bool(re.search(r"\d", bare)) and len(lowercase_words) <= 1)
+        unchanged_label = (len(bare.split()) <= 10 and title_case
+                           and not re.search(r"[.!?]\s+\S", label))
+        if not CJK.search(translated) and not unchanged_label:
+            raise ValueError("translation is not Chinese")
+        prose = MARKER.sub("", translated)
+        if not unchanged_label and re.search(r"(?:[A-Za-z][A-Za-z'’-]*[ ,;:]+){7,}[A-Za-z]", prose):
+            raise ValueError("untranslated English prose")
         result[index] = space_zh_marked(translated.strip())
     if set(result) != {b["index"] for b in batch}:
         raise ValueError("indices mismatch")
@@ -702,17 +709,8 @@ def settled_status(blocks):
     return state
 
 
-# translate_document installs a dict here to total the spend of its own requests.
-_usage_sink = contextvars.ContextVar("translation_usage_sink", default=None)
-
-
 class BudgetExceeded(Exception):
     """The durable UTC daily reservation has reached its configured ceiling."""
-
-
-# Offline replay (myrss.translation_replay) sets a ledger object here so requests are charged to
-# memory instead of the translation_budgets table. Unset in production.
-_replay_ledger = contextvars.ContextVar("translation_replay_ledger", default=None)
 
 
 def anthropic_cost(input_tokens, cache_write, cache_read, output_tokens, config):
@@ -739,31 +737,19 @@ def request_cost(batch, sender=None):
             + 8192 * config.translation_output_usd_per_million) / 1_000_000
 
 
-def _record_usage(input_tokens, output_tokens, cost_usd=0.0):
-    sink = _usage_sink.get()
-    if sink is not None:
-        sink["input_tokens"] += input_tokens
-        sink["output_tokens"] += output_tokens
-        sink["cost_usd"] += cost_usd
-
-
 def budgeted_request(batch, key, sender=None):
     cost = request_cost(batch, sender)
-    ledger = _replay_ledger.get()
-    if ledger is not None:
-        ledger.reserve(cost)  # raises BudgetExceeded past the replay cap
-    else:
-        with Session(engine()) as db:
-            db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LOCK + 1})
-            day = datetime.now(UTC).date().isoformat()
-            budget = db.get(TranslationBudget, day)
-            if budget is None:
-                budget = TranslationBudget(day=day, reserved_usd=0.0)
-                db.add(budget)
-            if budget.reserved_usd + cost > settings().translation_daily_usd:
-                raise BudgetExceeded()
-            budget.reserved_usd += cost
-            db.commit()  # Failed requests/retries also count; never refund uncertain spend.
+    with Session(engine()) as db:
+        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LOCK + 1})
+        day = datetime.now(UTC).date().isoformat()
+        budget = db.get(TranslationBudget, day)
+        if budget is None:
+            budget = TranslationBudget(day=day, reserved_usd=0.0)
+            db.add(budget)
+        if budget.reserved_usd + cost > settings().translation_daily_usd:
+            raise BudgetExceeded()
+        budget.reserved_usd += cost
+        db.commit()  # Failed requests/retries also count; never refund uncertain spend.
 
     def settle(usage):
         if not isinstance(usage, dict):
@@ -776,7 +762,6 @@ def budgeted_request(batch, key, sender=None):
             if any(type(count) is not int or count < 0 for count in tokens):
                 return
             input_count, cache_write, cache_read, output_count = tokens
-            _record_usage(input_count + cache_write + cache_read, output_count)
             actual = anthropic_cost(input_count, cache_write, cache_read, output_count, config)
         elif "cost_usd" in usage:
             actual = usage["cost_usd"]
@@ -786,7 +771,6 @@ def budgeted_request(batch, key, sender=None):
             prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
             if type(prompt) is not int or type(completion) is not int or min(prompt, completion) < 0:
                 return
-            _record_usage(prompt, completion)
             hit = usage.get("prompt_cache_hit_tokens", 0)
             miss = usage.get("prompt_cache_miss_tokens", prompt - hit if type(hit) is int else -1)
             # Reject inconsistent cache counters rather than undercount uncertain spend.
@@ -797,10 +781,6 @@ def budgeted_request(batch, key, sender=None):
                       + hit * config.translation_cache_hit_usd_per_million
                       + completion * config.translation_output_usd_per_million) / 1_000_000
             actual = min(cost, actual)  # DeepSeek keeps its original refund-only accounting.
-        _record_usage(0, 0, actual)
-        if ledger is not None:
-            ledger.settle(cost, actual)
-            return
         with Session(engine()) as db:
             db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LOCK + 1})
             budget = db.get(TranslationBudget, day)
@@ -887,116 +867,33 @@ def _store_translation(row, translated):
     row["translated_text"] = space_zh_text(MARKER.sub("", translated))
 
 
-def _split_plain(text_, max_chars):
-    pieces = []
-    while len(text_) > max_chars:
-        spaces = list(re.finditer(r"\s+", text_[:max_chars]))
-        end = spaces[-1].end() if spaces and spaces[-1].end() >= max_chars // 2 else max_chars
-        pieces.append(text_[:end])
-        text_ = text_[end:]
-    if text_:
-        pieces.append(text_)
-    return pieces
-
-
-def _plain_marked(row, chinese):
-    """Whole Chinese text in one slot, every other slot empty; render() accepts that for
-    plain_text rows. Prefer a slot owned by the block element itself so no link/code/emphasis
-    wrapper is left around the text; fall back to the first slot."""
-    idents = re.findall(r"\[\[N(\d+)\]\]", row["marked_source"])
-    target = str(row.get("plain_slot"))
-    target = target if target in idents else idents[0]
-    return "".join(f"[[N{i}]]{chinese if i == target else ''}[[/N{i}]]" for i in idents)
-
-
-def validate_plain(value, source_row):
-    if not isinstance(value, dict) or not isinstance(value.get("translated_text"), str):
-        raise ValueError("invalid plain response")
-    text_ = MARKER.sub("", value["translated_text"]).strip()
-    issues = run_block_checks(source_row, text_, "plain")
-    if failed := blocking(issues):
-        raise ValueError(failed[0].detail)
-    return space_zh_text(text_)
-
-
-def _translate_plain_block(row, key, sender, context, previous_zh, max_chars):
-    """Last rung of the ladder: translate the block as bare Chinese text and drop its inline
-    formatting. Never fills the block with English; a block that still fails stays untranslated."""
-    pieces = []
-    for number, chunk in enumerate(_split_plain(row["source_text"], max_chars)):
-        request = [{
-            "_plain_block": True, "index": row["index"], "source_text": chunk,
-            "article_title": context.get("article_title", ""), "feed_name": context.get("feed_name", ""),
-            "article_brief": context.get("article_brief", ""),
-            "previous_zh": previous_zh, "previous_context": context.get("previous_context", ""),
-        }]
-        for attempt in range(2):
-            try:
-                translated = validate_plain(sender(request, key), {"index": row["index"], "source_text": chunk})
-                break
-            except BudgetExceeded:
-                raise
-            except ValueError as exc:
-                # An invalid answer (or an "incomplete response") is simply retried once.
-                log.info("translation_plain_rejected block=%s reason=%s", row["index"], exc)
-            except Exception as exc:
-                log.warning("translation_plain_failed error_type=%s", type(exc).__name__)
-                if attempt < 1:
-                    time.sleep(attempt + 1)
-        else:
-            return None
-        pieces.append(translated)
-        previous_zh = (previous_zh + " " + translated)[-800:]
-    _store_translation(row, _plain_marked(row, "".join(pieces)))
-    row["plain_text"] = True
-    return row["translated_text"][-800:]
-
-
-def _translate_document_batch(batch, key, sender, targets, previous_zh, plain_chars=None, invalid=None):
-    """Validate a batch atomically and split rejected batches down to individual blocks.
-
-    A single block whose answers kept failing validation is translated in plain-text mode
-    (``plain_chars`` is the request size cap; None disables the fallback). Provider errors never
-    trigger it. ``invalid`` collects the indices that failed validation."""
+def _translate_document_batch(batch, key, sender, targets, previous_zh):
+    """Validate a batch atomically and split rejected batches down to individual blocks."""
     request = [
         {**row, "previous_zh": previous_zh,
          "previous_context": row["previous_context"] + "\nPrevious Chinese: " + previous_zh}
         for row in batch
     ]
-    rejected = False
     for attempt in range(3):
         try:
-            response = sender(request, key)
+            values = validate(sender(request, key), batch)
+            for row in batch:
+                validate_markers(row["source_text"], values[row["index"]])
         except BudgetExceeded:
             raise
         except Exception:
-            pass
-        else:
-            try:
-                values = validate(response, batch)
-                for row in batch:
-                    validate_markers(row["source_text"], values[row["index"]])
-            except Exception:
-                rejected = True
-            else:
-                for row in batch:
-                    index = row["index"]
-                    _store_translation(targets[index], values[index])
-                return " ".join(targets[row["index"]]["translated_text"] for row in batch)[-800:]
-        if attempt < 2:
-            time.sleep(attempt + 1)
-    if rejected and invalid is not None:
-        invalid.update(row["index"] for row in batch)
+            if attempt < 2:
+                time.sleep(attempt + 1)
+            continue
+        for row in batch:
+            index = row["index"]
+            _store_translation(targets[index], values[index])
+        return " ".join(targets[row["index"]]["translated_text"] for row in batch)[-800:]
     if len(batch) == 1:
-        if rejected and plain_chars:
-            row = targets[batch[0]["index"]]
-            plain = _translate_plain_block(row, key, sender, batch[0], previous_zh, plain_chars)
-            return previous_zh if plain is None else plain
         return previous_zh
     middle = len(batch) // 2
-    previous_zh = _translate_document_batch(
-        batch[:middle], key, sender, targets, previous_zh, plain_chars, invalid)
-    return _translate_document_batch(batch[middle:], key, sender, targets, previous_zh, plain_chars, invalid)
+    previous_zh = _translate_document_batch(batch[:middle], key, sender, targets, previous_zh)
+    return _translate_document_batch(batch[middle:], key, sender, targets, previous_zh)
 
 
 def _split_marked_block(marked, max_chars):
@@ -1019,20 +916,11 @@ def _translate_oversized_block(row, key, sender, max_chars, context, previous_zh
     fragments = _split_marked_block(row["marked_source"], max_chars)
     targets = {fragment["index"]: fragment for fragment in fragments}
     original_previous = previous_zh
-    invalid = set()
-
-    def plain():
-        # Slot mode could not finish the block (validation, not transport): drop its formatting.
-        if not invalid:
-            return original_previous
-        done = _translate_plain_block(row, key, sender, context, original_previous, max_chars)
-        return original_previous if done is None else done
-
     for rows in _document_batches(fragments, max_chars, 30):
         batch = [{**source, **context} for source in _marked_source_rows(rows)]
-        previous_zh = _translate_document_batch(batch, key, sender, targets, previous_zh, invalid=invalid)
+        previous_zh = _translate_document_batch(batch, key, sender, targets, previous_zh)
         if any("translated_marked" not in fragment for fragment in rows):
-            return plain()
+            return original_previous
     translated_slots = {}
     for fragment in fragments:
         for ident, value in SLOT.findall(fragment["translated_marked"]):
@@ -1045,16 +933,14 @@ def _translate_oversized_block(row, key, sender, max_chars, context, previous_zh
         merged = validate({"blocks": [{"index": index, "translated_text": merged}]}, [row])[index]
         validate_markers(row["marked_source"], merged)
     except ValueError:
-        invalid.add(index)
-        return plain()
+        return original_previous
     _store_translation(row, merged)
     return row["translated_text"][-800:]
 
 
 def _reflect_document(blocks, key, sender, article_brief):
     patches = {}
-    # Plain-text rows carry no inline markers to review; reflection would reintroduce them.
-    for shard in _document_batches([row for row in blocks if not row.get("plain_text")], 6000, 35):
+    for shard in _document_batches(blocks, 6000, 35):
         targets = {row["index"]: row for row in shard}
         batch = [{
             "_review_patch": True,
@@ -1090,60 +976,16 @@ def _reflect_document(blocks, key, sender, article_brief):
         _store_translation(row, translated)
 
 
-def _counting(send, usage):
-    def counted(batch, key):
-        usage["requests"] += 1
-        return send(batch, key)
-
-    return counted
-
-
-def build_quality(rows, usage, prior=None):
-    """Compact quality report; requests/tokens/cost add up across resumed runs."""
-    issues = run_checks(rows, {r["index"]: r["translated_marked"] for r in rows if r.get("translated_marked")})
-    warnings = [i for i in issues if i.level == "warning"]
-    prior = prior if isinstance(prior, dict) else {}
-    return {
-        "warnings": [{"block": i.block, "check": i.check, "detail": i.detail} for i in warnings[:50]],
-        "warning_count": len(warnings),
-        "plain_text_blocks": [r["index"] for r in rows if r.get("plain_text")],
-        "untranslated_blocks": [r["index"] for r in rows if not r.get("translated_marked")][:50],
-        "requests": prior.get("requests", 0) + usage["requests"],
-        "input_tokens": prior.get("input_tokens", 0) + usage["input_tokens"],
-        "output_tokens": prior.get("output_tokens", 0) + usage["output_tokens"],
-        "cost_usd": round(prior.get("cost_usd", 0.0) + usage["cost_usd"], 6),
-    }
-
-
 def translate_document(
     blocks, key, title, sender=None, *, feed_name: str = "",
     enable_prepass: bool | None = None, enable_reflect: bool | None = None,
-    report: dict | None = None,
 ):
-    """Translate pending blocks and return the block rows.
-
-    ``report`` (optional) is both input and output: pass the stored ``brief``/``quality`` of an
-    earlier run to resume with the same article brief and cumulative usage; on return it holds
-    the current ``brief`` (when one exists) and ``quality``."""
-    usage = {"requests": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
-    token = _usage_sink.set(usage)
-    try:
-        result = _translate_document(
-            blocks, key, title, sender, feed_name, enable_prepass, enable_reflect, report, usage)
-    finally:
-        _usage_sink.reset(token)
-    if report is not None:
-        report["quality"] = build_quality(result, usage, report.get("quality"))
-    return result
-
-
-def _translate_document(blocks, key, title, sender, feed_name, enable_prepass, enable_reflect, report, usage):
     config = settings()
     harness_active = (
         sender in (None, budgeted_request, limited_request)
         and config.translation_backend == "haiku" and config.haiku_transport == "api"
     )
-    sender = _counting(sender or budgeted_request, usage)
+    sender = sender or budgeted_request
     # A fuse trip from an earlier run must not stick to the cached blocks forever.
     result = [{k: v for k, v in row.items() if k != "budget_exhausted"} for row in blocks]
     if not result:
@@ -1162,30 +1004,18 @@ def _translate_document(blocks, key, title, sender, feed_name, enable_prepass, e
         )
     targets = {row["index"]: row for row in result}
     article_brief = ""
-    cached_brief = report.pop("brief", None) if report is not None else None
     try:
         if enable_prepass:
-            excerpt = extract_prepass_excerpt(result)
-            brief_fingerprint = hashlib.sha256(
-                json.dumps(["brief-v1", title, feed_name, excerpt], ensure_ascii=False).encode()
-            ).hexdigest()
-            if (isinstance(cached_brief, dict) and cached_brief.get("fingerprint") == brief_fingerprint
-                    and isinstance(cached_brief.get("text"), str) and cached_brief["text"]):
-                article_brief = cached_brief["text"]
-            else:
-                try:
-                    batch = [{
-                        "_article_brief": True, "article_title": title, "feed_name": feed_name,
-                        "source_text": excerpt,
-                    }]
-                    article_brief = render_article_brief(
-                        title, feed_name, validate_article_brief(sender(batch, key)))
-                except BudgetExceeded:
-                    raise
-                except Exception as exc:
-                    log.warning("translation_prepass_failed error_type=%s", type(exc).__name__)
-            if article_brief and report is not None:
-                report["brief"] = {"fingerprint": brief_fingerprint, "text": article_brief}
+            try:
+                batch = [{
+                    "_article_brief": True, "article_title": title, "feed_name": feed_name,
+                    "source_text": extract_prepass_excerpt(result),
+                }]
+                article_brief = render_article_brief(title, feed_name, validate_article_brief(sender(batch, key)))
+            except BudgetExceeded:
+                raise
+            except Exception as exc:
+                log.warning("translation_prepass_failed error_type=%s", type(exc).__name__)
         first_pending = next(
             (index for index, row in enumerate(result) if not row.get("translated_marked")), len(result),
         )
@@ -1203,8 +1033,7 @@ def _translate_document(blocks, key, title, sender, feed_name, enable_prepass, e
                 previous_zh = _translate_oversized_block(rows[0], key, sender, max_chars, context, previous_zh)
             else:
                 batch = [{**source, **context} for source in _marked_source_rows(rows)]
-                previous_zh = _translate_document_batch(
-                    batch, key, sender, targets, previous_zh, plain_chars=max_chars)
+                previous_zh = _translate_document_batch(batch, key, sender, targets, previous_zh)
             previous_source = " ".join(row["source_text"] for row in rows)[-1500:]
     except BudgetExceeded:
         for row in result:
@@ -1213,41 +1042,6 @@ def _translate_document(blocks, key, title, sender, feed_name, enable_prepass, e
     if enable_reflect and all(row.get("translated_marked") for row in result):
         _reflect_document(result, key, sender, article_brief or _article_tags(title, feed_name))
     return result
-
-
-def check_article(ident):
-    """Read-only per-block check report for a stored translation."""
-    with Session(engine()) as db:
-        article = db.get(Article, ident)
-        if article is None:
-            raise LookupError("article not found")
-        stored = article.translation or {}
-        if not stored.get("blocks"):
-            raise LookupError("article has no stored translation")
-        return {"id": article.id, "title": (article.title or "")[:80], "status": stored.get("status"),
-                **blocks_report(stored["blocks"])}
-
-
-def review_articles(limit, warn_threshold=10):
-    """Articles that are partial/failed, used plain-text mode, or carry many warnings."""
-    found = []
-    with Session(engine()) as db:
-        rows = db.execute(select(Article.id, Article.title, Article.translation)
-                          .order_by(Article.first_seen_at.desc(), Article.id))
-        for ident, title, stored in rows:
-            if not isinstance(stored, dict) or not stored.get("blocks"):
-                continue
-            quality = stored.get("quality") or {}
-            plain = [b["index"] for b in stored["blocks"] if b.get("plain_text")]
-            untranslated = sum(not b.get("translated_marked") for b in stored["blocks"])
-            warnings = quality.get("warning_count", 0)
-            if (stored.get("status") in {"partial", "failed"} or plain or warnings > warn_threshold):
-                found.append({"id": ident, "title": (title or "")[:60], "status": stored.get("status"),
-                              "warnings": warnings, "plain_text_blocks": len(plain),
-                              "untranslated": untranslated})
-                if len(found) >= limit:
-                    break
-    return found
 
 
 def detail_translation(article):
@@ -1271,13 +1065,6 @@ def detail_translation(article):
             "content_html_zh": article.content_html_zh if cached["status"] == "done" else None,
             "title_zh": space_zh_text(article.title_zh),
             "translation": {"lang": cached["lang"], "status": cached["status"], "blocks": legacy}}
-
-
-def _carried(cached, fingerprint):
-    """The brief/quality of an earlier run on the same source, kept across status saves."""
-    if cached.get("fingerprint") != fingerprint:
-        return {}
-    return {name: cached[name] for name in ("brief", "quality") if name in cached}
 
 
 def run_translation(run_id, limit, feed_id=None, key=None):
@@ -1340,16 +1127,14 @@ def run_translation(run_id, limit, feed_id=None, key=None):
                             break
                         continue
                     run.articles += 1
-                    report = _carried(cached, fingerprint)
                     article.translation = {
                         "fingerprint": fingerprint, "lang": "zh-CN", "status": "pending",
-                        "blocks": blocks, **report,
+                        "blocks": blocks,
                     }
                     db.commit()  # Persist pending state; each provider request reserves spend separately.
                     feed = db.get(Feed, article.feed_id)
                     translated = space_zh_translation({"blocks": translate_document(
                         blocks, key, article.title, feed_name=(feed.title or "") if feed else "",
-                        report=report,
                     )})["blocks"]
                     db.expire_all()
                     article = db.get(Article, ident)
@@ -1360,7 +1145,7 @@ def run_translation(run_id, limit, feed_id=None, key=None):
                                                    if state == "done" else None)
                         article.translation = {
                             "fingerprint": fingerprint, "lang": "zh-CN", "status": state,
-                            "blocks": translated, **report,
+                            "blocks": translated,
                         }
                         totals[state] += 1
                         db.commit()
@@ -1442,12 +1227,11 @@ def translate_one(ident, key, sender=None):
             if cached["status"] == "done" and article.content_html_zh:
                 return "done"
             blocks = cached["blocks"]
-        report = _carried(cached, fingerprint)
         article.translation = {"fingerprint": fingerprint, "lang": "zh-CN",
-                               "status": "pending", "blocks": blocks, **report}
+                               "status": "pending", "blocks": blocks}
         db.commit()
     translated = space_zh_translation({"blocks": translate_document(
-        blocks, key, title, sender, feed_name=feed_name, report=report,
+        blocks, key, title, sender, feed_name=feed_name,
     )})["blocks"]
     with Session(engine()) as db:
         article = db.get(Article, ident)
@@ -1462,7 +1246,7 @@ def translate_one(ident, key, sender=None):
                 state = "failed"
         article.content_html_zh = rendered
         article.translation = {"fingerprint": fingerprint, "lang": "zh-CN",
-                               "status": state, "blocks": translated, **report}
+                               "status": state, "blocks": translated}
         db.commit()
         return state
 
