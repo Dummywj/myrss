@@ -631,3 +631,39 @@ def test_document_entry_points_supply_feed_title(db, monkeypatch, entry_point):
     else:
         assert translation.translate_one(article.id, "fake", sender=fake_sender) == "done"
     assert calls == ["SemiAnalysis"]
+
+
+def _two_batch_blocks():
+    from myrss.translation_dom import prepare
+
+    long = "Sentence number one is here. " * 300
+    return prepare(f"<p>{long}</p><p>{long} Second.</p>")[1]
+
+
+def test_budget_trip_after_first_batch_leaves_document_pending_and_resumes():
+    from myrss.translation import BudgetExceeded, settled_status, status
+
+    blocks = _two_batch_blocks()
+    calls = []
+
+    def sender(batch, key):
+        calls.append(len(batch))
+        if len(calls) == 2:
+            raise BudgetExceeded()
+        return fake_sender(batch, key)
+
+    out = translate_document(blocks, "fake", "Title", sender=sender)
+    assert out[1]["translated_marked"] and out[2]["translated_text"] is None
+    assert status(out) == "partial"
+    assert settled_status(out) == "pending"
+
+    resumed = []
+
+    def resume_sender(batch, key):
+        resumed.extend(row["index"] for row in batch)
+        return fake_sender(batch, key)
+
+    kept = out[0]["translated_marked"]
+    final = translate_document(out, "fake", "Title", sender=resume_sender)
+    assert resumed == [2, 3] and final[0]["translated_marked"] == kept
+    assert settled_status(final) == "done" and not any(b.get("budget_exhausted") for b in final)

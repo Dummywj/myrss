@@ -693,6 +693,15 @@ def status(blocks):
     return "done" if count == len(blocks) else "partial" if count else "failed"
 
 
+def settled_status(blocks):
+    """status(), but an unfinished document stopped by the budget fuse waits as "pending"
+    (it resumes later, reusing the translated blocks) instead of failing or ending up partial."""
+    state = status(blocks)
+    if state != "done" and any(b.get("budget_exhausted") for b in blocks):
+        return "pending"
+    return state
+
+
 # translate_document installs a dict here to total the spend of its own requests.
 _usage_sink = contextvars.ContextVar("translation_usage_sink", default=None)
 
@@ -1345,9 +1354,7 @@ def run_translation(run_id, limit, feed_id=None, key=None):
                     db.expire_all()
                     article = db.get(Article, ident)
                     if article and dom_fingerprint(article.content_html) == fingerprint:
-                        state = status(translated)
-                        if state == "failed" and any(b.get("budget_exhausted") for b in translated):
-                            state = "pending"
+                        state = settled_status(translated)
                         article.title_zh = space_zh_text(article.title_zh)
                         article.content_html_zh = (space_zh_html(render(article.content_html, translated))
                                                    if state == "done" else None)
@@ -1446,9 +1453,7 @@ def translate_one(ident, key, sender=None):
         article = db.get(Article, ident)
         if dom_fingerprint(article.content_html) != fingerprint:
             return "stale"
-        state = status(translated)
-        if state == "failed" and any(b.get("budget_exhausted") for b in translated):
-            state = "pending"
+        state = settled_status(translated)
         rendered = None
         if state == "done":
             try:
