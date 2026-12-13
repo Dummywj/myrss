@@ -123,10 +123,13 @@ def plan_article(article):
             if remap_markers(old["marked_source"]) != new["marked_source"]:
                 raise ValueError("retained translation marker text changed")
             if block.get("translated_marked"):
-                validate_markers(old["marked_source"], block["translated_marked"])
+                empty_ok = bool(block.get("plain_text"))
+                validate_markers(old["marked_source"], block["translated_marked"], allow_empty=empty_ok)
                 block["translated_marked"] = remap_markers(block["translated_marked"])
-                validate_markers(new["marked_source"], block["translated_marked"])
+                validate_markers(new["marked_source"], block["translated_marked"], allow_empty=empty_ok)
             block.update(index=new["index"], marked_source=new["marked_source"])
+            if "plain_slot" in new:
+                block["plain_slot"] = new["plain_slot"]
             updated.append(block)
         changes["translation"] = {**copy.deepcopy(cached), "fingerprint": fingerprint(cleaned), "blocks": updated}
         if cached.get("status") in {"done", "partial", "failed"} and updated:
