@@ -18,6 +18,14 @@ from myrss.service import import_job, next_refresh, refresh_job
 
 log = logging.getLogger("myrss.worker")
 
+LEGACY_REFRESH_URLS = {
+    "https://rsshub.app/claude/blog?limit=100": "https://claude.com/resources/articles/rss.xml",
+}
+
+
+def refresh_feed_url(url):
+    return LEGACY_REFRESH_URLS.get(url, url)
+
 
 def heartbeat(worker_id):
     with Session(engine()) as db:
@@ -193,7 +201,7 @@ def claim_task():
         if len(active) >= 5:
             db.commit()
             return None
-        hosts = {urlsplit(feed.feed_url).hostname for feed in active}
+        hosts = {urlsplit(refresh_feed_url(feed.feed_url)).hostname for feed in active}
         candidates = db.scalars(
             select(FeedTask)
             .join(Feed)
@@ -208,7 +216,7 @@ def claim_task():
         claimed = None
         for task in candidates:
             feed = db.get(Feed, task.feed_id)
-            if urlsplit(feed.feed_url).hostname in hosts:
+            if urlsplit(refresh_feed_url(feed.feed_url)).hostname in hosts:
                 continue
             task.status = "running"
             task.generation += 1
@@ -217,12 +225,15 @@ def claim_task():
                 seconds=settings().lease_seconds,
             )
             feed.last_attempt_at = now()
+            refresh_url = refresh_feed_url(feed.feed_url)
+            etag = feed.etag if refresh_url == feed.feed_url else None
+            modified = feed.last_modified if refresh_url == feed.feed_url else None
             claimed = (
                 task.id,
                 task.generation,
-                feed.feed_url,
-                feed.etag,
-                feed.last_modified,
+                refresh_url,
+                etag,
+                modified,
             )
             break
         db.commit()
@@ -382,7 +393,7 @@ def collection_watermark(db, feed_id):
     return max([since, *dates])
 
 
-def store_entries(db, feed_id, entries):
+def store_entries(db, feed_id, entries, *, allowlisted_urls=()):
     from sqlalchemy import update
 
     from myrss.article_identity import canonical_url
@@ -394,6 +405,7 @@ def store_entries(db, feed_id, entries):
 
     watermark = collection_watermark(db, feed_id)
     since = db.scalar(select(Feed.collect_since).where(Feed.id == feed_id))
+    allowlisted_urls = set(allowlisted_urls)
     # URL identity is global.  The association row below keeps an article
     # visible in every board that observed it while Article.feed_id remains the
     # legacy primary feed column.
@@ -415,8 +427,9 @@ def store_entries(db, feed_id, entries):
     new_count = 0
     for entry in entries:
         date = entry.get("published_at")
+        allowlisted = canonical_url(entry.get("url")) in allowlisted_urls
         # An explicit source boundary also fences repairs and undated entries.
-        if since is not None and (date is None or date < since):
+        if since is not None and (date is None or date < since) and not allowlisted:
             continue
         if entry.get("platform") == "zhihu" and entry.get("content_type") == "upvote":
             continue
@@ -440,7 +453,7 @@ def store_entries(db, feed_id, entries):
             date = entry.get("published_at")
             # Same-second overlap admits unseen URLs. A new unknown date cannot prove
             # it is newer than an established boundary; first collection may retain null.
-            if watermark and (date is None or date < watermark):
+            if watermark and (date is None or date < watermark) and not allowlisted:
                 continue
         values = {**entry, "canonical_url": canonical_url(entry.get("url"))}
         stmt = insert(Article).values(id=uid(), feed_id=feed_id, **values)
