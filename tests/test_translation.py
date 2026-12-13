@@ -102,7 +102,7 @@ def test_cache_budget_content_invalidation_and_retry(db, monkeypatch):
     article = make_article(db)
     calls = []
 
-    def translate(blocks, key, title, *, feed_name):
+    def translate(blocks, key, title, *, feed_name, report=None):
         calls.append(blocks)
         return translated_rows(blocks)
 
@@ -228,7 +228,7 @@ def test_global_budget_across_feeds_and_stale_response(db, monkeypatch):
     db.refresh(second)
     assert second.translation['status'] == 'pending'
 
-    def changing(blocks, key, title, *, feed_name):
+    def changing(blocks, key, title, *, feed_name, report=None):
         with Session(engine()) as other:
             article = other.get(Article, second.id)
             article.content_html = '<p>' + BODY * 3 + '</p>'
@@ -620,7 +620,7 @@ def test_document_entry_points_supply_feed_title(db, monkeypatch, entry_point):
     db.commit()
     calls = []
 
-    def document(blocks, key, title, sender=None, *, feed_name=""):
+    def document(blocks, key, title, sender=None, *, feed_name="", report=None):
         calls.append(feed_name)
         return translated_rows(blocks)
 

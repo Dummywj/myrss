@@ -518,7 +518,7 @@ def test_no_reflection_when_stage_one_or_two_cannot_complete(config, monkeypatch
     translated = tr.translate_document(rows, "key", "Title", sender, enable_prepass=True, enable_reflect=True)
     assert calls == {
         "prepass": ["prepass"], "body": ["prepass", "body"],
-        "invalid_body": ["prepass"] + ["body"] * 9,
+        "invalid_body": ["prepass"] + ["body"] * 13,  # 9 slot-mode + 2 plain-mode attempts per block
     }[stage]
     assert all(row.get("budget_exhausted", False) == (stage != "invalid_body") for row in translated)
 
@@ -605,3 +605,26 @@ def test_validate_keeps_name_lists_and_credits_unchanged():
     with pytest.raises(ValueError):
         validate({"blocks": [{"index": 0, "translated_text": sentence}]},
                  [{"index": 0, "source_text": sentence}])
+
+
+def test_oversized_dom_block_completes_in_plain_chunks_when_slot_mode_fails(config, monkeypatch):
+    config.translation_batch_chars = 1000
+    config.translation_prepass_enabled = False
+    config.translation_reflect_mode = "off"
+    monkeypatch.setattr(tr.time, "sleep", lambda _: None)
+    _, rows, _ = prepare("<p>" + "English sentence about systems. " * 100 + "<b>Read more</b></p>")
+    assert len(rows[0]["marked_source"]) > config.translation_batch_chars
+    plain = []
+
+    def sender(batch, key):
+        if batch[0].get("_plain_block"):
+            assert len(batch[0]["source_text"]) <= config.translation_batch_chars
+            plain.append(batch[0]["source_text"])
+            return {"translated_text": "关于系统的句子。"}
+        return {"blocks": []}  # slot mode never validates
+
+    monkeypatch.setattr(tr, "budgeted_request", sender)
+    translated, = tr.translate_document(rows, "key", "Title")
+    assert translated["plain_text"] is True and len(plain) > 1
+    assert translated["translated_text"] == "关于系统的句子。" * len(plain)
+    assert "English" not in translated["translated_text"] and "[[N" in translated["translated_marked"]
