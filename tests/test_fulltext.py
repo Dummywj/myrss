@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 
-from myrss.collector import FetchError, parse_feed
-from myrss.fulltext import ArticleExtractor
+from myrss.collector import FetchError, parse_feed, plain
+from myrss.fulltext import LEGACY_SUMMARY_LIMIT, ArticleExtractor
 from myrss.models import Article, Feed, Subscription
 from myrss.service import refresh_job
 from myrss.worker import claim_task, execute_task
@@ -488,3 +488,39 @@ def test_recall_recovers_sparse_landing_page_but_not_empty_main():
     page = "<html><nav>" + BODY + "</nav><main><h1>Careers</h1><p>Join our team.</p></main></html>"
     from myrss.fulltext import recall_body
     assert len(recall_body(page, "https://example.com")) < 80
+
+
+def long_feed_entry(size):
+    body = "Feed body sentence with enough words. " * (size // 38 + 1)
+    html = f"<p>{body}</p>"
+    return {**entry(), "content_html": html, "content_text": plain(html),
+            "summary": plain(html)[:2000], "content_source": "feed", "content_extent": "summary"}
+
+
+def test_long_feed_body_not_beaten_by_web_is_accepted_as_full():
+    worker, calls, _ = extractor()  # web text is ~1k chars
+    original = long_feed_entry(LEGACY_SUMMARY_LIMIT * 2)
+    assert len(original["content_text"]) > len(plain(PAGE.decode()))
+    value = worker.enrich(original)
+    assert calls[-1] == "https://example.com/posts/1"
+    assert value["content_extent"] == "full" and value["fulltext_error"] is None
+    assert value["content_source"] == "feed"
+    for name in ("content_html", "content_text", "summary"):
+        assert value[name] == original[name]
+
+
+def test_short_feed_summary_not_beaten_by_web_still_incomplete():
+    worker, _, _ = extractor(page=b"<html><body><article><p>" + BODY.encode()[:500] + b"</p></article></body></html>")
+    original = {**long_feed_entry(LEGACY_SUMMARY_LIMIT // 2), "content_extent": "summary"}
+    assert len(original["content_text"]) <= LEGACY_SUMMARY_LIMIT
+    value = worker.enrich(original)
+    assert value["content_extent"] == "summary"
+    assert value["fulltext_error"]["code"] == "extraction_incomplete"
+
+
+def test_longer_web_extraction_still_replaces_feed_body():
+    worker, _, _ = extractor()
+    original = long_feed_entry(LEGACY_SUMMARY_LIMIT // 2)
+    value = worker.enrich(original)
+    assert value["content_extent"] == "full" and value["content_source"] == "web"
+    assert value["content_text"] != original["content_text"]
