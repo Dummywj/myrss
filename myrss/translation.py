@@ -701,6 +701,11 @@ class BudgetExceeded(Exception):
     """The durable UTC daily reservation has reached its configured ceiling."""
 
 
+# Offline replay (myrss.translation_replay) sets a ledger object here so requests are charged to
+# memory instead of the translation_budgets table. Unset in production.
+_replay_ledger = contextvars.ContextVar("translation_replay_ledger", default=None)
+
+
 def request_cost(batch, sender=None):
     config = settings()
     if config.haiku_transport == "api" and (
@@ -726,17 +731,21 @@ def _record_usage(input_tokens, output_tokens, cost_usd=0.0):
 
 def budgeted_request(batch, key, sender=None):
     cost = request_cost(batch, sender)
-    with Session(engine()) as db:
-        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LOCK + 1})
-        day = datetime.now(UTC).date().isoformat()
-        budget = db.get(TranslationBudget, day)
-        if budget is None:
-            budget = TranslationBudget(day=day, reserved_usd=0.0)
-            db.add(budget)
-        if budget.reserved_usd + cost > settings().translation_daily_usd:
-            raise BudgetExceeded()
-        budget.reserved_usd += cost
-        db.commit()  # Failed requests/retries also count; never refund uncertain spend.
+    ledger = _replay_ledger.get()
+    if ledger is not None:
+        ledger.reserve(cost)  # raises BudgetExceeded past the replay cap
+    else:
+        with Session(engine()) as db:
+            db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LOCK + 1})
+            day = datetime.now(UTC).date().isoformat()
+            budget = db.get(TranslationBudget, day)
+            if budget is None:
+                budget = TranslationBudget(day=day, reserved_usd=0.0)
+                db.add(budget)
+            if budget.reserved_usd + cost > settings().translation_daily_usd:
+                raise BudgetExceeded()
+            budget.reserved_usd += cost
+            db.commit()  # Failed requests/retries also count; never refund uncertain spend.
 
     def settle(usage):
         if not isinstance(usage, dict):
@@ -774,6 +783,9 @@ def budgeted_request(batch, key, sender=None):
                       + completion * config.translation_output_usd_per_million) / 1_000_000
             actual = min(cost, actual)  # DeepSeek keeps its original refund-only accounting.
         _record_usage(0, 0, actual)
+        if ledger is not None:
+            ledger.settle(cost, actual)
+            return
         with Session(engine()) as db:
             db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LOCK + 1})
             budget = db.get(TranslationBudget, day)

@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 from myrss.auth import digest
 from myrss.db import engine
 from myrss.models import ApiToken, User, now
+from myrss.translation_replay import add_parser as add_replay_parser
+from myrss.translation_replay import dispatch as replay_dispatch
 
 
 def run_column(args):
@@ -125,6 +127,7 @@ def main():
     review.add_argument("--warn-threshold", type=int, default=10,
                         help="Also list translated articles with more warnings than this")
     review.add_argument("--json", action="store_true")
+    replay = add_replay_parser(commands)
     retranslate = commands.add_parser("translation-redo", help="Admin: discard and redo translation of given articles")
     retranslate.add_argument("articles", nargs="+")
     retranslate.add_argument("--backup-dir", required=True)
@@ -306,6 +309,8 @@ def main():
                       f"{row['title']}")
             print(f"{len(rows)} article(s)")
         return
+    if args.command == "translation-replay":
+        sys.exit(replay_dispatch(args, replay))
     if args.command == "translation-redo":
         from myrss.translation import redo
 
