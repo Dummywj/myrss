@@ -255,6 +255,11 @@ class ArticleExtractor:
                 raise
             except Exception:
                 raise FetchError("extraction_failed", "无法提取原文正文") from None
+            feed_text = entry.get("content_text") or ""
+            if (text and not is_stub and not hn_item(target)
+                    and len(feed_text) > LEGACY_SUMMARY_LIMIT and len(text) <= len(feed_text)):
+                # The feed already carries a substantial body the page does not beat.
+                return {**entry, "content_extent": "full", "fulltext_error": None}
             if not text or (not hn_item(target) and (len(text) < 80 or (
                 not is_stub and len(text) <= len(entry.get("content_text") or "")
             ))):
