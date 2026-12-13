@@ -498,6 +498,51 @@ def test_bare_url_blocks_may_stay_unchanged():
                     [{"index": 0, "source_text": text}])
 
 
+def test_validate_allows_tag_literals_only_from_the_same_source_block():
+    batch = [
+        {"index": 0, "source_text": "[[N0]]The text includes <example-tag>.[[/N0]]"},
+        {"index": 1, "source_text": "[[N1]]The next message follows.[[/N1]]"},
+    ]
+    rows = [
+        {"index": 0, "translated_text": "[[N0]]文本包含 <example-tag>。[[/N0]]"},
+        {"index": 1, "translated_text": "[[N1]]接下来是下一条消息。[[/N1]]"},
+    ]
+    assert "<example-tag>" in validate({"blocks": rows}, batch)[0]
+    for added_tag in ("<example-tag>", "<b>下一条</b>"):
+        rows[1]["translated_text"] = f"[[N1]]接下来是 {added_tag}。[[/N1]]"
+        with pytest.raises(ValueError, match="invalid translation"):
+            validate({"blocks": rows}, batch)
+
+
+@pytest.mark.parametrize("opening,closing", [
+    ("“", "”"), ('"', '"'), ("「", "」"), ("『", "』"), ("`", "`"), ("/compact ", ""),
+])
+def test_validate_preserves_english_literals(opening, closing):
+    literal = f"{opening}keep the failing test names and the schema change{closing}"
+    source = f"[[N0]]For example, enter {literal} to continue.[[/N0]]"
+    translated = f"[[N0]]例如，输入 {literal} 即可继续。[[/N0]]"
+    batch = [{"index": 0, "source_text": source}]
+    assert literal in validate({"blocks": [{"index": 0, "translated_text": translated}]}, batch)[0]
+    translated = f"[[N0]]例如，输入 {literal}。{BODY}[[/N0]]"
+    with pytest.raises(ValueError, match="untranslated English prose"):
+        validate({"blocks": [{"index": 0, "translated_text": translated}]}, batch)
+
+
+@pytest.mark.parametrize("separator", [", ", "; ", "/", " | ", " · ", " & ", " and "])
+def test_validate_preserves_latin_name_lists(separator):
+    names = separator.join(("Charles I. Jones", "Johannes Hermle", "Benjamin F. Jones"))
+    text = f"[[N0]]{names}[[/N0]]"
+    batch = [{"index": 0, "source_text": text}]
+    assert validate({"blocks": [{"index": 0, "translated_text": text}]}, batch)[0] == text
+
+
+def test_validate_rejects_long_title_case_prose_with_list_separators():
+    text = "[[N0]]Researchers Found That Long Contexts Help, Models Improve, Costs Fall Quickly Overall[[/N0]]"
+    batch = [{"index": 0, "source_text": text}]
+    with pytest.raises(ValueError, match="translation is not Chinese"):
+        validate({"blocks": [{"index": 0, "translated_text": text}]}, batch)
+
+
 def test_validate_tolerates_extra_row_keys_and_absorbs_stray_text_without_loss():
     batch = [{"index": 0, "source_text": "[[N0]]Cover photo by [[/N0]][[N1]]Fritz[[/N1]]"},
              {"index": 1, "source_text": "[[N2]]Part of our [[/N2]][[N3]]model[[/N3]]"}]
