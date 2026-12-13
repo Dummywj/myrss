@@ -562,3 +562,46 @@ def test_validate_keeps_tag_text_quoted_by_source_but_rejects_invented_html():
     with pytest.raises(ValueError):
         validate({"blocks": [{"index": 0, "translated_text":
                               "[[N0]]我们会在下一条<b>用户消息</b>中加入标签。[[/N0]]"}]}, batch)
+
+
+def test_validate_keeps_quoted_queries_and_slash_commands_in_english():
+    from myrss.translation import validate
+
+    query = ("[[N0]]For example, a site will take a query like “anonymous 8th grade first blog "
+             "post exact date october 2006 anxiety attack watching the ring” and create a page.[[/N0]]")
+    out = validate({"blocks": [{"index": 0, "translated_text":
+        "[[N0]]例如，网站会拿到 “anonymous 8th grade first blog post exact date october 2006 "
+        "anxiety attack watching the ring” 这样的查询并生成页面。[[/N0]]"}]},
+        [{"index": 0, "source_text": query}])
+    assert "watching the ring" in out[0]
+    command = ("[[N0]]You can say what to keep, for example /compact keep the failing test names "
+               "and the schema change.[[/N0]]")
+    out = validate({"blocks": [{"index": 0, "translated_text":
+        "[[N0]]你可以说明要保留什么，例如 /compact keep the failing test names and the schema "
+        "change。[[/N0]]"}]}, [{"index": 0, "source_text": command}])
+    assert "/compact" in out[0]
+
+
+def test_validate_still_rejects_untranslated_prose_outside_literals():
+    from myrss.translation import validate
+
+    source = "[[N0]]We think this is the right tradeoff for most of our users today.[[/N0]]"
+    with pytest.raises(ValueError):
+        validate({"blocks": [{"index": 0, "translated_text":
+            "[[N0]]我们认为 this is the right tradeoff for most of our users today。[[/N0]]"}]},
+            [{"index": 0, "source_text": source}])
+
+
+def test_validate_keeps_name_lists_and_credits_unchanged():
+    from myrss.translation import validate
+
+    for text_ in ("Charles I. Jones, Johannes Hermle, Benjamin F. Jones, Anton Korinek, "
+                  "Christopher Tonetti, Peter McCrory",
+                  "STEPHANIE ARNETT/MIT TECHNOLOGY REVIEW | ADOBE STOCK, GETTY, ENVATO, PUBLIC DOMAIN"):
+        marked = f"[[N0]]{text_}[[/N0]]"
+        assert validate({"blocks": [{"index": 0, "translated_text": marked}]},
+                        [{"index": 0, "source_text": marked}])[0]
+    sentence = "[[N0]]Researchers Found That Long Contexts Help, Models Improve, Costs Fall Quickly Overall[[/N0]]"
+    with pytest.raises(ValueError):
+        validate({"blocks": [{"index": 0, "translated_text": sentence}]},
+                 [{"index": 0, "source_text": sentence}])

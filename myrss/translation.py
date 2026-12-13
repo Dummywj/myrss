@@ -605,6 +605,31 @@ def absorb_outside(translated):
     return "".join(pieces)
 
 
+# English the article itself quotes or types as a command stays English in a good translation.
+QUOTED_LITERAL = re.compile(r"[“\"「『`][^”\"」』`\n]{1,300}[”\"」』`]")
+SLASH_COMMAND = re.compile(r"(?<![A-Za-z0-9_/])/[A-Za-z][\w-]*(?:[ \t]+[A-Za-z0-9][\w'’.-]*)*")
+
+
+def _strip_literals(text_):
+    return SLASH_COMMAND.sub(" ", QUOTED_LITERAL.sub(" ", text_))
+
+
+def _name_list(label):
+    """Bylines and photo credits ("Charles I. Jones, Johannes Hermle, ...") keep their
+    Latin names; every entry must be a short run of capitalized words or initials."""
+    parts = [part.strip() for part in re.split(r"\s*(?:[,;/|·&]|\band\b)\s*", label)]
+    parts = [part for part in parts if part]
+    if len(parts) < 3:
+        return False
+    for part in parts:
+        words = part.split()
+        if not 1 <= len(words) <= 4:
+            return False
+        if not all(re.fullmatch(r"(?:[A-Z][A-Za-z'’.-]*|[A-Z]\.)", word) for word in words):
+            return False
+    return True
+
+
 def _added_tags(translated, source):
     """Reject HTML the model invented, but keep tag-like text the article itself quotes
     (for example a literal <system-reminder> in a prose paragraph)."""
@@ -645,10 +670,10 @@ def validate(value, batch):
         lowercase_words = [w for w in tokens if w.isalpha() and w.islower()]
         title_case = title_case or (bool(re.search(r"\d", bare)) and len(lowercase_words) <= 1)
         unchanged_label = (len(bare.split()) <= 10 and title_case
-                           and not re.search(r"[.!?]\s+\S", label))
+                           and not re.search(r"[.!?]\s+\S", label)) or _name_list(bare)
         if not CJK.search(translated) and not unchanged_label:
             raise ValueError("translation is not Chinese")
-        prose = MARKER.sub("", translated)
+        prose = _strip_literals(MARKER.sub("", translated))
         if not unchanged_label and re.search(r"(?:[A-Za-z][A-Za-z'’-]*[ ,;:]+){7,}[A-Za-z]", prose):
             raise ValueError("untranslated English prose")
         result[index] = space_zh_marked(translated.strip())
