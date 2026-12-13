@@ -17,9 +17,12 @@ SLOT = re.compile(r"\[\[N(\d+)\]\](.*?)\[\[/N\1\]\]", re.S)
 QUOTED_LITERAL = re.compile(r"[“\"「『`][^”\"」』`\n]{1,300}[”\"」』`]")
 SLASH_COMMAND = re.compile(r"(?<![A-Za-z0-9_/])/[A-Za-z][\w-]*(?:[ \t]+[A-Za-z0-9][\w'’.-]*)*")
 MAX_TRANSLATION_CHARS = 16000
-# Chinese characters per source character; typical prose sits near 0.3-0.5.
-LENGTH_RATIO_BAND = (0.12, 1.2)
-PLAIN_BLOCKING = frozenset({"structure", "no_invented_html", "chinese_present"})
+# Chinese characters per source character. Calibrated 2026-12-13 on 397 published articles
+# (13,736 blocks of 40+ chars): median 0.26, p1 0.118, p99 0.36, max 1.31. Shorter blocks are
+# mostly name lists and credits, so the band is deliberately loose and only warns.
+LENGTH_RATIO_BAND = (0.08, 0.6)
+# Plain mode relaxes formatting, never the translation: leftover English prose still blocks.
+PLAIN_BLOCKING = frozenset({"structure", "no_invented_html", "chinese_present", "untranslated_prose"})
 
 
 @dataclass(frozen=True)
@@ -160,17 +163,17 @@ def untranslated_prose(row, translated, mode):
 
 @check("numbers_changed", "warning")
 def numbers_changed(row, translated, mode):
-    """Digit groups differ ("March 26" -> "3 月 26 日" is fine), so this never blocks."""
+    """Source digit groups missing from the translation; extra digits (date conversions such as
+    "March 26" -> "3 月 26 日") are ignored. Only warns."""
     before = Counter(re.findall(r"\d+", MARKER.sub("", source_of(row))))
     after = Counter(re.findall(r"\d+", MARKER.sub("", translated)))
-    if before != after:
-        missing, extra = sorted((before - after).elements()), sorted((after - before).elements())
-        return f"missing {missing[:6]} extra {extra[:6]}"
+    if missing := sorted((before - after).elements()):
+        return f"missing {missing[:6]}"
 
 
 @check("length_ratio", "warning")
 def length_ratio(row, translated, mode):
-    """Chinese characters per source character outside the expected band (not calibrated yet)."""
+    """Chinese characters per source character outside LENGTH_RATIO_BAND."""
     source = " ".join(MARKER.sub("", source_of(row)).split())
     if len(source) < 40 or not CJK.search(translated):
         return None

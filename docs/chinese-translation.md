@@ -92,9 +92,9 @@ the CLI and tests. Each check has a name and a level.
 | `structure` | blocking | non-empty string under the length cap, placeholders intact |
 | `no_invented_html` | blocking | no tag the source does not contain |
 | `chinese_present` | blocking | contains Chinese (unchanged labels and name lists exempt) |
-| `untranslated_prose` | blocking in slot mode | long English run outside quoted literals and slash commands |
-| `numbers_changed` | warning | digit groups differ ("March 26" to "3 月 26 日" is fine) |
-| `length_ratio` | warning | Chinese chars per source char outside a band (not calibrated yet) |
+| `untranslated_prose` | blocking (also in plain mode) | long English run outside quoted literals and slash commands |
+| `numbers_changed` | warning | source digit groups missing from the translation; extra digits (date conversions) are ignored |
+| `length_ratio` | warning | Chinese chars per source char outside 0.08-0.6 (calibrated 2026-12-13 on 397 published articles: median 0.26, p1 0.118, p99 0.36) |
 
 Only blocking issues reject a translation; warnings are recorded and never block
 publication.
@@ -102,7 +102,7 @@ publication.
 Failure ladder: three slot-mode attempts per batch, then bisection, then, for a
 single block whose answers kept failing validation, up to two **plain-text** attempts.
 Plain mode asks for the block as bare Chinese text (task `_plain_block`), validated
-with `structure`, `no_invented_html` and `chinese_present` only. The text is stored
+with `structure`, `no_invented_html`, `chinese_present` and `untranslated_prose`; the rest only warn. The text is stored
 in one slot (the first slot owned directly by the block element, else the first
 slot); the block's other slots are empty and the row is flagged `plain_text`, which
 `render()` accepts. Inline formatting of that block is lost; block structure and

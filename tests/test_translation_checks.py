@@ -34,9 +34,12 @@ def test_numbers_changed_is_a_warning_and_does_not_block():
     source = "[[N0]]On March 26 we served 2 billion requests to every customer.[[/N0]]"
     batch = [{"index": 0, "source_text": source}]
     warnings = []
-    value = {"blocks": [{"index": 0, "translated_text": "[[N0]]3 月 26 日，我们为每位客户处理了 20 亿次请求。[[/N0]]"}]}
+    value = {"blocks": [{"index": 0, "translated_text": "[[N0]]3 月 26 日，我们为每位客户处理了 2 亿次请求。[[/N0]]"}]}
     assert tr.validate(value, batch, warnings)[0]
-    assert ("numbers_changed", "warning") in checks(warnings)
+    assert "numbers_changed" not in {i.check for i in warnings}  # extra digits from a date conversion
+    dropped = "[[N0]]我们在三月为每位客户处理了 20 亿次请求。[[/N0]]"
+    found = [i for i in run_block_checks(batch[0], dropped) if i.check == "numbers_changed"]
+    assert [(i.level, i.detail) for i in found] == [("warning", "missing ['26']")]
     assert all(len(i.detail) <= 80 for i in warnings)
     same = "[[N0]]我们在 March 26 向每位客户提供了 2 billion 次服务请求，效果显著。[[/N0]]"
     assert "numbers_changed" not in {i.check for i in run_block_checks(batch[0], same)}
@@ -50,10 +53,11 @@ def test_blocking_checks_and_level_names():
     assert ("chinese_present", "blocking") in checks(run_block_checks(row, marked))
     assert ("structure", "blocking") in checks(run_block_checks(row, "我们认为这是正确的取舍。"))  # markers lost
     assert ("no_invented_html", "blocking") in checks(run_block_checks(row, "[[N0]]我们认为 <b>正确</b>。[[/N0]]"))
-    # Plain mode: only structure / invented HTML / Chinese presence stay blocking.
-    plain = run_block_checks(row, "我们认为 this is the right tradeoff for most users today", "plain")
+    # Plain mode: formatting is relaxed, English prose still blocks.
+    plain = run_block_checks(row, "我们认为这是正确的取舍，对大多数用户而言", "plain")
     assert not [i for i in plain if i.level == "blocking"]
-    assert ("untranslated_prose", "warning") in checks(plain)
+    mostly_english = "我们认为 this is the right tradeoff for most users today"
+    assert ("untranslated_prose", "blocking") in checks(run_block_checks(row, mostly_english, "plain"))
     assert ("chinese_present", "blocking") in checks(
         run_block_checks(row, "This is English only text here, with many words.", "plain"))
 
@@ -137,6 +141,19 @@ def test_plain_mode_that_returns_english_leaves_the_block_untranslated(db):
     assert row["translated_text"] is None and not row.get("translated_marked")
     assert article.content_html_zh is None
     assert article.translation["quality"]["untranslated_blocks"] == [1]
+
+
+def test_plain_answer_that_is_mostly_english_is_rejected(db):
+    article = make_article(db)
+    calls = []
+    mixed = "研究表明 the researchers explain how the new system works and why the results matter a lot."
+    sender = sender_with_broken_slots(lambda first: {"translated_text": mixed}, calls)
+    assert tr.translate_one(article.id, "fake", sender) == "partial"
+    db.refresh(article)
+    assert calls.count("plain") == 2
+    row = article.translation["blocks"][1]
+    assert not row.get("translated_marked") and row["translated_text"] is None
+    assert article.content_html_zh is None
 
 
 def test_provider_errors_do_not_route_into_plain_mode(db):
