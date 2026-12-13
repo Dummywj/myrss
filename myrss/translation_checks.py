@@ -108,11 +108,9 @@ def source_of(row):
     return row.get("marked_source") or row.get("source_text") or ""
 
 
-def _unchanged_label(translated):
-    """Non-prose blocks (names, numbers, formulas, table cells, title-like labels) may carry
-    no Chinese. Judge the content, not equality: the model often reformats punctuation."""
-    label = MARKER.sub("", translated)
-    bare = re.sub(r"(?:https?://|www\.)\S+", " ", label)
+def _label_segment(bare):
+    """One segment of a non-prose block: a name, handle, site name or title-case phrase."""
+    bare = re.sub(r"^\s*[A-Z][a-z]+:\s+", "", bare)  # "Photo: jdoe_42"
     tokens = [w for w in re.findall(r"[A-Za-z][\w'’-]*", bare) if len(w) >= 3]
     capitals = sum(w[0].isupper() for w in tokens)
     # One token is an identifier or name; up to three must all be capitalized so a short
@@ -123,7 +121,17 @@ def _unchanged_label(translated):
     lowercase_words = [w for w in tokens if w.isalpha() and w.islower()]
     title_case = title_case or (bool(re.search(r"\d", bare)) and len(lowercase_words) <= 1)
     return (len(bare.split()) <= 10 and title_case
-            and not re.search(r"[.!?]\s+\S", label)) or _name_list(bare)
+            and not re.search(r"[.!?]\s+\S", bare)) or _name_list(bare)
+
+
+def _unchanged_label(translated):
+    """Non-prose blocks (names, numbers, formulas, table cells, title-like labels) may carry
+    no Chinese. Judge the content, not equality: the model often reformats punctuation.
+    Newlines and credit separators ("cupcakelogic / Tumblr") split the block
+    and every non-empty segment must be label-like on its own."""
+    bare = re.sub(r"(?:https?://|www\.)\S+", " ", MARKER.sub("", translated))
+    segments = [seg for seg in re.split(r"\n|\s[/|·]\s", bare) if seg.strip()]
+    return all(_label_segment(seg) for seg in segments) if segments else _label_segment(bare)
 
 
 @check("structure", "blocking")

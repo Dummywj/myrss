@@ -324,3 +324,27 @@ def test_api_detail_hides_brief_and_quality(client, auth, db, translated_article
     assert set(body["translation"]) == {"lang", "status", "blocks"}
     assert "SECRET" not in response.text
     assert body["content_html_zh"].count(ZH) == 1
+
+
+NAMES = ("Erik Altman\nJason Clemons\nReetuparna Das\nLieven Eeckhout\nMattan Erez\nDimitris Gizopoulos\n"
+         "Aamer Jaleel\nHyesoon Kim\nTushar Krishna\nOnur Mutlu\nSophia Shao\nGuru Venkataramani")
+
+
+def _blocking(text_):
+    return [i.check for i in run_block_checks({"index": 0, "source_text": text_}, text_, "plain")
+            if i.level == "blocking"]
+
+
+def test_segmented_labels_pass_without_chinese():
+    slotted = "\n".join(f"[[N{k}]]{name}[[/N{k}]]" for k, name in enumerate(NAMES.split("\n")))
+    for text_ in (NAMES, slotted, "cupcakelogic / Tumblr", "Getty Images / AFP", "Photo: jdoe_42 / Flickr",
+                  "[[N18]]J[[/N18]][[N19]]ill Hazelbaker[[/N19]]"):
+        assert _blocking(text_) == [], text_
+
+
+def test_segmented_labels_still_block_english_sentences():
+    for text_ in (NAMES + "\nThis works fine", "This works fine", "Erik Altman\nJason Clemons\nThis works fine\nOnur Mutlu",
+                  "cupcakelogic / This works fine", "Getty Images / we left this sentence in English today",
+                  "[[N0]]Dogs[[/N0]][[N1]] bark[[/N1]]",
+                  "[[N0]]Erik Altman[[/N0]][[N1]] left the lab and wrote this up[[/N1]]"):
+        assert "chinese_present" in _blocking(text_), text_
