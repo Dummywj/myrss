@@ -37,7 +37,7 @@ def test_numbers_changed_is_a_warning_and_does_not_block():
     value = {"blocks": [{"index": 0, "translated_text": "[[N0]]3 月 26 日，我们为每位客户处理了 2 亿次请求。[[/N0]]"}]}
     assert tr.validate(value, batch, warnings)[0]
     assert "numbers_changed" not in {i.check for i in warnings}  # extra digits from a date conversion
-    dropped = "[[N0]]我们在三月为每位客户处理了 20 亿次请求。[[/N0]]"
+    dropped = "[[N0]]我们在三月为每位客户处理了 2 亿次请求。[[/N0]]"
     found = [i for i in run_block_checks(batch[0], dropped) if i.check == "numbers_changed"]
     assert [(i.level, i.detail) for i in found] == [("warning", "missing ['26']")]
     assert all(len(i.detail) <= 80 for i in warnings)
