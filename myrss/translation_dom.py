@@ -47,35 +47,26 @@ def prepare(content):
         for piece in pieces:
             ident = len(slots)
             slots.append((node, attribute, piece))
-            # Text the block element owns directly (not inside a link/code/emphasis child).
-            groups[-1][1].append((ident, piece, parent is owner))
+            groups[-1][1].append((ident, piece))
     rows = []
     for owner, entries in groups:
-        marked, plain, own = "", "", []
-
-        def flush():
-            # Plain-text fallback target: first slot owned by the block itself, else the first.
-            first = int(re.match(r"\[\[N(\d+)\]\]", marked)[1])
-            rows.append({"index": len(rows), "source_text": plain, "marked_source": marked,
-                         "translated_text": None, "plain_slot": own[0] if own else first})
-
-        for ident, value, direct in entries:
+        marked, plain = "", ""
+        for ident, value in entries:
             segment = f"[[N{ident}]]{value}[[/N{ident}]]"
             if marked and len(marked) + len(segment) > 6000:
-                flush()
-                marked, plain, own = "", "", []
+                rows.append({"index": len(rows), "source_text": plain,
+                             "marked_source": marked, "translated_text": None})
+                marked, plain = "", ""
             marked += segment
             plain += value
-            if direct:
-                own.append(ident)
         if marked:
-            flush()
+            rows.append({"index": len(rows), "source_text": plain,
+                         "marked_source": marked, "translated_text": None})
         owner.set("data-block-index", str(len(rows) - 1))
     return root, rows, slots
 
 
-def validate_markers(source, translated, allow_empty=False):
-    """``allow_empty`` is only for plain-text rows, whose Chinese lives in a single slot."""
+def validate_markers(source, translated):
     expected = MARKER.findall(source)
     if MARKER.findall(translated) != expected:
         raise ValueError("damaged or reordered text placeholders")
@@ -90,7 +81,7 @@ def validate_markers(source, translated, allow_empty=False):
         # for short fragments while the block as a whole still carries translated text.
         absorbed = (original.strip().lower() in {"the", "a", "an"}
                     and any(m[2].strip() for m in matches))
-        if original.strip() and not match[2].strip() and not absorbed and not allow_empty:
+        if original.strip() and not match[2].strip() and not absorbed:
             raise ValueError("missing translated text node")
     return {int(m[1]): m[2] for m in matches}
 
@@ -103,8 +94,7 @@ def render(content, rows):
     for source, row in zip(expected, rows, strict=True):
         if row["index"] != source["index"] or not row.get("translated_marked"):
             raise ValueError("missing DOM translation")
-        translated.update(validate_markers(
-            source["marked_source"], row["translated_marked"], allow_empty=bool(row.get("plain_text"))))
+        translated.update(validate_markers(source["marked_source"], row["translated_marked"]))
     values = {}
     for ident, (node, attribute, original) in enumerate(slots):
         value = translated[ident].strip()

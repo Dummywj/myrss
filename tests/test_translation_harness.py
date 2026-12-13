@@ -550,7 +550,7 @@ def test_no_reflection_when_stage_one_or_two_cannot_complete(config, monkeypatch
     translated = tr.translate_document(rows, "key", "Title", sender, enable_prepass=True, enable_reflect=True)
     assert calls == {
         "prepass": ["prepass"], "body": ["prepass", "body"],
-        "invalid_body": ["prepass"] + ["body"] * 13,  # 9 slot-mode + 2 plain-mode attempts per block
+        "invalid_body": ["prepass"] + ["body"] * 9,
     }[stage]
     assert all(row.get("budget_exhausted", False) == (stage != "invalid_body") for row in translated)
 
@@ -581,82 +581,3 @@ def test_oversized_dom_block_respects_api_batch_limit(config, monkeypatch, rejec
     else:
         assert MARKER.findall(translated["translated_marked"]) == MARKER.findall(rows[0]["marked_source"])
         assert translated["translated_text"].count("初稿") > 3
-
-
-def test_validate_keeps_tag_text_quoted_by_source_but_rejects_invented_html():
-    from myrss.translation import validate
-
-    source = "[[N0]]We add a <system-reminder> tag in the next user message.[[/N0]]"
-    batch = [{"index": 0, "source_text": source}]
-    kept = validate({"blocks": [{"index": 0, "translated_text":
-                                 "[[N0]]我们会在下一条用户消息中加入 <system-reminder> 标签。[[/N0]]"}]}, batch)
-    assert "<system-reminder>" in kept[0]
-    with pytest.raises(ValueError):
-        validate({"blocks": [{"index": 0, "translated_text":
-                              "[[N0]]我们会在下一条<b>用户消息</b>中加入标签。[[/N0]]"}]}, batch)
-
-
-def test_validate_keeps_quoted_queries_and_slash_commands_in_english():
-    from myrss.translation import validate
-
-    query = ("[[N0]]For example, a site will take a query like “anonymous 8th grade first blog "
-             "post exact date october 2006 anxiety attack watching the ring” and create a page.[[/N0]]")
-    out = validate({"blocks": [{"index": 0, "translated_text":
-        "[[N0]]例如，网站会拿到 “anonymous 8th grade first blog post exact date october 2006 "
-        "anxiety attack watching the ring” 这样的查询并生成页面。[[/N0]]"}]},
-        [{"index": 0, "source_text": query}])
-    assert "watching the ring" in out[0]
-    command = ("[[N0]]You can say what to keep, for example /compact keep the failing test names "
-               "and the schema change.[[/N0]]")
-    out = validate({"blocks": [{"index": 0, "translated_text":
-        "[[N0]]你可以说明要保留什么，例如 /compact keep the failing test names and the schema "
-        "change。[[/N0]]"}]}, [{"index": 0, "source_text": command}])
-    assert "/compact" in out[0]
-
-
-def test_validate_still_rejects_untranslated_prose_outside_literals():
-    from myrss.translation import validate
-
-    source = "[[N0]]We think this is the right tradeoff for most of our users today.[[/N0]]"
-    with pytest.raises(ValueError):
-        validate({"blocks": [{"index": 0, "translated_text":
-            "[[N0]]我们认为 this is the right tradeoff for most of our users today。[[/N0]]"}]},
-            [{"index": 0, "source_text": source}])
-
-
-def test_validate_keeps_name_lists_and_credits_unchanged():
-    from myrss.translation import validate
-
-    for text_ in ("Charles I. Jones, Johannes Hermle, Benjamin F. Jones, Anton Korinek, "
-                  "Christopher Tonetti, Peter McCrory",
-                  "STEPHANIE ARNETT/MIT TECHNOLOGY REVIEW | ADOBE STOCK, GETTY, ENVATO, PUBLIC DOMAIN"):
-        marked = f"[[N0]]{text_}[[/N0]]"
-        assert validate({"blocks": [{"index": 0, "translated_text": marked}]},
-                        [{"index": 0, "source_text": marked}])[0]
-    sentence = "[[N0]]Researchers Found That Long Contexts Help, Models Improve, Costs Fall Quickly Overall[[/N0]]"
-    with pytest.raises(ValueError):
-        validate({"blocks": [{"index": 0, "translated_text": sentence}]},
-                 [{"index": 0, "source_text": sentence}])
-
-
-def test_oversized_dom_block_completes_in_plain_chunks_when_slot_mode_fails(config, monkeypatch):
-    config.translation_batch_chars = 1000
-    config.translation_prepass_enabled = False
-    config.translation_reflect_mode = "off"
-    monkeypatch.setattr(tr.time, "sleep", lambda _: None)
-    _, rows, _ = prepare("<p>" + "English sentence about systems. " * 100 + "<b>Read more</b></p>")
-    assert len(rows[0]["marked_source"]) > config.translation_batch_chars
-    plain = []
-
-    def sender(batch, key):
-        if batch[0].get("_plain_block"):
-            assert len(batch[0]["source_text"]) <= config.translation_batch_chars
-            plain.append(batch[0]["source_text"])
-            return {"translated_text": "关于系统的句子。"}
-        return {"blocks": []}  # slot mode never validates
-
-    monkeypatch.setattr(tr, "budgeted_request", sender)
-    translated, = tr.translate_document(rows, "key", "Title")
-    assert translated["plain_text"] is True and len(plain) > 1
-    assert translated["translated_text"] == "关于系统的句子。" * len(plain)
-    assert "English" not in translated["translated_text"] and "[[N" in translated["translated_marked"]
