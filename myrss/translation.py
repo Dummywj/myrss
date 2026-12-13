@@ -701,6 +701,16 @@ class BudgetExceeded(Exception):
     """The durable UTC daily reservation has reached its configured ceiling."""
 
 
+def anthropic_cost(input_tokens, cache_write, cache_read, output_tokens, config):
+    """Official per-request price; prompts over the threshold pay the multiplier on every category."""
+    long_context = input_tokens + cache_write + cache_read > config.anthropic_long_context_threshold_tokens
+    factor = config.anthropic_long_context_multiplier if long_context else 1
+    return factor * (input_tokens * config.anthropic_input_usd_per_million
+                     + cache_write * config.anthropic_cache_write_usd_per_million
+                     + cache_read * config.anthropic_cache_read_usd_per_million
+                     + output_tokens * config.anthropic_output_usd_per_million) / 1_000_000
+
+
 def request_cost(batch, sender=None):
     config = settings()
     if config.haiku_transport == "api" and (
@@ -708,8 +718,7 @@ def request_cost(batch, sender=None):
     ):
         payload = _anthropic_payload(batch, config)
         input_tokens = len(json.dumps(payload, ensure_ascii=False).encode())
-        return (input_tokens * config.anthropic_input_usd_per_million
-                + payload["max_tokens"] * config.anthropic_output_usd_per_million) / 1_000_000
+        return anthropic_cost(input_tokens, 0, 0, payload["max_tokens"], config)
     # UTF-8 bytes upper-bound input tokens, plus room for system prompt/envelope.
     input_tokens = len(json.dumps(request_data(batch), ensure_ascii=False).encode()) + 3000
     return (input_tokens * config.translation_input_usd_per_million
@@ -750,10 +759,7 @@ def budgeted_request(batch, key, sender=None):
                 return
             input_count, cache_write, cache_read, output_count = tokens
             _record_usage(input_count + cache_write + cache_read, output_count)
-            actual = (input_count * config.anthropic_input_usd_per_million
-                      + cache_write * config.anthropic_cache_write_usd_per_million
-                      + cache_read * config.anthropic_cache_read_usd_per_million
-                      + output_count * config.anthropic_output_usd_per_million) / 1_000_000
+            actual = anthropic_cost(input_count, cache_write, cache_read, output_count, config)
         elif "cost_usd" in usage:
             actual = usage["cost_usd"]
             if type(actual) not in {int, float} or actual < 0 or not math.isfinite(actual):

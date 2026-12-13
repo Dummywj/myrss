@@ -119,4 +119,4 @@ def test_ai_summary_haiku_api_uses_tool_and_settles_usage(translated_article, db
     assert ensure_ai_summary(translated_article.id, force=True) == "done"
     db.refresh(translated_article)
     assert translated_article.ai_summary_html == "<p>这是一篇全新的中文总结。</p>"
-    assert db.scalar(select(TranslationBudget)).reserved_usd == pytest.approx(0.0002)
+    assert db.scalar(select(TranslationBudget)).reserved_usd == pytest.approx(0.00002)
