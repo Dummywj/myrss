@@ -332,6 +332,31 @@ def test_budget_fuse_defers_instead_of_failing(db, feed, downloads, monkeypatch)
     assert stored.stage == "assets_ready" and stored.stage_error["message"] == "translation_budget_fuse"
 
 
+def test_partial_translation_hit_by_budget_fuse_defers_not_fails(db, feed, downloads, monkeypatch):
+    from myrss.translation import BudgetExceeded, translate_one
+    from tests.test_translation import fake_sender
+
+    monkeypatch.setattr(pipeline, "api_key", lambda: "fake")
+    calls = []
+
+    def sender(batch, key):
+        calls.append(1)
+        if len(calls) == 2:
+            raise BudgetExceeded()
+        return fake_sender(batch, key)
+
+    monkeypatch.setattr(pipeline, "translator", lambda ident, key: translate_one(ident, key, sender))
+    first, second = (" ".join(f"{name} sentence number {n} is here." for n in range(300)) for name in "AB")
+    article = make(db, feed, f"<p>{first}</p><p>{second}</p>")
+    pipeline.advance(article.id)
+    db.expire_all()
+    stored = db.get(Article, article.id)
+    assert len(calls) == 2
+    assert stored.stage == "assets_ready" and stored.stage_error["message"] == "translation_budget_fuse"
+    assert stored.translation["status"] == "pending"
+    assert [b["translated_text"] is not None for b in stored.translation["blocks"]] == [True, True, False, False]
+
+
 def test_collection_cannot_overwrite_localized_body(db, feed):
     from myrss.worker import preserve_extracted_body
 
