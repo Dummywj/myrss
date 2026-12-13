@@ -13,7 +13,6 @@ import time
 import uuid
 from datetime import UTC, datetime
 from html import escape
-from http.client import IncompleteRead
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -36,13 +35,7 @@ from myrss.models import (
     TranslationRun,
 )
 from myrss.schedule import latest_slot
-from myrss.translation_dom import (
-    MARKER,
-    StructureValidationError,
-    prepare,
-    render,
-    validate_markers,
-)
+from myrss.translation_dom import MARKER, prepare, render, validate_markers
 from myrss.translation_dom import fingerprint as dom_fingerprint
 from myrss.translation_prompts import (
     AI_SUMMARY_PROMPT as AI_SUMMARY_PROMPT,
@@ -54,8 +47,6 @@ from myrss.translation_prompts import (
     BATCH_TRANSLATE_TOOL_SCHEMA,
     BATCH_TRANSLATE_USER_TEMPLATE,
     GITHUB_DIGEST_TOOL_SCHEMA,
-    INLINE_RECOVERY_PROMPT,
-    INLINE_RECOVERY_TOOL_SCHEMA,
     PREPASS_SYSTEM_PROMPT,
     PREPASS_TOOL_SCHEMA,
     PREPASS_USER_TEMPLATE,
@@ -211,7 +202,7 @@ def translate_titles(titles, key, sender=None):
     for attempt in range(3):
         try:
             return validate_titles(sender(batch, key), batch)
-        except (BudgetExceeded, ProviderRefusal):
+        except BudgetExceeded:
             raise
         except Exception:
             if attempt < 2:
@@ -313,7 +304,7 @@ def translate_summaries(summaries, key, sender=None):
     for attempt in range(3):
         try:
             return validate_summaries(sender(batch, key), batch)
-        except (BudgetExceeded, ProviderRefusal):
+        except BudgetExceeded:
             raise
         except Exception:
             if attempt < 2:
@@ -413,21 +404,14 @@ def request_data(batch):
         if batch[0].get("_github_digest_retry_error"):
             data["validation_error"] = batch[0]["_github_digest_retry_error"]
         return data
-    if batch and batch[0].get("_inline_recovery"):
-        return batch[0]["recovery_context"]
     if batch and batch[0].get("_summary_batch"):
         return {"summaries": [{"index": b["index"], "summary": b["source_text"]} for b in batch]}
     if batch and batch[0].get("_title_batch"):
         return {"titles": [{"index": b["index"], "title": b["source_text"]} for b in batch]}
-    data = {"blocks": [
-        {"index": b["index"], "source_text": b["source_text"],
-         **({"linked_slots": b["linked_slots"]} if b.get("linked_slots") else {})}
-        for b in batch
-    ]}
+    data = {"blocks": [{"index": b["index"], "source_text": b["source_text"]} for b in batch]}
     if batch and "article_title" in batch[0]:
         data.update(article_title=batch[0]["article_title"],
-                    previous_context=batch[0].get("previous_context", ""),
-                    previous_zh=batch[0].get("previous_zh", ""))
+                    previous_context=batch[0].get("previous_context", ""))
     return data
 
 
@@ -466,9 +450,6 @@ def request_batch(batch, key, usage_callback=None):
 _ANTHROPIC_TASKS = {
     "_article_brief": (PREPASS_SYSTEM_PROMPT, PREPASS_TOOL_SCHEMA, 4096, "translation_thinking_effort"),
     "_review_patch": (REFLECT_SYSTEM_PROMPT, REFLECT_TOOL_SCHEMA, 8192, "translation_thinking_effort"),
-    "_inline_recovery": (
-        INLINE_RECOVERY_PROMPT, INLINE_RECOVERY_TOOL_SCHEMA, 8192, "translation_thinking_effort",
-    ),
     "_title_batch": (TITLE_PROMPT, TITLE_TOOL_SCHEMA, 4096, None),
     "_summary_batch": (SUMMARY_PROMPT, SUMMARY_TOOL_SCHEMA, 4096, None),
     "_ai_summary": (AI_SUMMARY_PROMPT, AI_SUMMARY_TOOL_SCHEMA, 4096, "translation_thinking_effort"),
@@ -498,22 +479,9 @@ def _anthropic_user_content(task, batch, first):
                 {"type": "text", "text": brief, "cache_control": {"type": "ephemeral"}},
                 {"type": "text", "text": user_text},
             ]
-    elif task == "_inline_recovery":
-        user_text = json.dumps(first["recovery_context"], ensure_ascii=False)
-        if brief := first.get("article_brief"):
-            return [
-                {"type": "text", "text": brief, "cache_control": {"type": "ephemeral"}},
-                {"type": "text", "text": user_text},
-            ]
     elif task == "_body":
         previous = first.get("previous_zh", "")
-        previous_source = first.get("previous_context", "")
-        previous_context_block = (
-            f"<previous_source>\n{escape(previous_source, quote=False)}\n</previous_source>\n"
-            if previous_source else ""
-        )
-        if previous:
-            previous_context_block += f"<previous_zh>\n{escape(previous, quote=False)}\n</previous_zh>\n"
+        previous_context_block = f"<previous_zh>\n{escape(previous, quote=False)}\n</previous_zh>\n" if previous else ""
         user_text = BATCH_TRANSLATE_USER_TEMPLATE.format(
             previous_context_block=previous_context_block,
             blocks_json=json.dumps(request_data(batch)["blocks"], ensure_ascii=False),
@@ -557,7 +525,7 @@ def request_batch_haiku(batch, key, usage_callback=None):
     if key in (None, "", "claude-cli"):
         key = found_key
     if not key:
-        raise ProviderResponseError("Anthropic credentials are unavailable")
+        raise ValueError("Anthropic credentials are unavailable")
     payload = _anthropic_payload(batch, config)
     request = Request(
         base_url.rstrip("/") + "/v1/messages",
@@ -570,86 +538,47 @@ def request_batch_haiku(batch, key, usage_callback=None):
     )
     request.add_unredirected_header("X-api-key", key)
     with urlopen(request, timeout=120) as response:
-        try:
-            value = json.loads(response.read(2_000_000))
-        except (IncompleteRead, json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise MalformedProviderResponse("invalid provider response") from exc
+        value = json.loads(response.read(2_000_000))
     if not isinstance(value, dict):
-        raise MalformedProviderResponse("invalid provider envelope")
+        raise ValueError("incomplete response")
     if usage_callback and isinstance(value.get("usage"), dict):
         usage_callback({**value["usage"], "provider": "anthropic"})
-    stop_reason = value.get("stop_reason")
-    if stop_reason == "refusal":
-        raise ProviderRefusal("provider refusal")
-    if stop_reason == "max_tokens":
-        raise TruncatedProviderResponse("provider output token limit reached")
     content = value.get("content")
-    if isinstance(content, list):
+    if value.get("stop_reason") != "max_tokens" and isinstance(content, list):
         for block in content:
-            if not isinstance(block, dict) or block.get("type") != "tool_use":
-                continue
-            if block.get("name") != payload["tool_choice"]["name"]:
-                continue
-            if isinstance(block.get("input"), dict):
-                return block["input"]
-            raise MalformedProviderResponse("invalid provider tool input")
-    raise MalformedProviderResponse("invalid provider tool envelope")
+            if (isinstance(block, dict) and block.get("type") == "tool_use"
+                    and block.get("name") == payload["tool_choice"]["name"]):
+                if isinstance(block.get("input"), dict):
+                    return block["input"]
+                break
+    raise ValueError("incomplete response")
 
 
 def _request_batch_haiku_cli(batch, key, usage_callback=None):
     config = settings()
-    try:
-        process = subprocess.run(
-            [config.claude_executable, "-p", "--model", config.claude_model, "--tools", "",
-             "--no-session-persistence", "--output-format", "json",
-             "--system-prompt", (
-                 AI_SUMMARY_PROMPT if batch and batch[0].get("_ai_summary") else
-                 HAIKU_PREAMBLE + GITHUB_DIGEST_PROMPT if batch and batch[0].get("_github_digest") else
-                 INLINE_RECOVERY_PROMPT if batch and batch[0].get("_inline_recovery") else
-                 SUMMARY_PROMPT if batch and batch[0].get("_summary_batch") else
-                 TITLE_PROMPT if batch and batch[0].get("_title_batch") else HAIKU_PREAMBLE + SYSTEM_PROMPT)],
-            input=json.dumps(request_data(batch), ensure_ascii=False),
-            capture_output=True, text=True, timeout=300, check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise ProviderTimeout("CLI timeout") from exc
+    process = subprocess.run(
+        [config.claude_executable, "-p", "--model", config.claude_model, "--tools", "",
+         "--no-session-persistence", "--output-format", "json",
+         "--system-prompt", (
+             AI_SUMMARY_PROMPT if batch and batch[0].get("_ai_summary") else
+             HAIKU_PREAMBLE + GITHUB_DIGEST_PROMPT if batch and batch[0].get("_github_digest") else
+             SUMMARY_PROMPT if batch and batch[0].get("_summary_batch") else
+             TITLE_PROMPT if batch and batch[0].get("_title_batch") else HAIKU_PREAMBLE + SYSTEM_PROMPT)],
+        input=json.dumps(request_data(batch), ensure_ascii=False),
+        capture_output=True, text=True, timeout=300, check=False,
+    )
     if process.returncode:
-        raise ProviderResponseError("claude failed")
-    try:
-        value = json.loads(process.stdout)
-    except json.JSONDecodeError as exc:
-        raise MalformedProviderResponse("invalid CLI response") from exc
-    if not isinstance(value, dict):
-        raise MalformedProviderResponse("invalid CLI envelope")
+        raise ValueError("claude failed")
+    value = json.loads(process.stdout)
     if usage_callback:
         usage_callback({"cost_usd": value.get("total_cost_usd")})
-    stop_reason = value.get("stop_reason")
-    if stop_reason == "refusal":
-        raise ProviderRefusal("CLI refusal")
-    if stop_reason == "max_tokens":
-        raise TruncatedProviderResponse("CLI output token limit reached")
-    if value.get("is_error"):
-        raise ProviderResponseError("CLI failed")
-    result = value.get("result")
-    if stop_reason not in ("end_turn", None) or not isinstance(result, str):
-        raise MalformedProviderResponse("invalid CLI result envelope")
-    text_ = re.sub(r"^```(?:json)?\s*|\s*```$", "", result.strip())
-    try:
-        return json.loads(text_)
-    except json.JSONDecodeError as exc:
-        raise MalformedProviderResponse("invalid CLI response") from exc
+    if value.get("is_error") or value.get("stop_reason") not in {"end_turn", None}:
+        raise ValueError("incomplete response")
+    text_ = re.sub(r"^```(?:json)?\s*|\s*```$", "", value["result"].strip())
+    return json.loads(text_)
 
 
 SLOT = re.compile(r"\[\[N(\d+)\]\](.*?)\[\[/N\1\]\]", re.S)
-NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
-
-
-def _normalized_numbers(value):
-    # Separate marker boundaries so removing them never splices adjacent numbers together.
-    return sorted(
-        (number.lstrip("0") or "0") if number.isdigit() else number
-        for number in NUMBER.findall(MARKER.sub(" ", value))
-    )
 
 
 def absorb_outside(translated):
@@ -676,37 +605,31 @@ def absorb_outside(translated):
     return "".join(pieces)
 
 
+def _added_tags(translated, source):
+    """Reject HTML the model invented, but keep tag-like text the article itself quotes
+    (for example a literal <system-reminder> in a prose paragraph)."""
+    return any(tag not in source for tag in re.findall(r"<[^>]+>", translated))
+
+
 def validate(value, batch):
     if not isinstance(value, dict) or set(value) != {"blocks"}:
         raise ValueError("invalid envelope")
     rows = value["blocks"]
     if not isinstance(rows, list) or len(rows) != len(batch):
         raise ValueError("missing blocks")
+    sources = {b["index"]: b.get("source_text", "") for b in batch}
     result = {}
     for row in rows:
         # Extra keys (the model sometimes echoes source_text) are harmless; missing ones are not.
         if not isinstance(row, dict) or not {"index", "translated_text"} <= set(row):
             raise ValueError("invalid block")
         index, translated = row["index"], row["translated_text"]
-        source_row = next((b for b in batch if b["index"] == index), {})
-        linked_slots = source_row.get("linked_slots", ())
-        if isinstance(translated, str) and not linked_slots:
+        if isinstance(translated, str):
             translated = absorb_outside(translated)
         if (type(index) is not int or index in result or not isinstance(translated, str)
                 or not translated.strip() or len(translated) > 16000
-                or re.search(r"<[^>]+>", translated)):
+                or _added_tags(translated, sources.get(index, ""))):
             raise ValueError("invalid translation")
-        source = source_row.get("marked_source", source_row.get("source_text", ""))
-        if _normalized_numbers(source) != _normalized_numbers(translated):
-            raise ValueError("block numbers changed")
-        if linked_slots:
-            source_slots = {int(slot): value for slot, value in SLOT.findall(source)}
-            translated_slots = validate_markers(source, translated, linked_slots)
-            for slot in linked_slots:
-                if slot not in source_slots:
-                    raise ValueError("link label slot missing")
-                if _normalized_numbers(source_slots[slot]) != _normalized_numbers(translated_slots[slot]):
-                    raise ValueError("link label numbers changed")
         # Numbers and proper names can legitimately remain unchanged.
         label = MARKER.sub("", translated)
         # Non-prose blocks (names, numbers, formulas, table cells, title-like labels) may carry
@@ -786,26 +709,6 @@ def status(blocks):
 
 class BudgetExceeded(Exception):
     """The durable UTC daily reservation has reached its configured ceiling."""
-
-
-class ProviderResponseError(ValueError):
-    """The provider rejected the request or otherwise cannot continue."""
-
-
-class ProviderRefusal(ProviderResponseError):
-    """The provider explicitly declined the request."""
-
-
-class MalformedProviderResponse(ProviderResponseError):
-    """The provider returned an unusable envelope that can be retried."""
-
-
-class TruncatedProviderResponse(ProviderResponseError):
-    """The provider reached its output limit. Try a smaller batch."""
-
-
-class ProviderTimeout(ProviderResponseError):
-    """The CLI provider did not return within the dispatch timeout."""
 
 
 def request_cost(batch, sender=None):
@@ -948,17 +851,7 @@ def _document_batches(blocks, max_chars, max_blocks=None):
 
 
 def _marked_source_rows(blocks):
-    return [
-        {"index": row["index"], "source_text": row["marked_source"],
-         **({"linked_slots": row["linked_slots"]} if row.get("linked_slots") else {})}
-        for row in blocks
-    ]
-
-
-def _resume_blocks(source, saved):
-    # Older checkpoints predate link metadata. Reuse the current source DOM's slot IDs.
-    links = {row["index"]: row["linked_slots"] for row in source}
-    return [{**row, "linked_slots": links[row["index"]]} for row in saved]
+    return [{"index": row["index"], "source_text": row["marked_source"]} for row in blocks]
 
 
 def _store_translation(row, translated):
@@ -966,188 +859,19 @@ def _store_translation(row, translated):
     row["translated_text"] = space_zh_text(MARKER.sub("", translated))
 
 
-def _body_response_rows(value, batch):
-    """Validate the provider envelope and basic row types without content guards."""
-    if not isinstance(value, dict) or set(value) != {"blocks"}:
-        raise MalformedProviderResponse("invalid body envelope")
-    rows = value["blocks"]
-    if not isinstance(rows, list) or len(rows) != len(batch):
-        raise MalformedProviderResponse("missing body blocks")
-    expected = {row["index"] for row in batch}
-    result = {}
-    for row in rows:
-        if not isinstance(row, dict) or not {"index", "translated_text"} <= set(row):
-            raise MalformedProviderResponse("invalid body block")
-        index, translated = row["index"], row["translated_text"]
-        if (type(index) is not int or index not in expected or index in result
-                or not isinstance(translated, str) or not translated.strip()
-                or len(translated) > 16000 or re.search(r"<[^>]+>", translated)):
-            raise MalformedProviderResponse("invalid body translation")
-        result[index] = translated
-    if set(result) != expected:
-        raise MalformedProviderResponse("body indices mismatch")
-    return result
-
-
-def _recovery_slots(row):
-    linked_slots = set(row.get("linked_slots", ()))
-    return [
-        {"slot_id": int(match[1]), "source_text": match[2],
-         "linked": int(match[1]) in linked_slots}
-        for match in SLOT.finditer(row["source_text"])
-    ]
-
-
-def _recover_inline_batch(batch, drafts, key, sender, previous_zh, recovery_budget):
-    """Translate complete paragraphs into plain slot rows, then rebuild markers locally."""
-    targets = {}
-    paragraphs = []
-    for row in batch:
-        source_slots = _recovery_slots(row)
-        if not source_slots:
-            continue
-        index = row["index"]
-        targets[index] = (row, source_slots)
-        paragraphs.append({
-            "index": index,
-            "article_title": row.get("article_title", ""),
-            "feed_name": row.get("feed_name", ""),
-            "previous_source": row.get("_recovery_previous_source", "")[-500:],
-            "previous_zh": previous_zh[-500:],
-            "next_source": row.get("_recovery_next_source", "")[:500],
-            "paragraph": MARKER.sub("", row["source_text"]),
-            "source_slots": source_slots,
-            "damaged_draft": re.sub(r"\[\[/?N\d+\]\]", "", drafts[index])[:3000],
-        })
-    if not paragraphs:
-        return {}
-    first = batch[0]
-    request = [{
-        "_inline_recovery": True,
-        "article_brief": first.get("article_brief", ""),
-        "recovery_context": {"article_brief": first.get("article_brief", ""),
-                             "paragraphs": paragraphs},
-        "_translation_attempt_state": recovery_budget,
-    }]
-    response = sender(request, key)
-    if not isinstance(response, dict) or set(response) != {"translations"}:
-        return {}
-    translations = response["translations"]
-    if not isinstance(translations, list):
-        return {}
-    expected_indices = set(targets)
-    actual_indices = [row.get("index") if isinstance(row, dict) else None for row in translations]
-    if (any(type(index) is not int or index not in expected_indices for index in actual_indices)
-            or actual_indices != sorted(set(actual_indices))):
-        return {}
-    recovered = {}
-    for actual in translations:
-        index = actual.get("index")
-        row, source_slots = targets[index]
-        slots = actual.get("slots")
-        if (set(actual) != {"index", "slots"} or not isinstance(slots, list)
-                or len(slots) != len(source_slots)):
-            continue
-        marked_parts = []
-        for expected, slot in zip(source_slots, slots, strict=True):
-            if (not isinstance(slot, dict) or set(slot) != {"slot_id", "translated_text"}
-                    or type(slot["slot_id"]) is not int
-                    or slot["slot_id"] != expected["slot_id"]
-                    or not isinstance(slot["translated_text"], str)):
-                marked_parts = []
-                break
-            translated = slot["translated_text"].strip()
-            if (not translated or len(translated) > 8000
-                    or re.search(r"<[^>]+>|\[\[", translated)):
-                marked_parts = []
-                break
-            slot_id = expected["slot_id"]
-            marked_parts.append(f"[[N{slot_id}]]{translated}[[/N{slot_id}]]")
-        if not marked_parts:
-            continue
-        marked = "".join(marked_parts)
-        try:
-            validated = validate(
-                {"blocks": [{"index": index, "translated_text": marked}]}, [row],
-            )[index]
-            validate_markers(row["source_text"], validated)
-        except ValueError:
-            continue
-        recovered[index] = validated
-    return recovered
-
-
-def _review_marker_slots(batch, key, sender, drafts):
-    """Preserve the existing non-Haiku marker review path."""
-    review = [{
-        "_review_patch": True,
-        "article_brief": batch[0].get("article_brief", "") or _article_tags(
-            batch[0].get("article_title", ""), batch[0].get("feed_name", ""),
-        ),
-        "source_blocks": [
-            {"index": row["index"], "source_text": row["source_text"],
-             **({"linked_slots": row["linked_slots"]} if row.get("linked_slots") else {})}
-            for row in batch
-        ],
-        "draft_blocks": [
-            {"index": row["index"], "translated_text": drafts[row["index"]]}
-            for row in batch
-        ],
-    }]
-    response = sender(review, key)
-    if not isinstance(response, dict) or not isinstance(response.get("patches"), list):
-        raise ValueError("invalid marker repair response")
-    targets = {row["index"]: row for row in batch}
-    repaired = {}
-    for patch in response["patches"]:
-        if not isinstance(patch, dict):
-            continue
-        index, revised = patch.get("index"), patch.get("revised_text")
-        if type(index) is not int or index not in targets or not isinstance(revised, str):
-            continue
-        try:
-            value = validate({"blocks": [{"index": index, "translated_text": revised}]},
-                             [targets[index]])[index]
-            validate_markers(targets[index]["source_text"], value)
-        except ValueError:
-            continue
-        repaired[index] = value
-    return repaired
-
-
-def _translate_document_batch_legacy(batch, key, sender, targets, previous_zh):
-    """Retain the existing non-Haiku batch validation and retry behavior."""
+def _translate_document_batch(batch, key, sender, targets, previous_zh):
+    """Validate a batch atomically and split rejected batches down to individual blocks."""
     request = [
-        {**row, "previous_zh": previous_zh}
+        {**row, "previous_zh": previous_zh,
+         "previous_context": row["previous_context"] + "\nPrevious Chinese: " + previous_zh}
         for row in batch
     ]
-    repair_attempted = False
     for attempt in range(3):
         try:
             values = validate(sender(request, key), batch)
-            invalid_markers = []
             for row in batch:
-                try:
-                    validate_markers(row["source_text"], values[row["index"]])
-                except ValueError:
-                    invalid_markers.append(row["index"])
-            repaired = {}
-            if invalid_markers and not repair_attempted:
-                repair_attempted = True
-                repaired = _review_marker_slots(batch, key, sender, values)
-                for index in invalid_markers:
-                    if index in repaired:
-                        values[index] = repaired[index]
-            if any(index not in repaired for index in invalid_markers):
-                raise ValueError("marker repair incomplete")
+                validate_markers(row["source_text"], values[row["index"]])
         except BudgetExceeded:
-            raise
-        except HTTPError as exc:
-            if 400 <= exc.code < 500 and exc.code not in {408, 409, 425, 429}:
-                raise
-            if attempt < 2:
-                time.sleep(attempt + 1)
-                continue
             raise
         except Exception:
             if attempt < 2:
@@ -1160,156 +884,33 @@ def _translate_document_batch_legacy(batch, key, sender, targets, previous_zh):
     if len(batch) == 1:
         return previous_zh
     middle = len(batch) // 2
-    previous_zh = _translate_document_batch_legacy(batch[:middle], key, sender, targets, previous_zh)
-    return _translate_document_batch_legacy(batch[middle:], key, sender, targets, previous_zh)
+    previous_zh = _translate_document_batch(batch[:middle], key, sender, targets, previous_zh)
+    return _translate_document_batch(batch[middle:], key, sender, targets, previous_zh)
 
 
-TRANSIENT_HTTP_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504, 529}
-SPLITTABLE_HTTP_STATUSES = {408, 500, 504}
-
-
-def _translate_document_batch_haiku(batch, key, sender, targets, previous_zh, recovery_budget,
-                                    retry_provider_failures):
-    quality_batch = batch
-    recovery_attempted = False
-    for attempt in range(3):
-        request = [{**row, "previous_zh": previous_zh,
-                    "_translation_attempt_state": recovery_budget} for row in quality_batch]
-        try:
-            raw = sender(request, key)
-            drafts = _body_response_rows(raw, quality_batch)
-        except TruncatedProviderResponse:
-            break
-        except (URLError, TimeoutError, ConnectionResetError, ProviderTimeout) as exc:
-            recovery_budget["provider_failure_seen"] = True
-            if isinstance(exc, HTTPError) and exc.code not in TRANSIENT_HTTP_STATUSES:
-                raise
-            if retry_provider_failures and attempt < 2:
-                time.sleep(attempt + 1)
-                continue
-            # One bisection per document for failures that can depend on request size.
-            # An outage or rate limit must not multiply transport retries across a batch tree.
-            splittable = (
-                isinstance(exc, (TimeoutError, ProviderTimeout))
-                or (isinstance(exc, HTTPError) and exc.code in SPLITTABLE_HTTP_STATUSES)
-                or (isinstance(exc, URLError) and isinstance(exc.reason, TimeoutError))
-            )
-            if splittable and len(quality_batch) > 1 and not recovery_budget["transport_split_used"]:
-                recovery_budget["transport_split_used"] = True
-                break
-            raise
-        except MalformedProviderResponse:
-            if attempt < 2:
-                time.sleep(attempt + 1)
-                continue
-            break
-
-        structural_rows, quality_rows = [], []
-        valid_values = {}
-        for row in quality_batch:
-            index = row["index"]
-            draft = drafts[index]
-            try:
-                validate_markers(row["source_text"], draft, row.get("linked_slots", ()))
-            except StructureValidationError:
-                structural_rows.append(row)
-                continue
-            try:
-                valid_values[index] = validate(
-                    {"blocks": [{"index": index, "translated_text": draft}]}, [row],
-                )[index]
-            except ValueError:
-                quality_rows.append(row)
-        for index, translated in valid_values.items():
-            _store_translation(targets[index], translated)
-
-        recovered = {}
-        if (structural_rows and not recovery_attempted and recovery_budget["remaining"] > 0
-                and not recovery_budget["provider_failure_seen"]):
-            recovery_attempted = True
-            recovery_budget["remaining"] -= 1
-            try:
-                recovered = _recover_inline_batch(
-                    structural_rows, drafts, key, sender, previous_zh, recovery_budget,
-                )
-            except (MalformedProviderResponse, TruncatedProviderResponse):
-                recovered = {}
-            for index, translated in recovered.items():
-                _store_translation(targets[index], translated)
-
-        unresolved = {row["index"] for row in quality_rows}
-        unresolved.update(row["index"] for row in structural_rows if row["index"] not in recovered)
-        quality_batch = [row for row in quality_batch if row["index"] in unresolved]
-        if not quality_batch:
-            return _translated_context(batch, targets, previous_zh)
-        if attempt == 2:
-            break
-
-    if len(quality_batch) > 1:
-        middle = len(quality_batch) // 2
-        earlier_zh = _translate_document_batch_haiku(
-            quality_batch[:middle], key, sender, targets, previous_zh,
-            recovery_budget, retry_provider_failures,
-        )
-        _translate_document_batch_haiku(
-            quality_batch[middle:], key, sender, targets, earlier_zh,
-            recovery_budget, retry_provider_failures,
-        )
-    return _translated_context(batch, targets, previous_zh)
-
-
-def _translated_context(batch, targets, previous_zh):
-    translated = [targets[row["index"]]["translated_text"] for row in batch
-                  if targets[row["index"]].get("translated_text")]
-    return " ".join(translated)[-800:] if translated else previous_zh
-
-
-def _translate_document_batch(batch, key, sender, targets, previous_zh, recovery_budget,
-                              retry_provider_failures):
-    if recovery_budget["enabled"]:
-        return _translate_document_batch_haiku(
-            batch, key, sender, targets, previous_zh, recovery_budget,
-            retry_provider_failures,
-        )
-    return _translate_document_batch_legacy(batch, key, sender, targets, previous_zh)
-
-
-def _split_marked_block(marked, max_chars, linked_slots=()):
+def _split_marked_block(marked, max_chars):
     """Keep original slot IDs while splitting source text into request-sized fragments."""
     fragments = []
-    linked_slots = set(linked_slots)
     for ident, text_ in SLOT.findall(marked):
         opening, closing = f"[[N{ident}]]", f"[[/N{ident}]]"
         capacity = max_chars - len(opening) - len(closing)
         while len(text_) > capacity:
             spaces = list(re.finditer(r"\s+", text_[:capacity]))
             end = spaces[-1].end() if spaces and spaces[-1].end() >= capacity // 2 else capacity
-            fragment = {"index": len(fragments), "marked_source": opening + text_[:end] + closing}
-            if int(ident) in linked_slots:
-                fragment["linked_slots"] = [int(ident)]
-            fragments.append(fragment)
+            fragments.append({"index": len(fragments), "marked_source": opening + text_[:end] + closing})
             text_ = text_[end:]
         if text_:
-            fragment = {"index": len(fragments), "marked_source": opening + text_ + closing}
-            if int(ident) in linked_slots:
-                fragment["linked_slots"] = [int(ident)]
-            fragments.append(fragment)
+            fragments.append({"index": len(fragments), "marked_source": opening + text_ + closing})
     return fragments
 
 
-def _translate_oversized_block(row, key, sender, max_chars, context, previous_zh,
-                              recovery_budget, retry_provider_failures):
-    fragments = _split_marked_block(
-        row["marked_source"], max_chars, row.get("linked_slots", ()),
-    )
+def _translate_oversized_block(row, key, sender, max_chars, context, previous_zh):
+    fragments = _split_marked_block(row["marked_source"], max_chars)
     targets = {fragment["index"]: fragment for fragment in fragments}
     original_previous = previous_zh
     for rows in _document_batches(fragments, max_chars, 30):
         batch = [{**source, **context} for source in _marked_source_rows(rows)]
-        previous_zh = _translate_document_batch(
-            batch, key, sender, targets, previous_zh, recovery_budget,
-            retry_provider_failures,
-        )
+        previous_zh = _translate_document_batch(batch, key, sender, targets, previous_zh)
         if any("translated_marked" not in fragment for fragment in rows):
             return original_previous
     translated_slots = {}
@@ -1377,7 +978,6 @@ def translate_document(
         and config.translation_backend == "haiku" and config.haiku_transport == "api"
     )
     sender = sender or budgeted_request
-    retry_provider_failures = sender is not limited_request
     # A fuse trip from an earlier run must not stick to the cached blocks forever.
     result = [{k: v for k, v in row.items() if k != "budget_exhausted"} for row in blocks]
     if not result:
@@ -1395,12 +995,6 @@ def translate_document(
             )
         )
     targets = {row["index"]: row for row in result}
-    recovery_budget = {
-        "remaining": min(8, max(1, math.ceil(len(result) * 0.05))),
-        "provider_failure_seen": False,
-        "transport_split_used": False,
-        "enabled": config.translation_backend == "haiku",
-    }
     article_brief = ""
     try:
         if enable_prepass:
@@ -1408,19 +1002,10 @@ def translate_document(
                 batch = [{
                     "_article_brief": True, "article_title": title, "feed_name": feed_name,
                     "source_text": extract_prepass_excerpt(result),
-                    "_translation_attempt_state": recovery_budget,
                 }]
                 article_brief = render_article_brief(title, feed_name, validate_article_brief(sender(batch, key)))
-            except (BudgetExceeded, ProviderRefusal):
+            except BudgetExceeded:
                 raise
-            except HTTPError as exc:
-                if exc.code not in TRANSIENT_HTTP_STATUSES:
-                    raise
-                recovery_budget["provider_failure_seen"] = True
-                log.warning("translation_prepass_failed status=%s", exc.code)
-            except (URLError, TimeoutError, ConnectionResetError, ProviderTimeout) as exc:
-                recovery_budget["provider_failure_seen"] = True
-                log.warning("translation_prepass_failed error_type=%s", type(exc).__name__)
             except Exception as exc:
                 log.warning("translation_prepass_failed error_type=%s", type(exc).__name__)
         first_pending = next(
@@ -1433,55 +1018,18 @@ def translate_document(
             space_zh_text(MARKER.sub("", row["translated_marked"])) for row in completed
         )[-800:]
         previous_source = " ".join(row["source_text"] for row in completed)[-1500:]
-        positions = {row["index"]: index for index, row in enumerate(result)}
         for rows in _document_batches(pending, max_chars, 30 if harness_active else None):
             context = {"article_title": title, "feed_name": feed_name, "article_brief": article_brief,
                        "previous_context": previous_source}
-            recovery_neighbors = {}
-            for row in rows:
-                position = positions[row["index"]]
-                recovery_neighbors[row["index"]] = {
-                    "_recovery_previous_source": (
-                        result[position - 1]["source_text"][-500:] if position > 0 else ""
-                    ),
-                    "_recovery_next_source": (
-                        result[position + 1]["source_text"][:500]
-                        if position + 1 < len(result) else ""
-                    ),
-                }
             if harness_active and len(rows[0]["marked_source"]) > max_chars:
-                previous_zh = _translate_oversized_block(
-                    rows[0], key, sender,
-                    max_chars,
-                    {**context, **recovery_neighbors[rows[0]["index"]]},
-                    previous_zh, recovery_budget,
-                    retry_provider_failures,
-                )
+                previous_zh = _translate_oversized_block(rows[0], key, sender, max_chars, context, previous_zh)
             else:
-                batch = [
-                    {**source, **context, **recovery_neighbors[source["index"]]}
-                    for source in _marked_source_rows(rows)
-                ]
-                previous_zh = _translate_document_batch(
-                    batch, key, sender, targets, previous_zh, recovery_budget,
-                    retry_provider_failures,
-                )
+                batch = [{**source, **context} for source in _marked_source_rows(rows)]
+                previous_zh = _translate_document_batch(batch, key, sender, targets, previous_zh)
             previous_source = " ".join(row["source_text"] for row in rows)[-1500:]
     except BudgetExceeded:
         for row in result:
             row["budget_exhausted"] = True
-        return result
-    except HTTPError as exc:
-        if 400 <= exc.code < 500 and exc.code not in {408, 409, 425, 429}:
-            log.warning("translation_request_rejected status=%s", exc.code)
-        else:
-            log.warning("translation_request_unavailable status=%s", exc.code)
-        return result
-    except ProviderRefusal:
-        log.warning("translation_request_refused")
-        return result
-    except (URLError, TimeoutError, ConnectionResetError, ProviderResponseError) as exc:
-        log.warning("translation_request_unavailable error_type=%s", type(exc).__name__)
         return result
     if enable_reflect and all(row.get("translated_marked") for row in result):
         _reflect_document(result, key, sender, article_brief or _article_tags(title, feed_name))
@@ -1551,7 +1099,7 @@ def run_translation(run_id, limit, feed_id=None, key=None):
                                 and (not english_title(article.title) or article.title_zh)):
                             db.rollback()
                             continue
-                        blocks = _resume_blocks(blocks, cached["blocks"])
+                        blocks = cached["blocks"]
                     run = db.get(TranslationRun, run_id)
                     if run is None:
                         run = TranslationRun(id=run_id, articles=0)
@@ -1635,26 +1183,17 @@ def gate():
 
 def limited_request(batch, key):
     """Retry transient provider failures without holding a concurrency slot during backoff."""
-    first = batch[0] if batch else {}
-    attempt_state = first.get("_translation_attempt_state")
-    max_attempts = 1 if first.get("_inline_recovery") else 6
-    for attempt in range(max_attempts):
+    for attempt in range(6):
         try:
             with gate():
                 return budgeted_request(batch, key)
-        except (URLError, TimeoutError, ConnectionResetError, ProviderTimeout) as exc:
-            if isinstance(exc, ProviderTimeout) and not isinstance(attempt_state, dict):
-                raise
-            if isinstance(attempt_state, dict):
-                attempt_state["provider_failure_seen"] = True
+        except (URLError, TimeoutError, ConnectionResetError) as exc:
             retry = None
             if isinstance(exc, HTTPError):
-                retryable = (TRANSIENT_HTTP_STATUSES if isinstance(attempt_state, dict)
-                             else {429, 502, 503, 504, 529})
-                if exc.code not in retryable:
+                if exc.code not in {429, 502, 503, 504, 529}:
                     raise
                 retry = exc.headers.get("Retry-After") if exc.headers else None
-            if attempt == max_attempts - 1:
+            if attempt == 5:
                 raise
             delay = float(retry) if retry and retry.replace(".", "", 1).isdigit() else 2 ** attempt * 5
             backoff_sleep(min(delay, 120) + random.uniform(0, 1))
@@ -1681,7 +1220,7 @@ def translate_one(ident, key, sender=None):
         if cached.get("fingerprint") == fingerprint:
             if cached["status"] == "done" and article.content_html_zh:
                 return "done"
-            blocks = _resume_blocks(blocks, cached["blocks"])
+            blocks = cached["blocks"]
         article.translation = {"fingerprint": fingerprint, "lang": "zh-CN",
                                "status": "pending", "blocks": blocks}
         db.commit()
