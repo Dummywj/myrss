@@ -326,6 +326,38 @@ def test_anthropic_budget_settles_both_directions(db, monkeypatch, config, outpu
     assert (actual < tr.request_cost(batch)) == (output_tokens == 1000)
 
 
+def _settle_cost(db, monkeypatch, usage):
+    def sender(batch, key, usage_callback):
+        usage_callback({"provider": "anthropic", **usage})
+        return {}
+
+    monkeypatch.setattr(tr, "request_batch_haiku", sender)
+    tr.budgeted_request([{"index": 0, "source_text": "Hello"}], "test-key")
+    db.expire_all()
+    return db.scalar(select(TranslationBudget)).reserved_usd
+
+
+def test_anthropic_settle_uses_haiku55_prices(db, monkeypatch, config):
+    usage = {"input_tokens": 1000, "cache_creation_input_tokens": 2000,
+             "cache_read_input_tokens": 3000, "output_tokens": 500}
+    assert _settle_cost(db, monkeypatch, usage) == pytest.approx(
+        (1000 * 0.10 + 2000 * 0.125 + 3000 * 0.01 + 500 * 0.50) / 1_000_000)
+
+
+def test_anthropic_settle_long_context_multiplies_all_categories(db, monkeypatch, config):
+    usage = {"input_tokens": 1000, "cache_creation_input_tokens": 2000,
+             "cache_read_input_tokens": 100_000, "output_tokens": 500}
+    assert _settle_cost(db, monkeypatch, usage) == pytest.approx(
+        5 * (1000 * 0.10 + 2000 * 0.125 + 100_000 * 0.01 + 500 * 0.50) / 1_000_000)
+
+
+def test_anthropic_reservation_covers_large_payload_settlement(db, monkeypatch, config):
+    batch = [{"index": 0, "source_text": "x" * 150_000}]
+    reserved = tr.request_cost(batch)
+    assert reserved >= 5 * 150_000 * 0.10 / 1_000_000
+    assert reserved >= tr.anthropic_cost(120_000, 0, 0, 8192, config)
+
+
 def test_prepass_excerpt_samples_plain_text_from_head_middle_tail():
     source = "A" * 4500 + "B" * 500 + "C" * 1500 + "D" * 3500 + "E" * 1500
     center = len(source) // 2 - 750
