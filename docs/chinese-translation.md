@@ -53,6 +53,22 @@ Configuration (environment variables use the `MYRSS_` prefix):
 | `TRANSLATION_CACHE_HIT_USD_PER_MILLION` | `0.006` | Flash conservative cached peak input rate |
 | `TRANSLATION_OUTPUT_USD_PER_MILLION` | `1.20` | Flash conservative peak output rate |
 
+Anthropic (Haiku 5.5) ledger rates, per million tokens:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `ANTHROPIC_INPUT_USD_PER_MILLION` | `0.10` | Uncached input |
+| `ANTHROPIC_CACHE_WRITE_USD_PER_MILLION` | `0.125` | 5-minute cache write |
+| `ANTHROPIC_CACHE_READ_USD_PER_MILLION` | `0.01` | Cache read |
+| `ANTHROPIC_OUTPUT_USD_PER_MILLION` | `0.50` | Output |
+| `ANTHROPIC_LONG_CONTEXT_THRESHOLD_TOKENS` | `100000` | Prompt length (input + cache write + cache read) above which the multiplier applies |
+| `ANTHROPIC_LONG_CONTEXT_MULTIPLIER` | `5.0` | Applied to all four categories of a request over the threshold |
+
+These rates follow official Haiku 5.5 prices as of 2026-12-13. The API goes
+through a relay, but the ledger deliberately uses the official prices. Each
+request is priced on its own; reservations apply the same multiplier when the
+UTF-8 byte estimate exceeds the threshold.
+
 Remove any old `MYRSS_TRANSLATION_MAX_ARTICLES=20` override to use the new default.
 `TRANSLATION_MAX_CHARS` belongs to the legacy block translator and does not limit
 the full-body pipeline. Match the configured rates to the selected provider/model.

@@ -86,7 +86,7 @@ def test_run_uses_ledger_without_touching_database(config, db, monkeypatch, tmp_
     assert db.scalar(select(func.count()).select_from(TranslationBudget)) == before
     result = json.loads((tmp_path / "runs" / "base" / "one.json").read_text())
     assert result["publishable"] and "译文" in result["content_html_zh"]
-    assert result["spend_usd"] == pytest.approx((1000 * 1.0 + 500 * 5.0) / 1_000_000)
+    assert result["spend_usd"] == pytest.approx((1000 * 0.10 + 500 * 0.50) / 1_000_000)
     assert summary["ledger_spent_usd"] == pytest.approx(2 * result["spend_usd"])
     assert mode(tmp_path / "runs" / "base") == 0o700 and mode(tmp_path / "runs" / "base" / "one.json") == 0o600
     assert mode(tmp_path / "runs" / "base" / "summary.json") == 0o600
