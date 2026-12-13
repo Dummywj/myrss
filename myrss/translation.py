@@ -605,12 +605,40 @@ def absorb_outside(translated):
     return "".join(pieces)
 
 
+QUOTED_LITERAL = re.compile(r'[“"「『`][^”"」』`\n]{1,300}[”"」』`]')
+SLASH_COMMAND = re.compile(r"(?<![A-Za-z0-9_/])/[A-Za-z][\w-]*(?:[ \t]+[A-Za-z0-9][\w'’.-]*)*")
+
+
+def _strip_literals(text_):
+    return SLASH_COMMAND.sub(" ", QUOTED_LITERAL.sub(" ", text_))
+
+
+def _name_list(label):
+    """Recognize bylines and credits made up of short capitalized entries."""
+    parts = re.split(r"[,;/|·&]|\band\b", label)
+    entries = [part.split() for part in parts if part.strip()]
+    if len(entries) < 3:
+        return False
+    for words in entries:
+        if not 1 <= len(words) <= 4:
+            return False
+        if not all(re.fullmatch(r"[A-Z][A-Za-z'’.-]*", word) for word in words):
+            return False
+    return True
+
+
+def _added_tags(translated, source):
+    """Allow tag-like literals that already occur in the source block."""
+    return any(tag not in source for tag in re.findall(r"<[^>]+>", translated))
+
+
 def validate(value, batch):
     if not isinstance(value, dict) or set(value) != {"blocks"}:
         raise ValueError("invalid envelope")
     rows = value["blocks"]
     if not isinstance(rows, list) or len(rows) != len(batch):
         raise ValueError("missing blocks")
+    sources = {b["index"]: b.get("source_text", "") for b in batch}
     result = {}
     for row in rows:
         # Extra keys (the model sometimes echoes source_text) are harmless; missing ones are not.
@@ -621,7 +649,7 @@ def validate(value, batch):
             translated = absorb_outside(translated)
         if (type(index) is not int or index in result or not isinstance(translated, str)
                 or not translated.strip() or len(translated) > 16000
-                or re.search(r"<[^>]+>", translated)):
+                or _added_tags(translated, sources.get(index, ""))):
             raise ValueError("invalid translation")
         # Numbers and proper names can legitimately remain unchanged.
         label = MARKER.sub("", translated)
@@ -638,10 +666,10 @@ def validate(value, batch):
         lowercase_words = [w for w in tokens if w.isalpha() and w.islower()]
         title_case = title_case or (bool(re.search(r"\d", bare)) and len(lowercase_words) <= 1)
         unchanged_label = (len(bare.split()) <= 10 and title_case
-                           and not re.search(r"[.!?]\s+\S", label))
+                           and not re.search(r"[.!?]\s+\S", label)) or _name_list(bare)
         if not CJK.search(translated) and not unchanged_label:
             raise ValueError("translation is not Chinese")
-        prose = MARKER.sub("", translated)
+        prose = _strip_literals(label)
         if not unchanged_label and re.search(r"(?:[A-Za-z][A-Za-z'’-]*[ ,;:]+){7,}[A-Za-z]", prose):
             raise ValueError("untranslated English prose")
         result[index] = space_zh_marked(translated.strip())
