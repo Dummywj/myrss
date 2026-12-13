@@ -79,7 +79,7 @@ def prepare(content):
     return root, rows, slots
 
 
-def validate_markers(source, translated):
+def validate_markers(source, translated, linked_slots=()):
     expected = MARKER.findall(source)
     if MARKER.findall(translated) != expected:
         raise StructureValidationError("damaged or reordered text placeholders")
@@ -87,12 +87,14 @@ def validate_markers(source, translated):
     matches = list(re.finditer(pattern, translated, re.S))
     if re.sub(pattern, "", translated, flags=re.S).strip():
         raise StructureValidationError("text outside placeholders")
+    linked_slots = set(linked_slots)
     for match in matches:
         original = re.search(r"\[\[N" + match[1] + r"\]\](.*?)\[\[/N" + match[1]
                              + r"\]\]", source, re.S)[1]
         # Chinese often absorbs a leading "The"/"A" into the next slot; tolerate that only
         # for short fragments while the block as a whole still carries translated text.
-        absorbed = (original.strip().lower() in {"the", "a", "an"}
+        absorbed = (int(match[1]) not in linked_slots
+                    and original.strip().lower() in {"the", "a", "an"}
                     and any(m[2].strip() for m in matches))
         if original.strip() and not match[2].strip() and not absorbed:
             raise StructureValidationError("missing translated text node")

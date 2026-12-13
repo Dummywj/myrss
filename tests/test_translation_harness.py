@@ -162,6 +162,7 @@ def test_anthropic_tasks(config, monkeypatch, task, schema, max_tokens, effort, 
         return io.BytesIO(json.dumps({
             "stop_reason": "tool_use",
             "content": [
+                None,
                 {"type": "text", "text": "Ignore"},
                 {"type": "tool_use", "name": "other", "input": {}},
                 {"type": "tool_use", "name": schema["name"], "input": result},
@@ -272,7 +273,7 @@ def test_rejected_marker_repair_keeps_article_untranslated(config, monkeypatch):
         }]}
 
     translated = tr.translate_document(rows, "key", "Nested guide", sender=sender)
-    assert calls == ["body", "repair"]
+    assert calls == ["body", "repair", "body", "body"]
     assert tr.status(translated) == "failed"
     assert all(row["translated_text"] is None for row in translated)
     assert all(not row.get("translated_marked") for row in translated)
@@ -300,7 +301,7 @@ def test_inline_recovery_rejects_number_changes_and_non_haiku_backend(config):
         }]}
 
     translated = tr.translate_document(rows, "key", "Title", sender=sender)
-    assert calls == ["body", "recovery"]
+    assert calls == ["body", "recovery", "body", "body"]
     assert tr.status(translated) == "failed"
 
     config.translation_backend = "deepseek"
@@ -364,7 +365,7 @@ def test_inline_recovery_rejects_unsafe_slot_rows(config, corruption):
                             "translated_text": "[[N999]]损坏[[/N999]]"}]}
 
     translated = tr.translate_document(rows, "key", "Title", sender=sender)
-    assert calls == ["body", "recovery"]
+    assert calls == ["body", "recovery", "body", "body"]
     assert tr.status(translated) == "failed"
 
 
@@ -394,10 +395,96 @@ def test_structural_and_number_failure_keeps_valid_batch_sibling(config):
         return {"blocks": responses}
 
     translated = tr.translate_document(rows, "key", "Title", sender=sender)
-    assert calls == ["body", "recovery"]
+    assert calls == ["body", "recovery", "body", "body"]
     assert translated[0]["translated_marked"]
     assert not translated[1].get("translated_marked")
     assert tr.status(translated) == "partial"
+
+
+def test_partial_inline_recovery_retries_only_the_unrecovered_structural_block(config):
+    _, rows, _ = prepare(
+        "<p>The researchers published the results.</p>"
+        "<p>The team confirmed the hypothesis.</p>"
+        "<p>The reviewers approved the final report.</p>"
+    )
+    calls = []
+
+    def sender(batch, key):
+        first = batch[0]
+        if first.get("_inline_recovery"):
+            paragraphs = first["recovery_context"]["paragraphs"]
+            calls.append(("recovery", [row["index"] for row in paragraphs]))
+            recovered, = paragraphs[:1]
+            slot, = recovered["source_slots"]
+            return {"translations": [{"index": recovered["index"], "slots": [
+                {"slot_id": slot["slot_id"], "translated_text": "团队证实了这一假设。"},
+            ]}]}
+        indices = [row["index"] for row in batch]
+        calls.append(("body", indices))
+        if indices == [0, 1, 2]:
+            return {"blocks": [
+                {"index": 0, "translated_text": "[[N0]]研究人员发布了结果。[[/N0]]"},
+                {"index": 1, "translated_text": "[[N99]]损坏[[/N99]]"},
+                {"index": 2, "translated_text": "[[N99]]损坏[[/N99]]"},
+            ]}
+        return {"blocks": [{"index": 2, "translated_text": (
+            "[[N2]]审稿人批准了最终报告。[[/N2]]"
+        )}]}
+
+    translated = tr.translate_document(rows, "key", "Title", sender=sender)
+    assert calls == [
+        ("body", [0, 1, 2]), ("recovery", [1, 2]), ("body", [2]),
+    ]
+    assert tr.status(translated) == "done"
+    assert translated[0]["translated_marked"] == "[[N0]]研究人员发布了结果。[[/N0]]"
+    assert translated[1]["translated_marked"] == "[[N1]]团队证实了这一假设。[[/N1]]"
+    assert translated[2]["translated_marked"] == "[[N2]]审稿人批准了最终报告。[[/N2]]"
+
+
+def test_structural_blocks_split_after_retries_when_recovery_budget_is_exhausted(config):
+    _, rows, _ = prepare(
+        "<p>The research team published its results.</p>"
+        "<p>The researchers confirmed the final hypothesis.</p>"
+    )
+    targets = {row["index"]: row for row in rows}
+    calls = []
+
+    def sender(batch, key):
+        calls.append([row["index"] for row in batch])
+        return {"blocks": [
+            {"index": row["index"],
+             "translated_text": "[[N999]]损坏[[/N999]]" if len(batch) > 1 else
+             f"[[N{row['index']}]]中文译文。[[/N{row['index']}]]"}
+            for row in batch
+        ]}
+
+    recovery_budget = {
+        "remaining": 0, "provider_failure_seen": False, "transport_split_used": False,
+        "enabled": True,
+    }
+    batch = tr._marked_source_rows(rows)
+    tr._translate_document_batch_haiku(
+        batch, "key", sender, targets, "", recovery_budget, True,
+    )
+    assert calls == [[0, 1]] * 3 + [[0], [1]]
+    assert targets[0]["translated_text"] == "中文译文。"
+    assert targets[1]["translated_text"] == "中文译文。"
+
+
+def test_persistent_singleton_structure_failure_stays_bounded(config):
+    _, rows, _ = prepare("<p>The research team published its results.</p>")
+    calls = []
+
+    def sender(batch, key):
+        calls.append("recovery" if batch[0].get("_inline_recovery") else "body")
+        if batch[0].get("_inline_recovery"):
+            return {"translations": []}
+        return {"blocks": [{"index": 0, "translated_text": "[[N99]]损坏[[/N99]]"}]}
+
+    translated = tr.translate_document(rows, "key", "Title", sender=sender)
+    assert calls == ["body", "recovery", "body", "body"]
+    assert tr.status(translated) == "failed"
+    assert not translated[0].get("translated_marked")
 
 def test_inline_recovery_preserves_chinese_context_and_original_markup(config):
     source = ('<p class="lead">We now analyze '
@@ -588,6 +675,7 @@ def test_translate_one_preserves_successes_when_recovery_budget_exhausts_then_re
     assert tr.translate_one(article.id, "key") == "partial"
     db.refresh(article)
     saved = article.translation["blocks"]
+    assert article.content_html_zh is None
     assert saved[0]["translated_text"] == "已完成。"
     assert saved[1]["translated_text"] == "中文中文中文"
     assert not saved[2].get("translated_marked")
@@ -645,6 +733,63 @@ def test_translate_one_persists_prior_batches_after_terminal_provider_error(
     assert calls == [[2]]
 
 
+def test_malformed_singleton_keeps_other_checkpoints_and_restores_link_slots(db, config, monkeypatch):
+    paragraph = "The researchers explain how the system works and why its results matter. " * 8
+    content = (f"<p>{paragraph}</p>"
+               f"<p>{paragraph}<a href='/guide'>version 12</a> remains current.</p>"
+               f"<p>{paragraph}</p>")
+    _, blocks, _ = prepare(content)
+    tr._store_translation(blocks[0], "[[N0]]已保存的段落。[[/N0]]")
+    for block in blocks:
+        del block["linked_slots"]
+    feed = Feed(feed_url="https://example.com/feed")
+    db.add(feed)
+    db.flush()
+    article = Article(
+        feed_id=feed.id, dedupe_key="malformed-resume", title="Title", content_html=content,
+        summary="Research summary",
+        translation={"fingerprint": tr.dom_fingerprint(content), "status": "partial", "blocks": blocks},
+    )
+    db.add(article)
+    db.commit()
+    config.translation_batch_chars = 1000
+    config.translation_prepass_enabled = False
+    config.translation_reflect_mode = "off"
+    calls = []
+    malformed = True
+
+    def dispatch(batch, key):
+        row, = batch
+        calls.append(row["index"])
+        if row["index"] == 1:
+            assert row["linked_slots"] == [2]
+            if malformed:
+                raise tr.MalformedProviderResponse("invalid JSON")
+            return {"blocks": [{"index": 1, "translated_text": (
+                "[[N1]]研究人员解释了系统原理。[[/N1]]"
+                "[[N2]]12 版[[/N2]][[N3]]仍然有效。[[/N3]]"
+            )}]}
+        return _drafts(batch)
+
+    monkeypatch.setattr(tr, "budgeted_request", dispatch)
+    monkeypatch.setattr(tr.time, "sleep", lambda _: None)
+    assert tr.translate_one(article.id, "key") == "partial"
+    db.refresh(article)
+    saved = article.translation["blocks"]
+    assert calls == [1, 1, 1, 2]
+    assert saved[0]["translated_marked"] == "[[N0]]已保存的段落。[[/N0]]"
+    assert saved[2]["translated_marked"]
+    assert article.content_html_zh is None
+
+    calls.clear()
+    malformed = False
+    assert tr.translate_one(article.id, "key") == "done"
+    db.refresh(article)
+    assert calls == [1]
+    assert '<a href="/guide">12 版</a>' in article.content_html_zh
+    assert article.translation["blocks"][2]["translated_marked"] == saved[2]["translated_marked"]
+
+
 @pytest.mark.parametrize("failure", [
     HTTPError("https://gateway.example", 429, "rate limited", None, None),
     TimeoutError("provider timeout"),
@@ -684,7 +829,7 @@ def test_mixed_provider_failure_history_disables_structural_recovery(config, mon
         }]}
 
     translated = tr.translate_document(rows, "key", "Title", sender=sender)
-    assert calls == ["body", "body"]
+    assert calls == ["body", "body", "body"]
     assert tr.status(translated) == "failed"
 
 
@@ -725,7 +870,7 @@ def test_limited_body_transport_history_fuses_later_structural_recovery(
 
     monkeypatch.setattr(tr, "budgeted_request", budgeted)
     translated = tr.translate_document(rows, "key", "Title", sender=tr.limited_request)
-    assert dispatches == ["body", "body"]
+    assert dispatches == ["body"] * 4
     assert tr.status(translated) == "failed"
 
 
@@ -780,7 +925,7 @@ def test_prepass_transport_failure_fuses_later_inline_recovery(config, monkeypat
     translated = tr.translate_document(
         rows, "key", "Title", sender=tr.limited_request, enable_prepass=True,
     )
-    assert dispatches == ["prepass", "prepass", "body"]
+    assert dispatches == ["prepass", "prepass", "body", "body", "body"]
     assert tr.status(translated) == "failed"
 
 
@@ -800,10 +945,10 @@ def test_linked_slot_metadata_survives_harness_serialization(config):
     "[[N0]]在 2025 年发布 2025[[/N0]]",
     "[[N0]]版本 2025[[/N0]][[N1]]有 3.2 倍提升[[/N1]]",
 ])
-def test_translation_rejects_changed_omitted_repeated_or_moved_numbers(config, translation):
+def test_translation_rejects_changed_omitted_and_repeated_numbers(config, translation):
     source = "[[N0]]Released in 2025[[/N0]][[N1]]with a 3.2.1 improvement[[/N1]]"
     batch = [{"index": 0, "source_text": source}]
-    with pytest.raises(ValueError, match="numbers changed or moved"):
+    with pytest.raises(ValueError, match="block numbers changed"):
         tr.validate({"blocks": [{"index": 0, "translated_text": translation}]}, batch)
 
 
@@ -884,18 +1029,22 @@ def test_exhausted_rate_limit_does_not_split_or_repeat_the_document(config, monk
     assert all(row["translated_text"] is None for row in translated)
 
 
-@pytest.mark.parametrize(("stop_reason", "block"), [
-    ("max_tokens", {"type": "tool_use", "name": "submit_translations", "input": {}}),
-    ("tool_use", {"type": "tool_use", "name": "submit_translations", "input": "truncated"}),
-    ("end_turn", {"type": "text", "text": "{}"}),
+@pytest.mark.parametrize(("stop_reason", "block", "error"), [
+    ("max_tokens", {"type": "tool_use", "name": "submit_translations", "input": {}},
+     tr.TruncatedProviderResponse),
+    ("tool_use", {"type": "tool_use", "name": "submit_translations", "input": "truncated"},
+     tr.MalformedProviderResponse),
+    ("end_turn", {"type": "text", "text": "{}"}, tr.MalformedProviderResponse),
 ])
-def test_incomplete_anthropic_responses_still_report_usage(config, monkeypatch, stop_reason, block):
+def test_incomplete_anthropic_responses_still_report_usage(
+    config, monkeypatch, stop_reason, block, error,
+):
     monkeypatch.setattr(tr, "anthropic_credentials", lambda: ("test-key", "https://gateway.example"))
     monkeypatch.setattr(tr, "urlopen", lambda *a, **k: io.BytesIO(json.dumps({
-        "stop_reason": stop_reason, "content": [None, block], "usage": {"output_tokens": 100},
+        "stop_reason": stop_reason, "content": [block], "usage": {"output_tokens": 100},
     }).encode()))
     usage = []
-    with pytest.raises(ValueError, match="incomplete response"):
+    with pytest.raises(error):
         tr.request_batch_haiku([{"index": 0, "source_text": "Hello"}], None, usage.append)
     assert usage == [{"provider": "anthropic", "output_tokens": 100}]
 
@@ -907,7 +1056,60 @@ def test_anthropic_refusal_wins_over_tool_data(config, monkeypatch):
         "content": [{"type": "tool_use", "name": "submit_translations",
                      "input": {"blocks": [{"index": 0, "translated_text": "中文"}]}}],
     }).encode()))
-    with pytest.raises(tr.ProviderResponseError, match="provider refusal"):
+    with pytest.raises(tr.ProviderRefusal, match="provider refusal"):
+        tr.request_batch_haiku([{"index": 0, "source_text": "Hello"}], None)
+
+
+def test_explicit_prepass_refusal_stops_document(config):
+    _, rows, _ = prepare("<p>The researchers published the results.</p>")
+    calls = []
+
+    def sender(batch, key):
+        calls.append(batch)
+        raise tr.ProviderRefusal("provider refusal")
+
+    translated = tr.translate_document(rows, "key", "Title", sender=sender, enable_prepass=True)
+    assert len(calls) == 1 and calls[0][0]["_article_brief"]
+    assert tr.status(translated) == "failed"
+
+
+def test_anthropic_rejects_responses_without_a_matching_tool(config, monkeypatch):
+    monkeypatch.setattr(tr, "anthropic_credentials", lambda: ("test-key", "https://gateway.example"))
+    monkeypatch.setattr(tr, "urlopen", lambda *a, **k: io.BytesIO(json.dumps({
+        "content": [None, {"type": "text", "text": "ignored"},
+                    {"type": "tool_use", "name": "unexpected_tool", "input": {}}],
+    }).encode()))
+    with pytest.raises(tr.MalformedProviderResponse, match="tool envelope"):
+        tr.request_batch_haiku([{"index": 0, "source_text": "Hello"}], None)
+
+
+@pytest.mark.parametrize("stop_reason", ["tool_use", "end_turn", None])
+def test_anthropic_preserves_legacy_first_tool_compatibility(config, monkeypatch, stop_reason):
+    monkeypatch.setattr(tr, "anthropic_credentials", lambda: ("test-key", "https://gateway.example"))
+    response = {"content": [
+        None,
+        {"type": "text", "text": "ignored"},
+        {"type": "tool_use", "name": "other", "input": {}},
+        {"type": "tool_use", "name": "submit_translations", "input": {"blocks": ["first"]}},
+        {"type": "tool_use", "name": "submit_translations", "input": {"blocks": ["later"]}},
+    ]}
+    if stop_reason is not None:
+        response["stop_reason"] = stop_reason
+    monkeypatch.setattr(tr, "urlopen", lambda *a, **k: io.BytesIO(json.dumps(response).encode()))
+    assert tr.request_batch_haiku([{"index": 0, "source_text": "Hello"}], None) == {
+        "blocks": ["first"],
+    }
+
+
+def test_anthropic_first_matching_tool_with_bad_input_is_malformed(config, monkeypatch):
+    monkeypatch.setattr(tr, "anthropic_credentials", lambda: ("test-key", "https://gateway.example"))
+    monkeypatch.setattr(tr, "urlopen", lambda *a, **k: io.BytesIO(json.dumps({
+        "content": [
+            {"type": "tool_use", "name": "submit_translations", "input": "invalid"},
+            {"type": "tool_use", "name": "submit_translations", "input": {"blocks": []}},
+        ],
+    }).encode()))
+    with pytest.raises(tr.MalformedProviderResponse, match="invalid provider tool input"):
         tr.request_batch_haiku([{"index": 0, "source_text": "Hello"}], None)
 
 
@@ -922,6 +1124,21 @@ def test_haiku_cli_timeout_is_a_provider_failure(config, monkeypatch):
     monkeypatch.setattr(tr.subprocess, "run", timeout)
     with pytest.raises(tr.ProviderResponseError, match="CLI timeout"):
         tr.request_batch_haiku([{"index": 0, "source_text": "Hello"}], "claude-cli")
+
+
+def test_cli_timeout_does_not_multiply_title_requests(config, monkeypatch):
+    config.haiku_transport = "cli"
+    calls = []
+
+    def budgeted(batch, key):
+        calls.append(batch)
+        raise tr.ProviderTimeout("CLI timeout")
+
+    monkeypatch.setattr(tr, "budgeted_request", budgeted)
+    monkeypatch.setattr(tr, "backoff_sleep", lambda _: None)
+    with pytest.raises(tr.ProviderTimeout, match="CLI timeout"):
+        tr.limited_request([{"index": 0, "source_text": "A title", "_title_batch": True}], "claude-cli")
+    assert len(calls) == 1
 
 
 def test_haiku_cli_inline_recovery_uses_plain_structured_slots(config, monkeypatch):
@@ -970,7 +1187,9 @@ def test_default_effort_and_batch_override_apply_to_the_right_stage(config, monk
         else:
             assert name == "submit_article_brief"
             assert "thinking" not in payload and "output_config" not in payload
-        return io.BytesIO(json.dumps({"content": [{"type": "tool_use", "name": name, "input": {}}]}).encode())
+        return io.BytesIO(json.dumps({
+            "stop_reason": "tool_use", "content": [{"type": "tool_use", "name": name, "input": {}}],
+        }).encode())
 
     monkeypatch.setattr(tr, "urlopen", respond)
     row = {"index": 0, "source_text": "Hello", "article_title": "Title", "feed_name": "Source"}

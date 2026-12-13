@@ -41,6 +41,9 @@ SYSTEM_PROMPT = (
         'Put exactly one space between CJK characters and adjacent Latin letters or digits '
         '(for example, 使用 AI 工具 and 3000 美元), including across slot markers. '
         'Preserve URLs and code unchanged. '
+        'Preserve every number in its block, including version separators. Numbers may move '
+        'between adjacent prose slots for natural word order. For any linked_slots, keep '
+        'each link label and its numbers in the original slot, with surrounding prose outside. '
         'For example, [[N0]]This keeps the [[/N0]][[N1]]reading experience[[/N1]]'
         '[[N2]] fast and predictable.[[/N2]] should become '
         '[[N0]]这样，[[/N0]][[N1]]阅读体验[[/N1]][[N2]]就能保持流畅稳定。[[/N2]]。 '
@@ -162,7 +165,7 @@ BATCH_TRANSLATE_SYSTEM_PROMPT = """\
 2. 译文全部写在标记内部，标记外不得有任何字符（包括空格、标点）。
 3. 允许跨相邻标记重组以获得地道中文；不允许合并或拆分标记对。
 4. 每个标记内必须有非空内容（短功能词如 "the" 允许吸收进相邻标记）。若输入含 linked_slots，则链接标记内不得吸收相邻标记的实义内容。
-5. 阿拉伯数字逐项保留；单位可自然翻译，版本号保持原样。每个 block 完整对应，不漏译、不重复。
+5. 阿拉伯数字在同一 block 内逐项保留，可随中文语序在相邻普通槽之间移动。链接标签中的数字保留在所属链接槽。单位可自然翻译，版本号保持原样。
 
 示例：
   源文：[[N0]]This keeps the [[/N0]][[N1]]reading experience[[/N1]][[N2]] fast and predictable.[[/N2]]
@@ -196,7 +199,7 @@ BATCH_TRANSLATE_TOOL_SCHEMA = {
         "blocks 数组长度和 index 值必须与输入完全一致，不遗漏，不新增。"
         "translated_text：含完整 [[N…]] 标记的译文字符串；"
         "标记顺序与源文一致；标记外无任何字符；每个标记内有非空内容。"
-        "阿拉伯数字逐项保留，版本号原样保留。linked_slots 中的链接文字不得吸收相邻标记的意思。"
+        "同一 block 的阿拉伯数字逐项保留，版本号原样保留。linked_slots 内保留原链接标签及其数字。"
     ),
     "input_schema": {
         "type": "object",
@@ -236,6 +239,8 @@ REFLECT_SYSTEM_PROMPT = """\
 3. 占位符或数字错误（标记顺序错乱、数字改变）
 4. 严重翻译腔（读起来明显像机器逐词映射）
 
+保留每段的标记顺序和全部数字。数字可随语序在相邻普通槽之间移动。linked_slots 内保留对应
+链接标签及其数字，周围语义留在链接外。
 判断标准从严：已准确自然的段落绝不返回，不因风格偏好无谓改写。
 无问题时返回空 patches 数组。
 仅通过 submit_review_patches 工具返回结果，不输出其他文字。"""
@@ -244,8 +249,9 @@ REFLECT_SYSTEM_PROMPT = """\
 INLINE_RECOVERY_PROMPT = """\
 你是私有 RSS 阅读器的内部翻译组件，输出仅作订阅用户的个人离线阅读缓存，不对外分发。
 逐段阅读 paragraph、前后文和 source_slots。把每个完整段落翻译成自然中文，然后按原文各节点的
-语义归属分配译文。相邻文本与链接文字必须连贯，链接槽只承载链接标签本身的意思。保留每个数字
-及其所属 slot，专名照术语表处理。忽略 damaged_draft 中的占位符格式，只把它作为可选参考。
+语义归属分配译文。相邻文本与链接文字必须连贯，链接槽只承载链接标签本身的意思及数字。逐项保留
+每段数字，包括版本号的分隔点。数字可随语序在相邻普通槽之间移动。专名照术语表处理。
+忽略 damaged_draft 中的占位符格式，只把它作为可选参考。
 每段按 source_slots 的顺序，为每个 slot_id 返回一个非空 plain text，不要生成任何标记、HTML 或
 Markdown。只有能安全保留句意、链接归属和数字时才返回该段，否则省略该段。
 仅通过 submit_inline_recovery 工具返回结果，不输出其他文字。CLI 模式返回严格 JSON，格式为
@@ -257,7 +263,7 @@ INLINE_RECOVERY_TOOL_SCHEMA = {
     "description": (
         "提交内联段落的上下文译文。每个 translations 项必须对应一个 paragraph，"
         "slots 与该段 source_slots 等长并严格按 slot_id 顺序。每个 slot_id 恰好一次，"
-        "translated_text 只含纯文本，数字保留在原 slot。"
+        "translated_text 只含纯文本，逐项保留段落中的数字，链接槽保留所属链接标签及数字。"
     ),
     "input_schema": {
         "type": "object",
