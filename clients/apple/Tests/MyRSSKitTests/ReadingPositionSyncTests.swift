@@ -36,7 +36,7 @@ struct ReadingPositionSyncTests {
         let store = ReadingPositionStore(fileURL: directory.appendingPathComponent("positions.json"))
         let local = position(0.2, at: savedAt)
         let older = position(0.1, at: savedAt.addingTimeInterval(-1))
-        let newer = position(0.8, at: savedAt.addingTimeInterval(1))
+        let newer = position(1, at: savedAt.addingTimeInterval(1))
         await store.save(local, for: "a1")
         await store.mergeRemote(older, for: "a1")
         #expect(await store.position(for: "a1") == local)
@@ -59,17 +59,19 @@ extension ReadingPositionSyncTests {
             #expect(request.url?.path == "/api/v1/articles/a1/reading-position")
             let body = try #require(request.httpBody)
             let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            #expect(object["fraction"] as? Double == 1)
             #expect(object["block_index"] as? Int == 3)
             #expect(object["block_offset"] as? Double == 12.5)
             #expect(object["saved_at"] as? String == "2027-01-15T08:00:00Z")
-            let response = #"{"fraction":0.9,"block_index":4,"block_offset":1.0,"block_count":8,"content_length":2400,"saved_at":"2027-01-15T08:00:01Z"}"#
+            let response = #"{"fraction":1.0,"block_index":4,"block_offset":1.0,"block_count":8,"content_length":2400,"saved_at":"2027-01-15T08:00:01Z"}"#
             return (200, ["Content-Type": "application/json"], Data(response.utf8))
         }
         defer { fixture.close() }
-        let sent = ReadingPosition(fraction: 0.4, blockIndex: 3, blockOffset: 12.5, blockCount: 8,
+        let sent = ReadingPosition(fraction: 1, blockIndex: 3, blockOffset: 12.5, blockCount: 8,
                                    contentLength: 2400, savedAt: try #require(RFC3339.parse("2027-01-15T08:00:00Z")))
         let winner = try await fixture.client.updateReadingPosition(id: "a1", position: sent)
-        #expect(winner.fraction == 0.9)
+        #expect(winner.isAtBottom)
+        #expect(winner.blockIndex == 4)
     }
 }
 

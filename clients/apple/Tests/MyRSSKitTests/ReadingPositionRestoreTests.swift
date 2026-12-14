@@ -286,6 +286,54 @@ struct ReadingPositionRestoreTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func bottomPositionSurvivesReopening(warmStore: Bool) async throws {
+        try await withSharedHost {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("positions-bottom-\(UUID().uuidString).json")
+            defer { try? FileManager.default.removeItem(at: file) }
+            let host = ReaderWebHost.isolatedForTests()
+            host.positions = ReadingPositionStore(fileURL: file)
+            host.setHeadHeight(180)
+            let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 900, height: 700),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            let view = try #require(window.contentView)
+            host.web.frame = view.bounds
+            view.addSubview(host.web)
+            window.displayIfNeeded()
+            defer { host.web.removeFromSuperview() }
+
+            let content = Self.content("bottom-\(UUID().uuidString)")
+            let bottom = "document.documentElement.scrollHeight - window.innerHeight"
+            host.apply(content)
+            try await Self.waitFor(host, "\(content.id) 第120段")
+            for _ in 0..<100 where host.web.isHidden { try await Task.sleep(for: .milliseconds(15)) }
+            try #require(!host.web.isHidden)
+            let originalBottom = await Self.eval(host, bottom)
+            try #require(originalBottom > 2000)
+            _ = try await host.web.evaluateJavaScript("window.scrollTo(0, \(bottom)); true")
+            try #require(abs(await Self.eval(host, "window.scrollY") - originalBottom) <= 1)
+            await withCheckedContinuation { continuation in
+                host.flushPosition { continuation.resume() }
+            }
+
+            host.apply(Self.content("away-\(UUID().uuidString)"))
+            let reopened = ReadingPositionStore(fileURL: file)
+            let readerStore = warmStore ? reopened : ReadingPositionStore(fileURL: file)
+            let saved = try #require(await reopened.position(for: content.id))
+            #expect(saved.fraction == 1)
+            host.positions = readerStore
+            host.web.frame.size.height = 460
+            host.apply(content)
+            try await Self.waitFor(host, "\(content.id) 第120段")
+            for _ in 0..<100 where host.web.isHidden { try await Task.sleep(for: .milliseconds(15)) }
+            #expect(!host.web.isHidden)
+            let newBottom = await Self.eval(host, bottom)
+            #expect(newBottom > originalBottom + 100)
+            let restored = await Self.eval(host, "window.scrollY")
+            #expect(abs(restored - newBottom) <= 1)
+        }
+    }
+
     @Test func positionSurvivesSwitchingArticles() async throws {
         try await withSharedHost {
             let file = FileManager.default.temporaryDirectory.appendingPathComponent("positions-\(UUID().uuidString).json")

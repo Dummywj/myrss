@@ -112,6 +112,13 @@ struct ReadingPositionTests {
         #expect(ReadingPosition.fraction(offset: 10, contentHeight: 600, viewportHeight: 1000) == 0)
     }
 
+    @Test func fractionNormalizesBottomDespitePixelRounding() {
+        #expect(ReadingPosition.fraction(offset: 1000, contentHeight: 2000, viewportHeight: 1000) == 1)
+        #expect(ReadingPosition.fraction(offset: 999.5, contentHeight: 2000, viewportHeight: 1000) == 1)
+        #expect(ReadingPosition.fraction(offset: 990, contentHeight: 2000, viewportHeight: 1000) == 0.99)
+        #expect(ReadingPosition.fraction(offset: 0, contentHeight: 1001, viewportHeight: 1000) == 0)
+    }
+
     @Test func restoresToTheSavedBlockWhenBlocksMatch() {
         let tops = [0.0, 200, 450, 900, 1300, 1500, 1800, 2000, 2200, 2400]
         #expect(position().restoreOffset(blockTops: tops, contentHeight: 3000, viewportHeight: 800) == 940)
@@ -126,10 +133,23 @@ struct ReadingPositionTests {
         #expect(position().restoreOffset(blockTops: tops, contentHeight: 3000, viewportHeight: 1000) == 2000)
     }
 
-    @Test func startAndEndAreNotRestored() {
+    @Test func restoresThroughTheEndOfTheArticle() {
         #expect(!position(fraction: 0.0).isWorthRestoring)
-        #expect(!position(fraction: 0.99).isWorthRestoring)
+        #expect(!position(fraction: ReadingPosition.startMargin).isWorthRestoring)
         #expect(position(fraction: 0.4).isWorthRestoring)
+        #expect(position(fraction: 0.97).isWorthRestoring)
+        #expect(position(fraction: 0.99).isWorthRestoring)
+        #expect(position(fraction: 1).isWorthRestoring)
+        #expect(!position(fraction: 1.1).isWorthRestoring)
+        #expect(!position(fraction: .nan).isWorthRestoring)
+    }
+
+    @Test func bottomFollowsCurrentScrollableHeightEvenWhenBlocksMatch() {
+        let tops = [0.0, 200, 450, 900, 1300, 1500, 1800, 2000, 2200, 2400]
+        let bottom = position(fraction: 1)
+        #expect(bottom.restoreOffset(blockTops: tops, contentHeight: 3000, viewportHeight: 800) == 2200)
+        #expect(bottom.restoreOffset(blockTops: tops, contentHeight: 3000, viewportHeight: 1000) == 2000)
+        #expect(bottom.restoreOffset(blockTops: [], contentHeight: 600, viewportHeight: 1000) == 0)
     }
 
     @Test func substantialContentChangeMakesPositionStale() {
