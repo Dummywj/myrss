@@ -80,6 +80,67 @@ struct ReadingPositionRestoreTests {
         }
     }
 
+    @Test func resizeAnchorsOnceAndYieldsToManualScrollAndArticleChanges() async throws {
+        try await withSharedHost {
+            let host = ReaderWebHost.isolatedForTests()
+            let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 650, height: 450),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            host.web.frame = window.contentView!.bounds
+            window.contentView!.addSubview(host.web)
+            window.displayIfNeeded()
+            defer { host.web.removeFromSuperview() }
+            let id = "resize-anchor-\(UUID())"
+            host.apply(Self.content(id))
+            try await Self.waitFor(host, "\(id) 第120段")
+            for _ in 0..<100 where host.web.isHidden { try await Task.sleep(for: .milliseconds(15)) }
+
+            @MainActor func js(_ script: String) async throws -> Any? {
+                try await host.web.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
+            }
+            _ = try await js("""
+                window.anchorCalls = [0, 0];
+                ['capture', 'restore'].forEach((name, i) => {
+                  const original = myrssResizeAnchor[name];
+                  myrssResizeAnchor[name] = (...args) => { ++anchorCalls[i]; original(...args); };
+                });
+                window.paragraph = document.querySelectorAll('#content p')[60];
+                window.scrollTo(0, paragraph.getBoundingClientRect().top + scrollY - 12);
+                true
+                """)
+            let originalTop = try #require(try await js("paragraph.getBoundingClientRect().top") as? Double)
+            let mutations = host.documentMutationCount
+            @MainActor func resize(_ widths: [Int]) {
+                for width in widths { host.web.setFrameSize(NSSize(width: width, height: 450)) }
+            }
+            @MainActor func waitForRestoreCount(_ count: Int) async throws {
+                for _ in 0..<100 {
+                    if try await js("anchorCalls[1]") as? Int == count { return }
+                    try await Task.sleep(for: .milliseconds(15))
+                }
+                Issue.record("Resize transaction did not settle")
+            }
+            resize([820, 900, 1100])
+            try await waitForRestoreCount(1)
+            let resizedTop = try #require(try await js("paragraph.getBoundingClientRect().top") as? Double)
+            #expect(abs(resizedTop - originalTop) <= 2)
+            #expect(try await js("anchorCalls") as? [Int] == [1, 1])
+            #expect(host.documentMutationCount == mutations)
+
+            resize([1000, 870])
+            _ = try await js("dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 400); true")
+            try await waitForRestoreCount(2)
+            #expect(try await js("scrollY") as? Double == 400)
+            #expect(try await js("anchorCalls") as? [Int] == [2, 2])
+
+            let nextID = "after-resize-\(UUID())"
+            resize([1000, 1050])
+            host.apply(Self.content(nextID))
+            try await Self.waitFor(host, "\(nextID) 第120段")
+            try await waitForRestoreCount(3)
+            #expect(try await js("scrollY") as? Double == 0)
+        }
+    }
+
     @Test func sceneTransitionsPreserveLiveDocumentAndHeaderResizePreservesContent() async throws {
         try await withSharedHost {
             let host = ReaderWebHost.isolatedForTests()
@@ -145,10 +206,13 @@ struct ReadingPositionRestoreTests {
             #expect(await store.position(for: content.id) == saved)
             let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1000, height: 700),
                                   styleMask: [.borderless], backing: .buffered, defer: false)
+            let restoresBeforeResize = host.restoreApplyCount
             host.web.frame = window.contentView!.bounds
             window.contentView!.addSubview(host.web)
+            for width in 990...1000 {
+                host.web.setFrameSize(NSSize(width: width, height: 700))
+            }
             window.displayIfNeeded()
-            host.viewportDidResize()
             try await Self.waitFor(host, "cold-launch 第120段")
             for _ in 0..<30 {
                 if (await store.position(for: content.id)?.contentLength ?? 0) > 0 { break }
@@ -159,6 +223,7 @@ struct ReadingPositionRestoreTests {
             let durable = try #require(await store.position(for: content.id))
             #expect(durable.fraction > 0.4)
             #expect(durable.contentLength > 0)
+            #expect(host.restoreApplyCount == restoresBeforeResize + 1)
             host.web.removeFromSuperview()
         }
     }

@@ -11,6 +11,97 @@ struct ReaderWebContent: Equatable {
     var baseURL: URL?
     var fontSize: Double
     var dark: Bool
+
+    func hasSameDocument(as other: Self) -> Bool {
+        id == other.id && fontSize == other.fontSize && embed == other.embed
+            && baseURL == other.baseURL && lead == other.lead && html == other.html
+    }
+}
+
+private final class ReaderViewport: WKWebView {
+    var didAttach: (() -> Void)?
+    var widthChangeStarted: (() -> Void)?
+    var widthChangeEnded: (() -> Void)?
+    private(set) var changingWidth = false
+    private let widthDebounce = ReaderPositionDebounce(delay: .milliseconds(180))
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            didAttach?()
+        } else {
+            widthDebounce.cancel()
+            changingWidth = false
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let changesWidth = window != nil && frame.width > 0 && newSize.width > 0 && newSize.width != frame.width
+        if changesWidth && !changingWidth {
+            changingWidth = true
+            widthChangeStarted?()
+        }
+        super.setFrameSize(newSize)
+        if changesWidth && !inLiveResize {
+            // Split dividers can resize the viewport outside an NSWindow live resize.
+            widthDebounce.schedule { [weak self] in
+                if let self, !inLiveResize { finishWidthChange() }
+            }
+        }
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        finishWidthChange()
+    }
+
+    private func finishWidthChange() {
+        guard changingWidth else { return }
+        widthDebounce.cancel()
+        changingWidth = false
+        widthChangeEnded?()
+    }
+}
+
+/// Save one DOM point around a resize without scanning blocks or reading layout during scroll.
+private enum ReaderResizeAnchor {
+    static let install = """
+    (() => {
+      let anchor;
+      function cancel() { anchor = null; }
+      for (const type of ['wheel', 'pointerdown', 'keydown']) {
+        addEventListener(type, cancel, { capture: true, passive: true });
+      }
+      window.myrssResizeAnchor = {
+        capture(owner) {
+          cancel();
+          const content = document.getElementById('content');
+          const y = window.scrollY;
+          if (!y || !content || document.documentElement.dataset.readerOwner !== owner) return;
+          const x = document.documentElement.clientWidth / 2;
+          for (const screenY of [16, 40, 80, 160]) {
+            const element = document.elementFromPoint(x, screenY);
+            if (!element || element === content || !content.contains(element)) continue;
+            const caret = document.caretRangeFromPoint(x, screenY);
+            const text = caret && element.contains(caret.startContainer) && caret.getBoundingClientRect();
+            const range = text && text.height && text.top <= screenY && text.bottom >= screenY ? caret : null;
+            const top = range ? text.top : element.getBoundingClientRect().top;
+            anchor = { element, range, top, y, owner };
+            break;
+          }
+        },
+        restore() {
+          const point = anchor;
+          cancel();
+          if (!point || !point.element.isConnected || point.y !== window.scrollY
+              || point.owner !== document.documentElement.dataset.readerOwner) return;
+          const rect = (point.range || point.element).getBoundingClientRect();
+          window.scrollBy(0, rect.top - point.top);
+        },
+        cancel
+      };
+    })();
+    """
 }
 
 /// Serves `myrss-image://proxy?url=<source>` through the authenticated client.
@@ -69,7 +160,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var embedding = false
     private var templateReady = false
     private var loadedTemplate: String?
-    private var documentKey: String?
+    private var appliedContent: ReaderWebContent?
     private var articleID: String?
     private var documentOwner = UUID().uuidString
     private(set) var headHeight = 0.0
@@ -82,8 +173,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var sceneActive = true
     private var appearanceDark: Bool?
     private var lastContent: ReaderWebContent?
-    private var lastPaneWidth = 0.0
-    private var queuedContent: (ReaderWebContent, Double)?
+    private var queuedContent: (ReaderWebContent, Double?)?
     private var findRequest: ReaderFindRequest?
     private var findResult: ((ReaderFindResult) -> Void)?
     private var findReady = false
@@ -91,6 +181,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var pendingRestore: (position: ReadingPosition, generation: Int, interaction: Int)?
     private var restoreRetryCount = 0
     private var restoreRetrying = false
+    private var restoreInFlight = false
 
     override init() {
         let configuration = WKWebViewConfiguration()
@@ -98,15 +189,23 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         configuration.userContentController.addUserScript(WKUserScript(source: ReaderFindScript.install,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        configuration.userContentController.addUserScript(WKUserScript(source: ReaderResizeAnchor.install,
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.websiteDataStore = .nonPersistent()
-        let view = WKWebView(frame: .zero, configuration: configuration)
+        let view = ReaderViewport(frame: .zero, configuration: configuration)
         web = view
         super.init()
         view.navigationDelegate = self
         view.allowsBackForwardNavigationGestures = false
         view.postsFrameChangedNotifications = true
+        view.didAttach = { [weak self] in self?.viewportDidResize() }
+        view.widthChangeStarted = { [weak self] in
+            guard let self, canSave, !web.isHidden else { return }
+            run("window.myrssResizeAnchor?.capture('\(documentOwner)'); true")
+        }
+        view.widthChangeEnded = { [weak self] in self?.run("window.myrssResizeAnchor?.restore(); true") }
         NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: view, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.viewportDidResize() }
+            MainActor.assumeIsolated { self?.viewportDidResize() }
         }
         observeScrolling()
         configuration.userContentController.add(self, contentWorld: .defaultClient, name: "readerImage")
@@ -118,7 +217,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         guard loadedTemplate == nil else { return }
         appearanceDark = dark
         load(template: template(fontSize: fontSize, dark: dark, embed: nil),
-             document: ArticleHTML.document(body: "", fontSize: fontSize, dark: dark, topInset: headHeight))
+             document: ArticleHTML.document(body: "", fontSize: fontSize, dark: dark,
+                                            topInset: headHeight, fillsPane: true))
     }
 
     // MARK: Content
@@ -128,17 +228,18 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         guard height.isFinite, abs(height - headHeight) >= 0.5 else { return }
         headHeight = height
         scroll.headerHeight = height
-        if templateReady { run(ArticleHTML.headHeightScript(height)) }
+        if templateReady {
+            run(ArticleHTML.headHeightScript(height, adjustScroll: (web as? ReaderViewport)?.changingWidth != true))
+        }
         viewportDidResize()
     }
 
-    func apply(_ content: ReaderWebContent, paneWidth: Double) {
+    func apply(_ content: ReaderWebContent, paneWidth: Double? = nil) {
         if lastContent?.dark != content.dark { trace("appearance-request-\(content.dark ? "dark" : "light")") }
         lastContent = content
         if let findRequest, findRequest.articleID != content.id {
             clearFind(session: findRequest.session)
         }
-        lastPaneWidth = paneWidth
         // Never overlap native about:blank navigations. A warm-up's delayed policy callback can
         // otherwise consume the next load's one-shot initialDocument permission and cancel it.
         // Keep only the latest article/revalidation until the current template has finished.
@@ -148,14 +249,11 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             return
         }
         embedding = content.embed != nil
-        let key = [content.id, String(content.html.count), String(content.html.hashValue),
-                   content.lead ?? "", content.embed?.url.absoluteString ?? "", content.baseURL?.absoluteString ?? "",
-                   String(content.fontSize)].joined(separator: "|")
         if sceneActive, templateReady, appearanceDark != content.dark {
             run(ArticleHTML.appearanceScript(dark: content.dark))
             appearanceDark = content.dark
         }
-        guard key != documentKey else { return }
+        if let appliedContent, content.hasSameDocument(as: appliedContent) { return }
         trace("apply-before")
         flushPosition()
         // Keep the scroll offset only when the reader already owns it. If the previous apply of this article has not
@@ -163,7 +261,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         // reader's own and overwrite the saved position, so that case is a fresh open that restores again.
         let refresh = articleID == content.id && templateReady && (canSave || readerOwnsPosition)
         readerOwnsPosition = false
-        documentKey = key
+        appliedContent = content
         findReady = false
         findGeneration += 1
         articleID = content.id
@@ -172,8 +270,12 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         pendingRestore = nil
         restoreRetryCount = 0
         restoreRetrying = false
+        restoreInFlight = false
         documentOwner = UUID().uuidString
-        let final = ImageVariants.finalWidth(paneWidth: paneWidth)
+        let width = paneWidth ?? (web.bounds.width > 0
+            ? ReaderLayout(viewportWidth: web.bounds.width, fontSize: content.fontSize, fillsPane: true).width
+            : Double(ImageVariants.precacheWidth) / 2)
+        let final = ImageVariants.finalWidth(paneWidth: width)
         let body = ArticleHTML.proxyImages(in: ArticleHTML.readerBody(html: content.html), baseURL: content.baseURL,
                                            placeholderWidth: ImageVariants.placeholderWidth, finalWidth: final)
         let wanted = template(fontSize: content.fontSize, dark: content.dark, embed: content.embed)
@@ -195,6 +297,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
                 if hasUsableNativeViewport {
                     inlineRestore = true
                     pendingRestore = (position, generation, interaction)
+                    restoreInFlight = true
                     script += ";" + restoreScript(position)
                 } else {
                     inlineRestore = false
@@ -218,7 +321,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             pendingSaved = saved
             appearanceDark = content.dark
             load(template: wanted, document: ArticleHTML.document(body: body, fontSize: content.fontSize, dark: content.dark,
-                                                                    lead: content.lead, embed: content.embed, topInset: headHeight))
+                                                                    lead: content.lead, embed: content.embed, topInset: headHeight,
+                                                                    fillsPane: true))
         }
     }
 
@@ -285,17 +389,13 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     }
 
     func viewportDidResize() {
-        attemptPendingRestore(resetRetries: !restoreRetrying)
+        guard !restoreRetrying else { return }
+        attemptPendingRestore()
     }
 
-    private func attemptPendingRestore(resetRetries: Bool) {
-        guard hasUsableNativeViewport, let pending = pendingRestore,
+    private func attemptPendingRestore() {
+        guard !restoreInFlight, let pending = pendingRestore, hasUsableNativeViewport,
               pending.generation == restoreGeneration, pending.interaction == interactionGeneration else { return }
-        if resetRetries {
-            restoreRetryCount = 0
-            restoreRetrying = false
-        }
-        pendingRestore = nil
         restore(pending.position, generation: pending.generation)
     }
 
@@ -314,7 +414,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             guard let self, self.restoreRetryCount > 0, generation == self.restoreGeneration,
                   interaction == self.interactionGeneration else { return }
-            self.attemptPendingRestore(resetRetries: false)
+            self.restoreRetrying = false
+            self.attemptPendingRestore()
         }
     }
 
@@ -399,7 +500,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     }
 
     private func restore(_ saved: ReadingPosition?, generation: Int) {
-        guard generation == restoreGeneration, !readerOwnsPosition else { return }
+        guard generation == restoreGeneration, !readerOwnsPosition, !restoreInFlight else { return }
         guard let saved, saved.isWorthRestoring else {
             canSave = true
             web.isHidden = false
@@ -412,6 +513,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             return
         }
         pendingRestore = (saved, generation, interaction)
+        restoreInFlight = true
         web.evaluateJavaScript(restoreScript(saved), in: nil, in: .defaultClient) { [weak self] result in
             MainActor.assumeIsolated { self?.finishRestore(result, generation: generation, interaction: interaction) }
         }
@@ -440,6 +542,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     private func finishRestore(_ result: Result<Any, any Error>, generation: Int, interaction: Int) {
         guard generation == restoreGeneration, interaction == interactionGeneration, !readerOwnsPosition else { return }
+        restoreInFlight = false
         guard case .success(let value) = result else {
             if let pending = pendingRestore {
                 retryRestoreAfterLayout(pending.position, generation: generation, interaction: interaction)
@@ -531,10 +634,12 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     /// asynchronous DOM snapshot or disk lookup is outstanding. Offset comparisons cannot
     /// establish this: UIKit and DOM offsets differ by the reserved inset on iPhone.
     func readerBeganScrolling() {
+        if (web as? ReaderViewport)?.changingWidth == true { run("window.myrssResizeAnchor?.cancel(); true") }
         interactionGeneration += 1
         pendingRestore = nil
         restoreRetryCount = 0
         restoreRetrying = false
+        restoreInFlight = false
         readerOwnsPosition = true
         web.isHidden = false
         canSave = true
@@ -581,11 +686,11 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         web.isHidden = true
         canSave = false
         readerOwnsPosition = false
-        documentKey = nil
+        appliedContent = nil
         templateReady = false
         loadedTemplate = nil
         queuedContent = nil
-        apply(content, paneWidth: lastPaneWidth)
+        apply(content)
     }
 
     // MARK: Navigation and images
@@ -597,12 +702,12 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         if let (content, paneWidth) = queuedContent {
             queuedContent = nil
             // A superseded apply may already have set this key before its template finished.
-            documentKey = nil
+            appliedContent = nil
             apply(content, paneWidth: paneWidth)
             return
         }
         // The header may have been measured while the template was still loading.
-        guard documentKey != nil else {
+        guard appliedContent != nil else {
             run(ArticleHTML.headHeightScript(headHeight))
             return
         }

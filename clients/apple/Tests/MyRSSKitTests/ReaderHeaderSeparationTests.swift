@@ -72,6 +72,14 @@ struct ReaderLayoutTests {
         let layout = ReaderLayout(viewportWidth: .nan, fontSize: .infinity)
         #expect(layout.leading >= 0 && layout.width >= 0)
     }
+
+    @Test func desktopPaneFillsItsWidthWithBalancedInsets() {
+        for (viewport, inset) in [(360.0, 20.0), (600, 27), (1000, 40), (1800, 40)] {
+            let layout = ReaderLayout(viewportWidth: viewport, fontSize: 25, fillsPane: true)
+            #expect(layout.leading == inset)
+            #expect(layout.width == viewport - 2 * inset)
+        }
+    }
 }
 
 @Suite("Progressive image markup")

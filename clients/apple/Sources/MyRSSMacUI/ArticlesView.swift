@@ -9,21 +9,23 @@ struct ArticleListView: View {
     let scope: ArticleScope
     @Binding var selection: String?
     @Environment(ConnectionModel.self) private var connection
-    @State private var coverPrefetchPosition: ArticleCoverPrefetchPosition?
+    @State private var coverPrefetch = CoverPrefetch()
     var showsDetailBesideList = false
     var macNavigationActions: MacNavigationActions?
 
     var body: some View {
         let filter = model.filter
         let rows = filter.scope == scope ? model.articles : []
-        let coverStart = coverPrefetchPosition?.startIndex(for: filter, firstID: rows.first?.id) ?? 0
+        let client = connection.client
+        let coverTrigger = CoverPrewarmTrigger(first: rows.first?.id, last: rows.last?.id,
+                                               count: rows.count, filter: filter,
+                                               clientID: client.map(ObjectIdentifier.init))
         let listSelection = nativeSelection
         return List(selection: listSelection) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, article in
                 row(article)
                     .onAppear {
-                        coverPrefetchPosition = ArticleCoverPrefetchPosition(
-                            rowIndex: index, filter: filter, firstID: rows.first?.id)
+                        coverPrefetch.update(coverTrigger, rows: rows, rowIndex: index, client: client)
                         Task { await model.loadMoreIfNeeded(currentID: article.id) }
                     }
                     .contextMenu { stateButtons(article) }
@@ -100,11 +102,11 @@ struct ArticleListView: View {
                                  filter: model.filter, revision: model.detailRevision), priority: .utility) {
             await model.prewarmCachedDetails(around: selection)
         }
-        .task(id: CoverPrewarmTrigger(first: rows.first?.id, last: rows.last?.id,
-                                      count: rows.count, filter: filter, start: coverStart), priority: .utility) {
-            guard let client = connection.client else { return }
-            await ArticleCoverCache.shared.prefetch(rows, from: coverStart, using: client)
+        .onChange(of: coverTrigger) { _, trigger in
+            coverPrefetch.update(trigger, rows: rows, client: client)
         }
+        .onAppear { coverPrefetch.update(coverTrigger, rows: rows, client: client) }
+        .onDisappear { coverPrefetch.cancel() }
     }
 
     var nativeSelection: Binding<String?> {
@@ -129,12 +131,47 @@ struct ArticleListView: View {
         let revision: UUID
     }
 
-    private struct CoverPrewarmTrigger: Equatable {
+    struct CoverPrewarmTrigger: Equatable {
         let first: String?
         let last: String?
         let count: Int
         let filter: ArticleFilter
-        let start: Int
+        let clientID: ObjectIdentifier?
+    }
+
+    /// Prefetch has no visual state. Row appearances can move its window without rebuilding the List.
+    @MainActor
+    final class CoverPrefetch {
+        private var trigger: CoverPrewarmTrigger?
+        private var position: ArticleCoverPrefetchPosition?
+        private var task: Task<Void, Never>?
+        private let cache: ArticleCoverCache
+
+        init(cache: ArticleCoverCache = .shared) { self.cache = cache }
+
+        func update(_ trigger: CoverPrewarmTrigger, rows: [Article], rowIndex: Int? = nil, client: APIClient?) {
+            let next = rowIndex.map {
+                ArticleCoverPrefetchPosition(rowIndex: $0, filter: trigger.filter, firstID: trigger.first)
+            } ?? position
+            let start = next?.startIndex(for: trigger.filter, firstID: trigger.first) ?? 0
+            guard trigger != self.trigger || start != position?.startIndex(for: trigger.filter, firstID: trigger.first)
+                || task?.isCancelled != false else { return }
+            self.trigger = trigger
+            position = ArticleCoverPrefetchPosition(rowIndex: start, filter: trigger.filter, firstID: trigger.first)
+            let previous = task
+            previous?.cancel()
+            guard let client, !rows.isEmpty else { return }
+            task = Task(priority: .utility) { [cache] in
+                // Let the cancelled prefetch detach its cache waiters before choosing candidates.
+                await previous?.value
+                guard !Task.isCancelled else { return }
+                await cache.prefetch(rows, from: start, using: client)
+            }
+        }
+
+        func cancel() {
+            task?.cancel()
+        }
     }
 
     @ViewBuilder private func row(_ article: Article) -> some View {
@@ -314,7 +351,7 @@ private struct ArticleRow: View {
             Group {
                 if let image = ArticleCoverCache.shared.image(for: thumbnailURL)
                     ?? (coverImage?.url == thumbnailURL ? coverImage?.image : nil) {
-                    Image(nsImage: NSImage(cgImage: image, size: .zero)).resizable().scaledToFill()
+                    Image(decorative: image, scale: 1).resizable().scaledToFill()
                 }
                 else { Color.secondary.opacity(0.1) }
             }
