@@ -23,6 +23,7 @@ from lxml import html
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
+from myrss import translation
 from myrss.collector import fetch, parse_feed
 from myrss.config import settings
 from myrss.db import engine
@@ -524,6 +525,11 @@ def validate_digest_response(
 
 
 def generate_copy(projects: list[TrendingProject], *, dry_run: bool = False) -> dict:
+    sender, key = request_batch_haiku, "claude-cli"
+    if settings().translation_backend == "openai":
+        sender, key = translation.request_batch_openai, translation.credentials()
+        if not key:
+            raise ValueError("OpenAI credentials are unavailable")
     minimum_projects = min(3, len(projects))
     last_error = ""
     for attempt in range(3):
@@ -536,9 +542,9 @@ def generate_copy(projects: list[TrendingProject], *, dry_run: bool = False) -> 
         dropped = []
         try:
             if dry_run:
-                value = request_batch_haiku(batch, "claude-cli")
+                value = sender(batch, key)
             else:
-                value = budgeted_request(batch, "claude-cli", sender=request_batch_haiku)
+                value = budgeted_request(batch, key, sender=sender)
             result = validate_digest_response(
                 value, projects, minimum_projects=minimum_projects, dropped_rows=dropped,
             )
@@ -762,7 +768,7 @@ def run_slot(slot_at: datetime) -> str | None:
             db.commit()
             return article.id
     except BudgetExceeded:
-        error = {"code": "budget_exhausted", "message": "Haiku 日预算已用尽"}
+        error = {"code": "budget_exhausted", "message": "翻译日预算已用尽"}
     except Exception as exc:
         error = {"code": "github_digest_failed", "message": str(exc)[:500]}
     with Session(engine()) as db:

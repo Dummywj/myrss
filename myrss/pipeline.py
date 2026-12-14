@@ -391,7 +391,7 @@ def step_process(ident):
         article = db.get(Article, ident)
         _, blocks, _ = prepare(article.content_html)
         if article.content_type == "github-digest":
-            # The digest is written in Chinese by its Haiku editorial pass.  Keep the
+            # The digest is written in Chinese by its editorial pass. Keep the
             # pre-rendered Chinese body through the normal asset/publish gate.
             article.content_html = normalize_structure(article.content_html)
             article.content_html_zh = article.content_html
@@ -460,7 +460,7 @@ def step_process(ident):
             raise Deferred(3600, "translation_budget_fuse")
         if state != "done":
             raise StageFailure({"code": "ai_summary_" + state,
-                                "message": "Haiku 总结未完成"}, TRANSLATION_RETRY_HOURS)
+                                "message": "AI 总结未完成"}, TRANSLATION_RETRY_HOURS)
     set_stage(ident, "assets_ready", "processed")
 
 
