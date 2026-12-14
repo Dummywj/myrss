@@ -27,7 +27,8 @@ struct MacImageViewerTests {
         #expect(window.sheetParent == nil)
         #expect(window.titleVisibility == .hidden)
         #expect(!window.titlebarAppearsTransparent)
-        #expect(window.appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        #expect(window.appearance?.bestMatch(from: [.darkAqua, .aqua]) == .aqua)
+        #expect(window.backgroundColor == .white)
         #expect(window.styleMask.contains([.titled, .closable, .miniaturizable, .resizable]))
         expectFit(viewer, ratio: 16.0 / 9.0)
         if let screen = window.screen { #expect(screen.visibleFrame.insetBy(dx: 40, dy: 40).contains(window.frame)) }
@@ -48,6 +49,7 @@ struct MacImageViewerTests {
         #expect(abs(image.midX - 300) <= 1)
         #expect(abs(image.midY - 200) <= 1)
         let scrollView = try #require(window.contentView as? NSScrollView)
+        #expect(scrollView.backgroundColor == .white)
         #expect(scrollView.horizontalScroller?.isHidden == true)
         #expect(scrollView.verticalScroller?.isHidden == true)
 
@@ -56,6 +58,9 @@ struct MacImageViewerTests {
         viewer.toggleZoom(at: zoomPoint, animated: false)
         #expect(viewer.magnification == 2.5)
         let canvas = try #require(scrollView.documentView)
+        let menu = try #require(canvas.menu(for: mouseEvent(.rightMouseDown, at: zoomPoint, in: window)))
+        #expect(menu.items.map(\.title) == ["拷贝图片", "存储图片…", "实际大小", "适应窗口"])
+        #expect(menu.items.allSatisfy { $0.target === viewer && $0.action != nil })
         let origin = scrollView.contentView.bounds.origin
         canvas.mouseDown(with: try mouseEvent(.leftMouseDown, at: NSPoint(x: 300, y: 200), in: window))
         canvas.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: NSPoint(x: 360, y: 230), in: window))

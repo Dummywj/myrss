@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 
 @MainActor final class MacImageViewer: NSObject, NSWindowDelegate {
     static let shared = MacImageViewer()
-    fileprivate static let background = NSColor(srgbRed: 0.09, green: 0.09, blue: 0.10, alpha: 1)
+    fileprivate static let background = NSColor.white
     private static let minimumSize = NSSize(width: 320, height: 200)
 
     private lazy var scrollView = ImageScrollView(viewer: self)
@@ -51,7 +51,7 @@ import UniformTypeIdentifiers
         window.viewer = self
         window.delegate = self
         window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = NSAppearance(named: .aqua)
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = false
         window.backgroundColor = Self.background
@@ -241,6 +241,11 @@ import UniformTypeIdentifiers
     private var lastDragLocation: NSPoint?
 
     override var isFlipped: Bool { true }
+    override var isOpaque: Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        MacImageViewer.background.setFill()
+        dirtyRect.fill()
+    }
     override var mouseDownCanMoveWindow: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point).map { _ in self } }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }

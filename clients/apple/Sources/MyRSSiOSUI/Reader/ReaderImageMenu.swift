@@ -7,8 +7,10 @@ import UniformTypeIdentifiers
 extension ReaderImageActions {
     static let actionFailed = "图片处理失败，请稍后重试。"
 
-    @MainActor private static func share(data: Data, mime: String) async throws {
-        guard let presenter = await waitForTopPresenter() else { throw ReaderImageActionError.unsupportedImage }
+    @MainActor private static func share(data: Data, mime: String, anchor: UIView,
+                                        feedback: @escaping (String) -> Void) async throws {
+        guard let presenter = await waitForTopPresenter(from: anchor),
+              let view = presenter.viewIfLoaded else { throw ReaderImageActionError.unsupportedImage }
         let item: Any
         let temporaryFile: URL?
         switch try shareItem(data: data, mime: mime, decode: UIImage.init(data:)) {
@@ -20,16 +22,17 @@ extension ReaderImageActions {
             temporaryFile = url
         }
         let activity = UIActivityViewController(activityItems: [item], applicationActivities: nil)
-        if let temporaryFile {
-            activity.completionWithItemsHandler = { _, _, _, _ in
+        activity.completionWithItemsHandler = { _, _, _, error in
+            if let temporaryFile {
                 try? FileManager.default.removeItem(at: temporaryFile.deletingLastPathComponent())
             }
+            if error != nil { feedback(actionFailed) }
         }
         if let popover = activity.popoverPresentationController {
-            let view = presenter.view!
+            let visibleImage = anchor.convert(anchor.bounds, to: view).intersection(view.safeAreaLayoutGuide.layoutFrame)
+            let rect = visibleImage.isEmpty ? view.safeAreaLayoutGuide.layoutFrame : visibleImage
             popover.sourceView = view
-            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-            popover.permittedArrowDirections = []
+            popover.sourceRect = CGRect(x: rect.midX, y: rect.midY, width: 1, height: 1)
         }
         presenter.present(activity, animated: true)
     }
@@ -43,23 +46,19 @@ extension ReaderImageActions {
         }
     }
 
-    @MainActor private static func waitForTopPresenter() async -> UIViewController? {
+    @MainActor private static func waitForTopPresenter(from anchor: UIView) async -> UIViewController? {
         try? await Task.sleep(for: .milliseconds(150))
         for _ in 0..<27 {
-            if let presenter = topPresenter() { return presenter }
+            guard let window = anchor.window else { return nil }
+            if let presenter = topPresenter(in: window),
+               let view = presenter.viewIfLoaded, anchor.isDescendant(of: view) { return presenter }
             try? await Task.sleep(for: .milliseconds(50))
         }
         return nil
     }
 
-    @MainActor private static func topPresenter() -> UIViewController? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        func window(in scene: UIWindowScene) -> UIWindow? {
-            scene.windows.first(where: \.isKeyWindow) ??
-                scene.windows.last(where: { !$0.isHidden && $0.windowLevel == .normal })
-        }
-        let activeWindows = scenes.filter { $0.activationState == .foregroundActive }.compactMap(window(in:))
-        guard var presenter = (activeWindows.first ?? scenes.compactMap(window(in:)).first)?.rootViewController else { return nil }
+    @MainActor static func topPresenter(in window: UIWindow) -> UIViewController? {
+        guard var presenter = window.rootViewController else { return nil }
         while let presented = presenter.presentedViewController, !presented.isBeingDismissed { presenter = presented }
         guard presenter.presentedViewController == nil, !presenter.isBeingDismissed,
               !presenter.isBeingPresented, presenter.viewIfLoaded?.window != nil,
@@ -67,17 +66,18 @@ extension ReaderImageActions {
         return presenter
     }
 
-    @MainActor static func menu(source: String, client: APIClient?, feedback: @escaping (String) -> Void,
+    @MainActor static func menu(source: String, client: APIClient?, anchor: UIView, feedback: @escaping (String) -> Void,
                                 zoom: (() -> Void)? = nil) -> UIMenu {
         var actions = Action.allCases.map { action in
-            UIAction(title: action.title, image: UIImage(systemName: action.symbol)) { _ in
+            UIAction(title: action.title, image: UIImage(systemName: action.symbol)) { [weak anchor] _ in
                 Task { @MainActor in
                     guard let client else { feedback(actionFailed); return }
                     do {
                         let (data, mime) = try await loadImageData(client: client, source: source)
                         switch action {
                         case .share:
-                            try await share(data: data, mime: mime)
+                            guard let anchor else { return }
+                            try await share(data: data, mime: mime, anchor: anchor, feedback: feedback)
                         case .save: feedback(try await PhotoLibrarySaver.saveToPhotos(data: data, mime: mime))
                         case .copy:
                             try copy(data: data, mime: mime)

@@ -8,12 +8,37 @@ struct ImageZoomSource {
     let clip: CGRect
 }
 
-/// A sibling above the source window's root view, underneath UIKit's modal presentations.
+/// Keeps the article in place for the shared image transition and gives UIKit
+/// a presenting controller for the viewer's menu and system sheets.
 @MainActor
-final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+final class ImageZoomController: UIViewController {
+    let zoomView: ImageZoomView
+
+    init(zoomView: ImageZoomView) {
+        self.zoomView = zoomView
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .overFullScreen
+        modalPresentationCapturesStatusBarAppearance = true
+        zoomView.isPresentingAction = { [weak self] in self?.presentedViewController != nil }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func loadView() { view = zoomView }
+    override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }
+    override var keyCommands: [UIKeyCommand]? {
+        [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(close))]
+    }
+
+    @objc private func close() { zoomView.close() }
+}
+
+@MainActor
+final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate {
     let articleID: String
     var onClose: (() -> Void)?
     var resolveDestination: ((@escaping (ImageZoomSource?) -> Void) -> Void)?
+    var isPresentingAction: () -> Bool = { false }
 
     private var transition = ReaderImageTransitionState()
     private var deadline: Task<Void, Never>?
@@ -23,6 +48,7 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
     private var viewportSize: CGSize = .zero
 
     private let backdrop = UIView()
+    private let statusBackground = UIView()
     private let clip = UIView()
     private let motion = UIView()
     private let scroll = UIScrollView()
@@ -30,22 +56,27 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
     private let preview = UIImageView()
     private let closeButton = UIButton(type: .system)
     private let feedbackLabel = UILabel()
+    private let feedbackBackground = UIView()
     private let errorLabel = UILabel()
+    private let spinner = UIActivityIndicatorView(style: .medium)
     private let renderer: ZoomImageRenderer
+    private let actionSource: String
+    private let client: APIClient?
     private lazy var singleTap = UITapGestureRecognizer(target: self, action: #selector(close))
     private lazy var doubleTap = UITapGestureRecognizer(target: self, action: #selector(toggleZoom(_:)))
     private lazy var drag = UIPanGestureRecognizer(target: self, action: #selector(dragChanged(_:)))
 
     init(articleID: String, source: String, variant: String?, client: APIClient?, preview image: UIImage?,
-         imageSize: CGSize?, frame: CGRect) {
+         imageSize: CGSize?) {
         self.articleID = articleID
         self.imageSize = imageSize ?? image?.size
         renderer = ZoomImageRenderer(source: source, variant: variant, client: client)
-        super.init(frame: frame)
-        autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        actionSource = variant ?? source
+        self.client = client
+        super.init(frame: .zero)
         clipsToBounds = true
         accessibilityViewIsModal = true
-        backdrop.backgroundColor = .black
+        backdrop.backgroundColor = .white
         backdrop.alpha = 0
         addSubview(backdrop)
         addSubview(clip)
@@ -62,6 +93,10 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
         scroll.maximumZoomScale = 8
         scroll.bouncesZoom = true
         scroll.clipsToBounds = false
+        canvas.backgroundColor = .white
+        canvas.accessibilityLabel = "完整图片"
+        canvas.accessibilityTraits = .image
+        canvas.addInteraction(UIContextMenuInteraction(delegate: self))
 
         preview.image = image
         preview.contentMode = .scaleAspectFit
@@ -75,15 +110,23 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
         canvas.addSubview(web)
         renderer.onLoad = { [weak self] size in self?.imageDidLoad(size) }
         renderer.onFailure = { [weak self] in
-            guard let self, preview.image == nil else { return }
-            errorLabel.isHidden = false
+            guard let self else { return }
+            spinner.stopAnimating()
+            errorLabel.isHidden = preview.image != nil
         }
-        renderer.onFeedback = { [weak self] in self?.showFeedback($0) }
 
-        closeButton.setImage(UIImage(systemName: "xmark.circle.fill",
-                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 26)), for: .normal)
-        closeButton.tintColor = .white
-        closeButton.backgroundColor = .black.withAlphaComponent(0.45)
+        // Pinch and pan can move image pixels behind the status bar.
+        statusBackground.backgroundColor = .white
+        statusBackground.alpha = 0
+        statusBackground.isUserInteractionEnabled = false
+        addSubview(statusBackground)
+
+        closeButton.setImage(UIImage(systemName: "xmark",
+                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)), for: .normal)
+        closeButton.tintColor = .black
+        closeButton.backgroundColor = .white
+        closeButton.layer.borderColor = UIColor(white: 0.8, alpha: 1).cgColor
+        closeButton.layer.borderWidth = 1
         closeButton.layer.cornerRadius = 22
         closeButton.accessibilityLabel = "关闭"
         closeButton.addTarget(self, action: #selector(close), for: .touchUpInside)
@@ -91,18 +134,24 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
         addSubview(closeButton)
 
         errorLabel.text = "图片加载失败，请关闭后重试"
-        errorLabel.textColor = .white
+        errorLabel.textColor = .black
         errorLabel.textAlignment = .center
+        errorLabel.numberOfLines = 0
         errorLabel.isHidden = true
         addSubview(errorLabel)
+        spinner.color = .darkGray
+        addSubview(spinner)
+        feedbackBackground.backgroundColor = UIColor.black.withAlphaComponent(0.85)
+        feedbackBackground.layer.cornerRadius = 16
+        feedbackBackground.isUserInteractionEnabled = false
+        feedbackBackground.isHidden = true
+        addSubview(feedbackBackground)
         feedbackLabel.font = .preferredFont(forTextStyle: .subheadline)
+        feedbackLabel.adjustsFontForContentSizeCategory = true
         feedbackLabel.textColor = .white
+        feedbackLabel.numberOfLines = 0
         feedbackLabel.textAlignment = .center
-        feedbackLabel.backgroundColor = UIColor.black.withAlphaComponent(0.8)
-        feedbackLabel.layer.cornerRadius = 16
-        feedbackLabel.clipsToBounds = true
-        feedbackLabel.isHidden = true
-        addSubview(feedbackLabel)
+        feedbackBackground.addSubview(feedbackLabel)
 
         doubleTap.numberOfTapsRequired = 2
         singleTap.require(toFail: doubleTap)
@@ -116,20 +165,16 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
 
     required init?(coder: NSCoder) { nil }
 
-    override var canBecomeFirstResponder: Bool { true }
-    override var keyCommands: [UIKeyCommand]? {
-        [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(close))]
-    }
-
     override func accessibilityPerformEscape() -> Bool {
         close()
         return true
     }
 
-    func present(above root: UIView, in container: UIView, source: ImageZoomSource?, awaitingSnapshot: Bool) {
-        container.insertSubview(self, aboveSubview: root)
-        becomeFirstResponder()
+    @discardableResult
+    func start(from source: ImageZoomSource?, awaitingSnapshot: Bool) -> Bool {
+        guard transition.phase == .preparing else { return false }
         layoutIfNeeded()
+        if preview.image == nil { spinner.startAnimating() }
         renderer.load()
         if awaitingSnapshot {
             deadline = Task { [weak self] in
@@ -140,11 +185,16 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
         } else {
             open(from: source)
         }
+        return true
     }
 
     func useSnapshot(_ image: UIImage?, source: ImageZoomSource) {
         guard transition.phase == .preparing else { return }
         preview.image = image
+        if image != nil {
+            spinner.stopAnimating()
+            errorLabel.isHidden = true
+        }
         open(from: image == nil ? nil : source)
     }
 
@@ -152,9 +202,17 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
         super.layoutSubviews()
         backdrop.frame = bounds
         let safe = safeAreaLayoutGuide.layoutFrame
+        statusBackground.frame = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: safe.minY)
         closeButton.frame = CGRect(x: safe.maxX - 56, y: safe.minY + 8, width: 44, height: 44)
-        feedbackLabel.frame = CGRect(x: safe.midX - 110, y: safe.minY + 16, width: 220, height: 34)
-        errorLabel.frame = bounds
+        let maxTextWidth = max(0, min(320, safe.width - 48))
+        let size = feedbackLabel.sizeThatFits(CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude))
+        let width = min(maxTextWidth, ceil(size.width))
+        let height = ceil(size.height)
+        feedbackBackground.frame = CGRect(x: safe.midX - width / 2 - 12, y: closeButton.frame.maxY + 8,
+                                          width: width + 24, height: height + 16)
+        feedbackLabel.frame = feedbackBackground.bounds.insetBy(dx: 12, dy: 8)
+        errorLabel.frame = safe.insetBy(dx: 16, dy: 0)
+        spinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
         guard bounds.size != viewportSize else { return }
         if viewportSize != .zero { transition.invalidateSource() }
         viewportSize = bounds.size
@@ -196,7 +254,7 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
             self.alignImage(with: nil)
             self.setClip(self.bounds)
             self.motion.alpha = 1
-            self.backdrop.alpha = 1
+            self.setBackdropAlpha(1)
             self.closeButton.alpha = 1
         } completion: { [weak self] in
             guard let self, transition.finishOpening() else { return }
@@ -206,6 +264,7 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
 
     private func finishOpen() {
         if let renderedSize { revealWebImage(renderedSize) }
+        canvas.isAccessibilityElement = preview.image != nil || renderedSize != nil
         UIAccessibility.post(notification: .screenChanged, argument: closeButton)
     }
 
@@ -224,12 +283,14 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
             fitCanvas()
         }
         errorLabel.isHidden = true
+        spinner.stopAnimating()
+        canvas.isAccessibilityElement = true
         renderer.web.alpha = 1
         preview.image = nil
     }
 
-    @objc private func close() {
-        guard transition.requestClose() else { return }
+    @objc fileprivate func close() {
+        guard !isPresentingAction(), transition.requestClose() else { return }
         deadline?.cancel()
         scroll.isUserInteractionEnabled = false
         guard !transition.sourceInvalidated, !UIAccessibility.isReduceMotionEnabled, let resolveDestination else {
@@ -257,10 +318,11 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
                 self.motion.transform = CGAffineTransform(scaleX: 0.86, y: 0.86)
                 self.motion.alpha = 0
             }
-            self.backdrop.alpha = 0
+            self.setBackdropAlpha(0)
             self.closeButton.alpha = 0
-            self.feedbackLabel.alpha = 0
+            self.feedbackBackground.alpha = 0
             self.errorLabel.alpha = 0
+            self.spinner.alpha = 0
         } completion: { [weak self] in self?.cancel() }
     }
 
@@ -270,7 +332,6 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
         deadline?.cancel()
         feedbackTask?.cancel()
         renderer.stop()
-        removeFromSuperview()
         onClose?()
         onClose = nil
     }
@@ -296,6 +357,11 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
         clip.center = CGPoint(x: rect.midX, y: rect.midY)
     }
 
+    private func setBackdropAlpha(_ alpha: CGFloat) {
+        backdrop.alpha = alpha
+        statusBackground.alpha = alpha
+    }
+
     private func animate(_ changes: @escaping () -> Void, completion: @escaping () -> Void = {}) {
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
         UIView.animate(withDuration: reduceMotion ? 0.18 : 0.36, delay: 0,
@@ -318,6 +384,7 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard !isPresentingAction() else { return false }
         if gestureRecognizer === singleTap {
             return transition.phase == .open || transition.phase == .opening
         }
@@ -332,13 +399,16 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
         return canvas.bounds.contains(gestureRecognizer.location(in: canvas))
     }
 
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        // WebKit can observe taps and long presses for its native menu. The
-        // overlay's single/double dependency and the scroll view own zooming.
-        guard gestureRecognizer === singleTap || gestureRecognizer === doubleTap,
-              let otherView = otherGestureRecognizer.view else { return false }
-        return otherView.isDescendant(of: renderer.web)
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard transition.phase == .open, !isPresentingAction(), preview.image != nil || renderedSize != nil,
+              !scroll.isZooming, !scroll.isDragging else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            guard let self else { return nil }
+            return ReaderImageActions.menu(source: actionSource, client: client, anchor: canvas) { [weak self] in
+                self?.showFeedback($0)
+            }
+        }
     }
 
     @objc private func toggleZoom(_ tap: UITapGestureRecognizer) {
@@ -359,13 +429,13 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
         switch pan.state {
         case .began, .changed:
             motion.transform = CGAffineTransform(translationX: progress.x * 0.35, y: distance)
-            backdrop.alpha = max(0.3, 1 - distance / 380)
+            setBackdropAlpha(max(0.3, 1 - distance / 380))
         case .ended where distance > 120 || (distance > 35 && pan.velocity(in: self).y > 900):
             close()
         case .ended, .cancelled, .failed:
             animate {
                 self.motion.transform = .identity
-                self.backdrop.alpha = 1
+                self.setBackdropAlpha(1)
             }
         default:
             break
@@ -375,24 +445,24 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
     private func showFeedback(_ message: String) {
         feedbackTask?.cancel()
         feedbackLabel.text = message
-        feedbackLabel.isHidden = false
+        feedbackBackground.isHidden = false
+        setNeedsLayout()
+        UIAccessibility.post(notification: .announcement, argument: message)
         feedbackTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
-            self?.feedbackLabel.isHidden = true
+            self?.feedbackBackground.isHidden = true
         }
     }
 }
 
 @MainActor
-private final class ZoomImageRenderer: NSObject, WKUIDelegate, WKScriptMessageHandler {
+private final class ZoomImageRenderer: NSObject, WKScriptMessageHandler {
     let web: WKWebView
     var onLoad: ((CGSize) -> Void)?
     var onFailure: (() -> Void)?
-    var onFeedback: ((String) -> Void)?
     private let source: String
     private let variant: String?
-    private let contextMenu = ReaderImageContextMenu()
 
     init(source: String, variant: String?, client: APIClient?) {
         self.source = source
@@ -403,29 +473,27 @@ private final class ZoomImageRenderer: NSObject, WKUIDelegate, WKScriptMessageHa
         configuration.setURLSchemeHandler(handler, forURLScheme: "myrss-image")
         configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.addUserScript(WKUserScript(
-            source: ReaderImageInteraction.install + ReaderImageInteraction.useNativeImageMenus + Self.decodeImage,
+            source: Self.decodeImage,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         web = WKWebView(frame: .zero, configuration: configuration)
         super.init()
         configuration.userContentController.add(self, contentWorld: .defaultClient, name: "zoom")
-        web.uiDelegate = self
+        // The canvas owns hit testing. WebKit only decodes and paints the image.
+        web.isUserInteractionEnabled = false
+        web.accessibilityElementsHidden = true
         web.isOpaque = false
         web.backgroundColor = .clear
         web.scrollView.backgroundColor = .clear
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.scrollView.isScrollEnabled = false
         web.scrollView.pinchGestureRecognizer?.isEnabled = false
-        contextMenu.attach(to: web, contentController: configuration.userContentController)
-        contextMenu.client = { client }
-        contextMenu.sourceOverride = variant ?? source
-        contextMenu.feedback = { [weak self] in self?.onFeedback?($0) }
     }
 
     func load() {
         let html = """
         <html><head><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none';img-src myrss-image:;style-src 'unsafe-inline'">
-        <style>html,body{margin:0;width:100%;height:100%;overflow:hidden}
+        <style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#fff;color-scheme:light}
         img{display:block;width:100%;height:100%;object-fit:contain;-webkit-user-select:none;user-select:none}</style></head>
         <body id="content"><img src="\(Self.proxy(source))" data-variant="\(variant.map(Self.proxy) ?? "")" alt="完整图片"></body></html>
         """
@@ -452,11 +520,6 @@ private final class ZoomImageRenderer: NSObject, WKUIDelegate, WKScriptMessageHa
         } else {
             onFailure?()
         }
-    }
-
-    func webView(_ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
-                 completionHandler: @escaping @MainActor (UIContextMenuConfiguration?) -> Void) {
-        completionHandler(contextMenu.configuration(source: variant ?? source))
     }
 
     private static let decodeImage = #"""
