@@ -22,9 +22,19 @@ public final class ArticleDetailModel {
     public var stateMessage: String? { articles.stateMessages[id] }
 
     public func load() async {
-        guard !isLoading, retryAt.map({ $0 > Date() }) != true else { return }
+        guard !Task.isCancelled, !isLoading || task?.isCancelled == true else { return }
+        if retryAt.map({ $0 > Date() }) == true {
+            if detail == nil && message == nil {
+                message = APIError.rateLimited(retryAfter: retryAt?.timeIntervalSinceNow, nil).localizedDescription
+            }
+            return
+        }
         cancelLoading()
         message = nil
+        guard articles.client.requests.isAuthorized else {
+            message = APIError.unauthorized(nil).localizedDescription
+            return
+        }
         let showingMemory = articles.cachedDetail(for: id) != nil
         if showingMemory && (articles.client.articleCache == nil || !articles.client.requests.isOnline ||
                              articles.refreshedDetails.contains(id)) { return }
@@ -32,15 +42,21 @@ public final class ArticleDetailModel {
         let cacheRevision = articles.cacheRevision
         let detailRevision = articles.detailRevision
         let stateRevision = articles.stateRevision(for: id)
+        articles.detailRequests[id] = currentRevision
         func current(_ model: ArticleDetailModel) -> Bool {
             model.revision == currentRevision && model.articles.cacheRevision == cacheRevision
                 && model.articles.detailRevision == detailRevision && !Task.isCancelled
+                && model.articles.detailRequests[model.id] == currentRevision
         }
         isLoading = true
         message = nil
         let request = Task { [weak self] in
             guard let self else { return }
-            defer { if self.revision == currentRevision { self.isLoading = false; self.task = nil } }
+            defer {
+                if self.articles.detailRequests[self.id] == currentRevision { self.articles.detailRequests[self.id] = nil }
+                if self.revision == currentRevision { self.isLoading = false; self.task = nil }
+            }
+            guard current(self) else { return }
             // A stored copy opens at once; the server is asked again only when its revision may differ.
             var showingStored = showingMemory
             if !showingMemory, let disk = self.articles.client.articleCache, let stored = await disk.load(id: self.id) {
@@ -51,17 +67,19 @@ public final class ArticleDetailModel {
                 let refreshed = self.articles.refreshedDetails.contains(self.id)
                 if !ArticleDiskCache.needsRefresh(cached: stored, serverRevision: nil, refreshedThisSession: refreshed) { return }
             }
+            guard current(self) else { return }
             if !self.articles.client.requests.isOnline {
                 self.message = "这篇文章还未缓存，联网后可查看。"
                 return
             }
             do {
-                let (loaded, raw) = try await self.articles.client.articleWithRaw(id: self.id)
+                let (loaded, raw) = try await self.articles.client.articleWithRaw(id: self.id, resourceTimeout: .seconds(20))
                 guard current(self) else { return }
                 await self.articles.ingestReadingPositions([loaded.article])
-                self.articles.refreshedDetails.insert(self.id)
+                guard current(self) else { return }
                 if let disk = self.articles.client.articleCache { await disk.save(raw: raw, detail: loaded) }
                 guard current(self) else { return }
+                self.articles.refreshedDetails.insert(self.id)
                 self.articles.cacheDetail(loaded, stateRevision: stateRevision)
                 self.retryAt = nil
             } catch {

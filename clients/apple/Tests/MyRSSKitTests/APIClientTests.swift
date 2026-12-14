@@ -4,6 +4,29 @@ import Testing
 
 @Suite("URLSession API behavior")
 struct APIClientTests {
+    @Test func resourceDeadlineCancelsHungAttemptAndRetriesRead() async throws {
+        let gate = ArticleRequestGate()
+        let reads = RequestCounter()
+        let fixture = ArticleHTTPFixture { _ in
+            if reads.next() == 1 { await gate.wait() }
+            return json(200, articlePage([]))
+        }
+        defer { fixture.close() }
+        let client = APIClient(endpoint: testEndpoint, token: "test-token", session: fixture.session,
+                               maxNetworkRetries: 1, retryBaseDelay: .zero)
+        var request = APIRequest(.get, "/api/v1/articles")
+        request.resourceTimeout = .milliseconds(150)
+        do {
+            let response = try await client.send(request)
+            #expect(response.http.statusCode == 200)
+            #expect(fixture.requests.count == 2)
+        } catch {
+            await gate.release()
+            throw error
+        }
+        await gate.release()
+    }
+
     @Test func imagesUseAuthenticatedProxyAndConnectionCache() async throws {
         let fixture = HTTPFixture { request in
             #expect(request.url?.path == "/api/v1/images/proxy")
@@ -109,16 +132,24 @@ struct APIClientTests {
         #expect(fixture.requests.first?.value(forHTTPHeaderField: "Idempotency-Key") == nil)
     }
 
-    @Test func getRetriesAfterNetworkFailure() async throws {
+    @Test(arguments: [URLError.Code.timedOut, .networkConnectionLost])
+    func getRetriesAfterNetworkFailure(code: URLError.Code) async throws {
         let attempts = RequestCounter()
         let fixture = HTTPFixture { _ in
-            if attempts.next() == 1 { throw URLError(.timedOut) }
+            if attempts.next() == 1 { throw URLError(code) }
             return json(200, #"{"id":"user-test"}"#)
         }
         defer { fixture.close() }
         let me = try await fixture.client.me()
         #expect(me.id == "user-test")
         #expect(fixture.requests.count == 2)
+    }
+
+    @Test func permanentTransportErrorDoesNotRetry() async {
+        let fixture = HTTPFixture { _ in throw URLError(.serverCertificateUntrusted) }
+        defer { fixture.close() }
+        await #expect(throws: APIError.self) { try await fixture.client.me() }
+        #expect(fixture.requests.count == 1)
     }
 
     @Test func retriesStopAtConfiguredLimit() async {

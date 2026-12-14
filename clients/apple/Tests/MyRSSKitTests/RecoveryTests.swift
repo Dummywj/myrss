@@ -37,6 +37,34 @@ private final class RecoveryFixture {
 @Suite("Foreground, connectivity and authentication recovery")
 @MainActor
 struct RecoveryTests {
+    @Test func foregroundArticleReadDoesNotWaitForHealthCheck() async throws {
+        let healthChecks = RequestCounter()
+        let releaseHealthCheck = ArticleRequestGate()
+        let http = ArticleHTTPFixture { request in
+            if request.url?.path == "/health/live", healthChecks.next() > 1 {
+                await releaseHealthCheck.wait()
+            }
+            return recoveryResponse(request)
+        }
+        let suite = "app.myrss.recovery-tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { http.close(); defaults.removePersistentDomain(forName: suite) }
+        let connection = ConnectionModel(tokenStore: InMemoryTokenStore(), defaults: defaults,
+                                         makeSession: { http.session })
+        #expect(await connection.save(serverURL: "https://rss.test", token: "test-token"))
+        let client = try #require(connection.client)
+        let library = LibraryModel(client: client)
+        let articles = ArticlesModel(client: client)
+        let recovery = RecoveryModel(connection: connection, library: library, articles: articles,
+                                     jobs: JobsModel(client: client, library: library), monitor: nil)
+        recovery.setActive(true)
+        await waitForArticleRequest { articles.hasLoaded }
+        #expect(articles.articles.map(\.id) == ["a1"])
+        await releaseHealthCheck.release()
+        await recovery.waitForRecovery()
+        recovery.stop()
+    }
+
     @Test func foregroundAndNetworkRecoveryCheckConnectionReloadLibraryAndOnlyStaleCurrentFilter() async throws {
         let fixture = RecoveryFixture()
         defer { fixture.close() }

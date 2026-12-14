@@ -17,7 +17,6 @@ struct MainView: View {
     @State private var preferences: ClientPreferences
     @State private var mobileNavigation: PadNavigationState
     @State private var viewportSize: CGSize = .zero
-    @State private var onlineLibraryLoadStarted = false
     @State private var editor: LibraryEditor?
     @State private var deletion: LibraryDeletion?
     @State private var showImport = false
@@ -104,7 +103,12 @@ struct MainView: View {
                 await library.hydrateFromOfflineStore()
                 await articles.hydrateFromOfflineStore()
                 await connection.offlineCache?.refreshStats()
+                guard !Task.isCancelled else { return }
                 startServices()
+            }
+            .task(id: activeScope) {
+                guard let scope = activeScope?.articleScope else { return }
+                await articles.setFilter(ArticleFilter(scope: scope, unreadOnly: articles.filter.unreadOnly))
             }
             .onChange(of: scenePhase) { _, phase in recovery.setActive(phase == .active) }
             .onChange(of: mobileNavigation.lastScope) { _, value in
@@ -112,12 +116,8 @@ struct MainView: View {
                     preferences.lastScope = value.articleScope
                 }
             }
-            .onChange(of: library.isLoading) { wasLoading, isLoading in
-                if isLoading && connection.requests.isOnline { onlineLibraryLoadStarted = true }
-                if wasLoading && !isLoading && onlineLibraryLoadStarted {
-                    onlineLibraryLoadStarted = false
-                    validateSelectionAfterLibraryLoad()
-                }
+            .onChange(of: library.completeLoadRevision) {
+                validateSelectionAfterLibraryLoad()
             }
             .onChange(of: connection.state) { _, state in
                 if state == .unauthorized {
@@ -134,6 +134,12 @@ struct MainView: View {
                 ReaderWebHost.shared.onPositionSaved = nil
                 ReaderWebHost.shared.onPositionFlush = nil
             }
+    }
+
+    private var activeScope: LibrarySelection? {
+        if mobileNavigation.isLandscape { return mobileNavigation.landscapeScopePath.last }
+        if case .scope(let scope) = mobileNavigation.portraitPath.first { return scope }
+        return nil
     }
 
     @ViewBuilder private var navigation: some View {
@@ -252,6 +258,7 @@ struct MainView: View {
 
     private func scope(_ selected: LibrarySelection, showsDetailBesideList: Bool) -> some View {
         return ArticleListView(model: articles, library: library, scope: selected.articleScope,
+                               isCurrentScope: { activeScope == selected },
                                selection: $mobileNavigation.articleSelection, showsDetailBesideList: showsDetailBesideList)
             .toolbar { mainToolbar }
     }
@@ -260,7 +267,6 @@ struct MainView: View {
         async let subscriptions: Void = library.load()
         async let content: Void = articles.reload()
         _ = await (subscriptions, content)
-        validateSelectionAfterLibraryLoad()
     }
 
 

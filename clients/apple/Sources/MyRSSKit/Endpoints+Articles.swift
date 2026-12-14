@@ -80,10 +80,12 @@ extension APIClient {
     }
 
     public func articles(filter: ArticleFilter = ArticleFilter(), cursor: String? = nil, limit: Int = 100) async throws -> Page<Article> {
-        try await send(APIRequest(.get, "/api/v1/articles", query: filter.query + [
+        var request = APIRequest(.get, "/api/v1/articles", query: filter.query + [
             URLQueryItem(name: "cursor", value: cursor),
             URLQueryItem(name: "limit", value: String(limit)),
-        ]))
+        ])
+        request.resourceTimeout = .seconds(20)
+        return try await send(request)
     }
 
     public func article(id: String) async throws -> ArticleDetail {
@@ -92,7 +94,13 @@ extension APIClient {
 
     /// The decoded detail with the raw response, which is what the disk cache stores.
     public func articleWithRaw(id: String) async throws -> (ArticleDetail, Data) {
-        let response = try await send(APIRequest(.get, "/api/v1/articles/\(id)"))
+        try await articleWithRaw(id: id, resourceTimeout: nil)
+    }
+
+    func articleWithRaw(id: String, resourceTimeout: Duration?) async throws -> (ArticleDetail, Data) {
+        var request = APIRequest(.get, "/api/v1/articles/\(id)")
+        request.resourceTimeout = resourceTimeout
+        let response = try await send(request)
         return (try Self.decode(ArticleDetail.self, from: response.data), response.data)
     }
 

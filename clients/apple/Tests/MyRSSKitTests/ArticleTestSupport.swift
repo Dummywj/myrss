@@ -97,8 +97,9 @@ struct ArticleHTTPFixture {
 }
 
 @MainActor
-func waitForArticleRequest(_ predicate: () -> Bool) async {
-    for _ in 0..<1000 {
+func waitForArticleRequest(timeout: Duration = .seconds(1), _ predicate: () -> Bool) async {
+    let deadline = ContinuousClock.now.advanced(by: timeout)
+    while ContinuousClock.now < deadline {
         if predicate() { return }
         try? await Task.sleep(for: .milliseconds(1))
     }

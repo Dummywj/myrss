@@ -17,6 +17,7 @@ public final class LibraryModel {
     public private(set) var message: String?
     public private(set) var duplicateSubscriptionId: String?
     public private(set) var isIncomplete = false
+    package private(set) var completeLoadRevision: UUID?
 
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private let offlineStore: OfflineStore?
@@ -30,7 +31,9 @@ public final class LibraryModel {
     }
 
     public func hydrateFromOfflineStore() async {
-        guard groups.isEmpty && subscriptions.isEmpty, let snapshot = await offlineStore?.loadLibrarySnapshot() else { return }
+        let revision = loadRevision
+        guard groups.isEmpty, subscriptions.isEmpty, let snapshot = await offlineStore?.loadLibrarySnapshot(),
+              loadRevision == revision, !Task.isCancelled else { return }
         groups = snapshot.groups; subscriptions = snapshot.subscriptions
     }
 
@@ -71,6 +74,7 @@ public final class LibraryModel {
 
     /// Keep the previous snapshot while loading; commit a complete list or the loaded pages on failure.
     public func load() async {
+        guard !Task.isCancelled else { return }
         let revision = UUID()
         loadRevision = revision
         isLoading = true
@@ -89,9 +93,10 @@ public final class LibraryModel {
             let loaded = try await client.allSubscriptions()
             guard loadRevision == revision, !Task.isCancelled else { return }
             subscriptions = loaded
-            await offlineStore?.saveLibrarySnapshot(LibrarySnapshot(groups: groups, subscriptions: subscriptions))
             isIncomplete = false
             message = groupMessage
+            if groupMessage == nil && client.requests.isOnline { completeLoadRevision = revision }
+            await offlineStore?.saveLibrarySnapshot(LibrarySnapshot(groups: groups, subscriptions: subscriptions))
         } catch let failure as PaginationFailure<Subscription> {
             guard loadRevision == revision, !Task.isCancelled else { return }
             if !failure.items.isEmpty { subscriptions = failure.items }

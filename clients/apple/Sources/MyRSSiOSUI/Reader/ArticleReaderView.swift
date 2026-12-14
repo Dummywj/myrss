@@ -12,6 +12,7 @@ struct ArticleReaderView: View {
     @State private var zoomImage: ZoomImage?
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(ConnectionModel.self) private var connection
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
 
@@ -164,7 +165,7 @@ struct ArticleReaderView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { if webMode { readerToolbar } }
         .fullScreenCover(item: $zoomImage) { ImageZoomView(source: $0.source) }
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase, initial: true) { _, phase in
             ReaderWebHost.shared.sceneChanged(active: phase == .active, background: phase == .background)
         }
         .onChange(of: id) { _, id in
@@ -175,9 +176,11 @@ struct ArticleReaderView: View {
             translationOverride = nil
             model = ArticleDetailModel(id: id, articles: model.articles)
         }
-        .task(id: LoadKey(id: model.id, revision: model.articles.detailRevision)) { [model] in
+        .task(id: LoadKey(id: model.id, revision: model.articles.detailRevision,
+                          online: connection.requests.isOnline, background: scenePhase == .background)) { [model] in
             guard !Task.isCancelled else { return }
             model.cancelLoading()
+            guard scenePhase != .background else { return }
             await model.load()
         }
         .onDisappear {
@@ -299,6 +302,8 @@ struct ArticleReaderView: View {
     private struct LoadKey: Equatable {
         let id: String
         let revision: UUID
+        let online: Bool
+        let background: Bool
     }
 
     private func openImage(_ source: String) {

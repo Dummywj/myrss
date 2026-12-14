@@ -16,10 +16,12 @@ public final class ArticlesModel {
     public private(set) var isSyncingPendingMutations = false
     public var onPendingMutationsChanged: ((Int) -> Void)?
     private var ids: [String] = []
+    private var outboxFilterIDs: Set<String> = []
     private var details: [String: ArticleDetail] = [:]
     @ObservationIgnored private var offlineIndexArticles: [Article] = []
     @ObservationIgnored private var pendingOutbox: [String: PendingArticleStateMutation] = [:]
     @ObservationIgnored private var outboxSync: Task<Int, Never>?
+    @ObservationIgnored private var outboxWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
     @ObservationIgnored private let offlineStore: OfflineStore?
     @ObservationIgnored private let positions: ReadingPositionStore?
     @ObservationIgnored private let preferences: ClientPreferences?
@@ -28,6 +30,7 @@ public final class ArticlesModel {
     // Filter entries reference one shared article store, so writes and rollbacks update every view.
     private struct CachedFilter {
         var ids: [String]
+        var outboxIDs: Set<String>
         var cursor: String?
         var loadedAt: Date
         var lastUsed: UInt64
@@ -37,6 +40,7 @@ public final class ArticlesModel {
     }
     @ObservationIgnored private var filters: [ArticleFilter: CachedFilter] = [:]
     @ObservationIgnored private var detailUsage: [String: UInt64] = [:]
+    @ObservationIgnored var detailRequests: [String: UUID] = [:]
     @ObservationIgnored private var usage: UInt64 = 0
     @ObservationIgnored private let cacheLifetime: TimeInterval
     @ObservationIgnored private let filterCacheLimit: Int
@@ -61,7 +65,6 @@ public final class ArticlesModel {
     @ObservationIgnored private var failedPatches: [String: ArticleStatePatch] = [:]
     @ObservationIgnored private var stateRetryAt: [String: Date] = [:]
     @ObservationIgnored private var invalidatedPagination: Set<ArticleFilter> = []
-    @ObservationIgnored private var prefetchedCursor: String?
 
     private struct Mutation {
         let id = UUID()
@@ -91,9 +94,21 @@ public final class ArticlesModel {
         connection?.registerArticles(self)
     }
 
-    public var articles: [Article] { ids.compactMap { knownArticles[$0] }.sorted(by: Article.readingOrder) }
+    public var articles: [Article] {
+        if outboxFilterIDs.isEmpty { return ids.compactMap { knownArticles[$0] }.sorted(by: Article.readingOrder) }
+        let scopeSubscriptionIDs = scopeSubscriptionIDs
+        let fetched = ids.compactMap { knownArticles[$0] }.filter {
+            !outboxFilterIDs.contains($0.id) || matchesStateFilter($0)
+        }
+        let locallyIncluded = outboxFilterIDs.subtracting(ids).compactMap { knownArticles[$0] }.filter {
+            matchesStateFilter($0) && matchesScope($0, subscriptionIDs: scopeSubscriptionIDs)
+        }
+        return Array((fetched + locallyIncluded).sorted(by: Article.readingOrder).prefix(articleLimit))
+    }
+
     public func containsArticleInCurrentList(_ id: String) -> Bool {
-        ids.contains(id) && knownArticles[id] != nil
+        if !outboxFilterIDs.isEmpty { return articles.contains { $0.id == id } }
+        return ids.contains(id) && knownArticles[id] != nil
     }
 
     public var hasMore: Bool { nextCursor != nil || invalidatedPagination.contains(filter) }
@@ -169,26 +184,46 @@ public final class ArticlesModel {
             confirmed[value.id] = value
             render(id: value.id, adjustCount: false)
         }
-        if filter.unreadOnly { values = values.filter { !$0.isRead } }
-        switch filter.scope {
-        case .all: break
-        case .starred: values = values.filter(\.isStarred)
-        case .subscription(let id): values = values.filter { $0.subscriptionId == id }
-        case .group(let id):
-            let ids = Set((library?.subscriptions(in: id, includingDescendants: true) ?? []).map(\.id))
-            values = values.filter { $0.subscriptionId.map(ids.contains) == true }
-        }
+        let scopeSubscriptionIDs = scopeSubscriptionIDs
+        values = values.filter { matchesStateFilter($0) && matchesScope($0, subscriptionIDs: scopeSubscriptionIDs) }
         values.sort(by: Article.readingOrder)
+        outboxFilterIDs = []
         ids = values.map(\.id); nextCursor = nil; hasLoaded = true; message = nil; failedFirstPage = false
     }
 
+    private func matchesStateFilter(_ article: Article) -> Bool {
+        (!filter.unreadOnly || !article.isRead) && (filter.scope != .starred || article.isStarred)
+    }
+
+    private var scopeSubscriptionIDs: Set<String>? {
+        switch filter.scope {
+        case .all, .starred: return nil
+        case .subscription(let id): return [id]
+        case .group(let id):
+            return Set((library?.subscriptions(in: id, includingDescendants: true) ?? []).map(\.id))
+        }
+    }
+
+    private func matchesScope(_ article: Article, subscriptionIDs: Set<String>?) -> Bool {
+        guard let subscriptionIDs else { return true }
+        return article.subscriptionId.map(subscriptionIDs.contains) == true
+    }
+
+    private var pendingFilterIDs: Set<String> {
+        Set(pendingOutbox.values.lazy.filter {
+            (self.filter.unreadOnly && $0.isRead != nil) || (self.filter.scope == .starred && $0.isStarred != nil)
+        }.map(\.articleId))
+    }
+
     public func setFilter(_ newFilter: ArticleFilter) async {
+        guard !Task.isCancelled else { return }
         preferences?.unreadOnly = newFilter.unreadOnly
         if filter != newFilter {
             cancelLoading()
             filter = newFilter
             let cached = filters[newFilter]
             ids = cached?.ids ?? []
+            outboxFilterIDs = cached?.outboxIDs ?? []
             nextCursor = cached?.cursor
             hasLoaded = cached != nil
             message = cached?.message
@@ -201,13 +236,14 @@ public final class ArticlesModel {
 
     /// Selecting a cached filter or returning to the foreground only refreshes stale content.
     public func refreshIfNeeded() async {
-        guard !isLoading else { return }
-        if hasLoaded, let cached = filters[filter], now().timeIntervalSince(cached.loadedAt) < cacheLifetime { return }
+        guard !Task.isCancelled, !isLoading || loadTask?.isCancelled == true else { return }
+        if hasLoaded, !failedFirstPage, let cached = filters[filter],
+           now().timeIntervalSince(cached.loadedAt) < cacheLifetime { return }
         await reload(invalidateDetails: false)
     }
 
     public func reload(invalidateDetails: Bool = true) async {
-        guard retryAt.map({ $0 > now() }) != true else { return }
+        guard !Task.isCancelled, retryAt.map({ $0 > now() }) != true else { return }
         cancelLoading()
         // The list API has no content revision: full text and translations may finish
         // without changing list fields. Refresh must invalidate every detail and
@@ -219,14 +255,9 @@ public final class ArticlesModel {
             details = [:]
             detailUsage = [:]
             refreshedDetails = []
+            detailRequests = [:]
         }
-        let refreshRevision = revision
-        if invalidateDetails, client.requests.isOnline, pendingMutationCount > 0 {
-            _ = await syncPendingMutations()
-            guard revision == refreshRevision, !Task.isCancelled else { return }
-        }
-        nextCursor = nil
-        await startPage(cursor: nil)
+        await startPage(cursor: nil, syncPending: invalidateDetails)
     }
 
     /// Called before connection identity changes and on 401. Late reads/writes cannot refill it.
@@ -239,7 +270,9 @@ public final class ArticlesModel {
         pending = [:]
         for id in Array(knownArticles.keys) { render(id: id) }
         filters = [:]; details = [:]; detailUsage = [:]; refreshedDetails = []
+        detailRequests = [:]
         offlineIndexArticles = []
+        outboxFilterIDs = []
         ids = []; knownArticles = [:]; confirmed = [:]
         pending = [:]; writes = [:]; stateRevisions = [:]
         failedPatches = [:]; stateMessages = [:]; stateRetryAt = [:]
@@ -331,7 +364,7 @@ public final class ArticlesModel {
 
     private func saveFilter(firstPage: Bool) {
         usage += 1
-        filters[filter] = CachedFilter(ids: ids, cursor: nextCursor,
+        filters[filter] = CachedFilter(ids: ids, outboxIDs: outboxFilterIDs, cursor: nextCursor,
             loadedAt: firstPage ? now() : (filters[filter]?.loadedAt ?? now()), lastUsed: usage,
             message: message, retryAt: retryAt, failedFirstPage: failedFirstPage)
         if filters.count > filterCacheLimit, let oldest = filters.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key {
@@ -344,6 +377,8 @@ public final class ArticlesModel {
     private func pruneArticles() {
         var retained = Set(filters.values.flatMap(\.ids) + ids + Array(details.keys) + Array(writes.keys))
         retained.formUnion(offlineIndexArticles.map(\.id))
+        retained.formUnion(outboxFilterIDs)
+        for cached in filters.values { retained.formUnion(cached.outboxIDs) }
         for (id, operations) in pending where !operations.isEmpty { retained.insert(id) }
         knownArticles = knownArticles.filter { retained.contains($0.key) }
         confirmed = confirmed.filter { retained.contains($0.key) }
@@ -364,7 +399,8 @@ public final class ArticlesModel {
 
     public func loadMore() async {
         guard !isLoading else { return }
-        if invalidatedPagination.contains(filter) { await reload(); return }
+        if invalidatedPagination.contains(filter) { await reload(invalidateDetails: false); return }
+        guard !failedFirstPage else { return }
         guard let nextCursor else { return }
         await startPage(cursor: nextCursor)
     }
@@ -372,68 +408,93 @@ public final class ArticlesModel {
     /// Starts the next page as the visible list approaches its end. Repeated row appearances
     /// for the same boundary are coalesced while that request is in flight.
     public func loadMoreIfNeeded(currentID: String, threshold: Int = 15) async {
-        guard threshold > 0, !isLoading, let cursor = nextCursor, prefetchedCursor != cursor,
-              let index = ids.firstIndex(of: currentID), ids.count - index <= threshold else { return }
-        prefetchedCursor = cursor
+        guard threshold > 0, message == nil, !isLoading, nextCursor != nil else { return }
+        let visibleIDs = outboxFilterIDs.isEmpty ? ids : articles.map(\.id)
+        guard let index = visibleIDs.firstIndex(of: currentID), visibleIDs.count - index <= threshold else { return }
         await loadMore()
-        if prefetchedCursor == cursor { prefetchedCursor = nil }
     }
 
     public func retryLoading() async {
-        if !failedFirstPage, nextCursor != nil { await loadMore() } else { await reload() }
+        if !failedFirstPage, nextCursor != nil { await loadMore() } else { await reload(invalidateDetails: false) }
     }
 
-    private func startPage(cursor: String?) async {
-        guard !isLoading, retryAt.map({ $0 > now() }) != true else { return }
-        if !client.requests.isOnline && offlineStore != nil { renderOffline(); return }
+    private func startPage(cursor: String?, syncPending: Bool = false) async {
+        guard !Task.isCancelled, !isLoading, retryAt.map({ $0 > now() }) != true else { return }
+        if !client.requests.isOnline && offlineStore != nil {
+            if filters[filter] == nil { renderOffline() }
+            return
+        }
         let currentRevision = revision
         let currentFilter = filter
-        let stateSnapshot = stateRevisions
+        let previousCursor = nextCursor
         isLoading = true
         isRefreshing = cursor == nil && hasLoaded
-        message = nil
+        if cursor == nil { nextCursor = nil }
         let task = Task { [weak self] in
             guard let self else { return }
+            var pageCursor = cursor
+            var restorePreviousCursor = cursor == nil
             defer {
                 if self.revision == currentRevision {
-                    if Task.isCancelled { self.nextCursor = self.filters[currentFilter]?.cursor }
+                    if restorePreviousCursor { self.nextCursor = previousCursor }
                     self.isLoading = false; self.isRefreshing = false; self.loadTask = nil
                 }
             }
             do {
-                let page = try await self.client.articles(filter: currentFilter, cursor: cursor)
+                if syncPending && self.pendingMutationCount > 0 { await self.waitForPendingMutationSync() }
+                guard self.revision == currentRevision, !Task.isCancelled else { return }
+                let stateSnapshot = self.stateRevisions
+                let pendingIDs = self.pendingFilterIDs
+                let page: Page<Article>
+                do {
+                    page = try await self.client.articles(filter: currentFilter, cursor: pageCursor)
+                } catch let error as APIError where pageCursor != nil && error.status == 400 && error.code == "invalid_cursor" {
+                    guard self.revision == currentRevision, !Task.isCancelled else { return }
+                    pageCursor = nil
+                    self.invalidatedPagination.insert(currentFilter)
+                    self.failedFirstPage = true
+                    page = try await self.client.articles(filter: currentFilter)
+                }
                 guard self.revision == currentRevision, !Task.isCancelled else { return }
                 await self.mergeRemotePositions(from: page.items)
                 guard self.revision == currentRevision, !Task.isCancelled else { return }
+                restorePreviousCursor = false
                 for item in page.items { self.ingest(item, stateRevision: stateSnapshot[item.id]) }
-                let existing = cursor == nil ? [] : self.ids
+                let existing = pageCursor == nil ? [] : self.ids
+                if pageCursor == nil { self.outboxFilterIDs = [] }
+                if currentFilter.unreadOnly || currentFilter.scope == .starred {
+                    // Keep projecting affected rows if the write settles during or after the read.
+                    let affected = pendingIDs.union(self.pendingFilterIDs)
+                    self.outboxFilterIDs.formUnion(affected.filter { self.knownArticles[$0] != nil })
+                }
                 var seen = Set(existing)
                 self.ids = Array((existing + page.items.map(\.id).filter { seen.insert($0).inserted }).prefix(self.articleLimit))
                 self.nextCursor = self.ids.count < self.articleLimit ? page.nextCursor : nil
-                if cursor == nil { self.invalidatedPagination.remove(currentFilter) }
+                if pageCursor == nil { self.invalidatedPagination.remove(currentFilter) }
                 self.hasLoaded = true
                 self.retryAt = nil
+                self.message = nil
                 self.failedFirstPage = false
-                if let next = page.nextCursor, next == cursor {
+                if let next = page.nextCursor, next == pageCursor {
                     self.nextCursor = nil
                     self.message = "服务端返回了重复游标，请重新加载文章。"
                     self.failedFirstPage = true
                 }
-                self.saveFilter(firstPage: cursor == nil)
+                self.saveFilter(firstPage: pageCursor == nil)
             } catch {
                 guard self.revision == currentRevision, !Task.isCancelled else { return }
-                if let api = error as? APIError, api.status == 400, api.code == "invalid_cursor", cursor != nil {
-                    self.isLoading = false
-                    self.loadTask = nil
-                    await self.reload()
+                if !self.client.requests.isOnline, self.offlineStore != nil, self.filters[currentFilter] == nil {
+                    self.renderOffline()
+                    restorePreviousCursor = false
                     return
                 }
-                if let api = error as? APIError, api == .offline, self.offlineStore != nil { self.renderOffline(); return }
+                if (error as? APIError) == .offline, self.ids.isEmpty, !self.offlineIndexArticles.isEmpty {
+                    self.renderOffline()
+                }
                 let description = self.describe(error)
                 self.retryAt = Self.retryDate(error)
                 self.message = description
-                self.failedFirstPage = cursor == nil
-                if cursor == nil { self.nextCursor = self.filters[currentFilter]?.cursor }
+                self.failedFirstPage = pageCursor == nil
                 if self.filters[currentFilter] != nil {
                     self.filters[currentFilter]?.message = description
                     self.filters[currentFilter]?.retryAt = self.retryAt
@@ -651,14 +712,52 @@ public final class ArticlesModel {
     @discardableResult
     public func syncPendingMutations() async -> Int {
         if let outboxSync { return await outboxSync.value }
-        guard let offlineStore, client.requests.canRequest, !Task.isCancelled else { return pendingMutationCount }
+        guard let task = startPendingMutationSync() else { return pendingMutationCount }
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    /// Give prompt replay priority over visible reads. Once the budget elapses,
+    /// leave the shared writer running and preserve its pending state overlay.
+    func waitForPendingMutationSync() async {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        guard let replay = startPendingMutationSync() else { return }
+        await waitForReplay(until: deadline)
+        // Foreground can arrive while a replay canceled on suspension is unwinding.
+        if replay.isCancelled, ContinuousClock.now < deadline, startPendingMutationSync() != nil {
+            await waitForReplay(until: deadline)
+        }
+    }
+
+    private func waitForReplay(until deadline: ContinuousClock.Instant) async {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        outboxWaiters[id] = continuation
+        defer { outboxWaiters.removeValue(forKey: id)?.finish() }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { for await _ in stream {} }
+            group.addTask { try? await Task.sleep(until: deadline, clock: .continuous) }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
+    func cancelPendingMutationSync() { outboxSync?.cancel() }
+
+    private func startPendingMutationSync() -> Task<Int, Never>? {
+        guard let offlineStore, client.requests.canRequest, !Task.isCancelled else { return nil }
+        if let outboxSync { return outboxSync }
         isSyncingPendingMutations = true
         let task = Task { [self] in
-            defer { outboxSync = nil; isSyncingPendingMutations = false }
+            defer {
+                outboxSync = nil
+                isSyncingPendingMutations = false
+                for waiter in outboxWaiters.values { waiter.finish() }
+                outboxWaiters.removeAll()
+            }
             return await replayOutbox(from: offlineStore)
         }
         outboxSync = task
-        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        return task
     }
 
     private func replayOutbox(from offlineStore: OfflineStore) async -> Int {

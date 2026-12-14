@@ -29,12 +29,14 @@ package struct LibraryDeletion: Identifiable {
 }
 
 package struct ErrorBanner: View {
-    package init(message: String, retry: (() -> Void)?) {
+    package init(message: String, requiresConnection: Bool = true, retry: (() -> Void)?) {
         self.message = message
+        self.requiresConnection = requiresConnection
         self.retry = retry
     }
     @Environment(ConnectionModel.self) private var connection
     package let message: String
+    private let requiresConnection: Bool
     package let retry: (() -> Void)?
 
     package var body: some View {
@@ -43,8 +45,9 @@ package struct ErrorBanner: View {
                 Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
                 Spacer()
                 if let retry {
-                    Button(connection.requests.remainingSeconds > 0 ? "重试（\(connection.requests.remainingSeconds) 秒）" : "重试", action: retry)
-                        .disabled(!connection.requests.canRequest)
+                    Button(requiresConnection && connection.requests.remainingSeconds > 0
+                           ? "重试（\(connection.requests.remainingSeconds) 秒）" : "重试", action: retry)
+                        .disabled(requiresConnection && !connection.requests.canRequest)
                 }
             }
         }
