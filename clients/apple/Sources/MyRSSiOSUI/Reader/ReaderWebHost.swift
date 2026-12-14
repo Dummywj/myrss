@@ -647,8 +647,16 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         let controller = ImageZoomController(zoomView: overlay)
         lightbox = controller
         overlay.onClose = { [weak self, weak controller] in
-            guard let self, let controller else { return }
-            controller.dismiss(animated: false) { [weak self] in self?.lightbox = nil }
+            guard let self, let controller, self.lightbox === controller else { return }
+            guard let presentingController = controller.presentingViewController else {
+                self.lightbox = nil
+                return
+            }
+            // Dismiss from above the viewer so its share sheet goes with it.
+            presentingController.dismiss(animated: false) { [weak self, weak controller] in
+                guard let self, let controller, self.lightbox === controller else { return }
+                self.lightbox = nil
+            }
         }
         overlay.resolveDestination = { [weak self, weak window] complete in
             guard let self, let window, let token = tap?.token,
@@ -668,13 +676,15 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
         // WebKit can paint formats that UIImage cannot decode. Capture the painted IMG
         // when its entire box is available, with a bounded wait in the overlay.
-        presenter.present(controller, animated: false) { [weak self, weak overlay] in
-            guard let self, let overlay else { return }
+        presenter.present(controller, animated: false) { [weak self, weak controller] in
+            guard let self, let controller, self.lightbox === controller,
+                  controller.presentingViewController != nil, !controller.isBeingDismissed else { return }
+            let overlay = controller.zoomView
             guard preview == nil, let geometry, geometry.clip.contains(geometry.image) else {
                 overlay.start(from: geometry, awaitingSnapshot: false)
                 return
             }
-            overlay.start(from: geometry, awaitingSnapshot: true)
+            guard overlay.start(from: geometry, awaitingSnapshot: true) else { return }
             let config = WKSnapshotConfiguration()
             config.rect = web.convert(geometry.image, from: window)
             let offset = web.scrollView.contentOffset
@@ -682,6 +692,9 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
                 guard let self, self.documentOwner == owner, self.web.scrollView.contentOffset == offset else { return }
                 overlay?.useSnapshot(image, source: geometry)
             }
+        }
+        if controller.presentingViewController == nil {
+            overlay.cancel()
         }
     }
 

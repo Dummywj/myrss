@@ -170,8 +170,9 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
         return true
     }
 
-    func start(from source: ImageZoomSource?, awaitingSnapshot: Bool) {
-        guard transition.phase == .preparing else { return }
+    @discardableResult
+    func start(from source: ImageZoomSource?, awaitingSnapshot: Bool) -> Bool {
+        guard transition.phase == .preparing else { return false }
         layoutIfNeeded()
         if preview.image == nil { spinner.startAnimating() }
         renderer.load()
@@ -184,6 +185,7 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
         } else {
             open(from: source)
         }
+        return true
     }
 
     func useSnapshot(_ image: UIImage?, source: ImageZoomSource) {
