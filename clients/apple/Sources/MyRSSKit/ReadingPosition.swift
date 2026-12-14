@@ -47,12 +47,12 @@ public struct ReadingPosition: Codable, Equatable, Hashable, Sendable {
         try c.encode(savedAt, forKey: .savedAt)
     }
 
-    /// Positions this close to either end are not worth restoring (just opened, or finished).
+    /// Positions this close to the start reopen at the top.
     public static let startMargin = 0.02
-    public static let endMargin = 0.97
     public static let maxContentDrift = 0.10
 
-    public var isWorthRestoring: Bool { fraction.isFinite && fraction > Self.startMargin && fraction < Self.endMargin }
+    public var isWorthRestoring: Bool { fraction > Self.startMargin && fraction <= 1 }
+    public var isAtBottom: Bool { fraction == 1 }
 
     /// Changed enough that the saved spot no longer means the same place.
     public func isStale(forContentLength length: Int) -> Bool {
@@ -65,12 +65,15 @@ public struct ReadingPosition: Codable, Equatable, Hashable, Sendable {
     public static func fraction(offset: Double, contentHeight: Double, viewportHeight: Double) -> Double {
         let scrollable = contentHeight - viewportHeight
         guard scrollable > 0, offset.isFinite else { return 0 }
+        // DOM height metrics are rounded to CSS pixels. Normalize a rounded bottom to 1.
+        if offset > 0, scrollable - offset <= 1 { return 1 }
         return min(1, max(0, offset / scrollable))
     }
 
-    /// Offset to scroll to. Uses the saved block when the document has the same blocks, else the fraction.
+    /// Offset to scroll to. The bottom follows the current layout, while interior positions prefer matching blocks.
     public func restoreOffset(blockTops: [Double], contentHeight: Double, viewportHeight: Double) -> Double {
         let maxOffset = max(0, contentHeight - viewportHeight)
+        if isAtBottom { return maxOffset }
         if blockTops.count == blockCount, blockTops.indices.contains(blockIndex) {
             return min(maxOffset, max(0, blockTops[blockIndex] + blockOffset))
         }

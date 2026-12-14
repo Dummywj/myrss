@@ -529,6 +529,10 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
           if (owner !== '\(documentOwner)') return null;
           if (viewport <= 0 || width <= 0) return ["layout"];
           if (!length || height <= viewport) return ["short", snapshot];
+          if (\(saved.isAtBottom)) {
+            window.scrollTo(0, document.documentElement.scrollHeight);
+            return snapshot;
+          }
           const limit = height - viewport;
           const oldLength = \(saved.contentLength), index = \(saved.blockIndex);
           const stale = oldLength > 0 && Math.abs(length - oldLength) / oldLength > \(ReadingPosition.maxContentDrift);
