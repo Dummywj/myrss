@@ -121,6 +121,35 @@ struct ArticleContentTests {
 
 @Suite("Reader translations")
 struct ReaderTranslationTests {
+    @Test(arguments: [
+        (#", "model": "qwen3.8-flash""#, "qwen3.8-flash"),
+        (#", "model": null"#, nil),
+        ("", nil),
+    ] as [(String, String?)])
+    func decodesOptionalTranslationModel(field: String, expected: String?) throws {
+        let json = #"{"lang":"zh-CN","status":"done","blocks":[]\#(field)}"#
+        let translation = try JSONCoding.decoder().decode(ArticleTranslation.self, from: Data(json.utf8))
+        #expect(translation.model == expected)
+    }
+
+    @Test(arguments: [
+        (" \tclaude-haiku-5-5\n", "claude-haiku-5-5"),
+        (" \t\n", nil),
+        ("", nil),
+        (nil, nil),
+    ] as [(String?, String?)])
+    func showsOnlyNonblankModelNamesInTranslationMode(model: String?, expected: String?) {
+        let translation = ArticleTranslation(lang: "zh-CN", status: .done, blocks: [], model: model)
+        #expect(ArticlePresentation.readerTranslationModel(translation, showingTranslation: true) == expected)
+        #expect(ArticlePresentation.readerTranslationModel(translation, showingTranslation: false) == nil)
+    }
+
+    @Test func missingTranslationModelProducesNoLabel() {
+        let translation = ArticleTranslation(lang: "zh-CN", status: .done, blocks: [])
+        #expect(ArticlePresentation.readerTranslationModel(translation, showingTranslation: true) == nil)
+        #expect(ArticlePresentation.readerTranslationModel(nil, showingTranslation: true) == nil)
+    }
+
     @Test(arguments: ["done", "partial", "pending", "failed"])
     func completeHTMLIsExclusiveAndPreferenceCanSelectOriginal(status: String) throws {
         let detail = try chineseDetail(status: status)

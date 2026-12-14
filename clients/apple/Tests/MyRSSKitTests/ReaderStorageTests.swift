@@ -33,6 +33,25 @@ struct ArticleDiskCacheTests {
         #expect(await ArticleDiskCache(directory: directory).load(id: "a1") != nil)
     }
 
+    @Test(arguments: [
+        (#", "model": "qwen3.8-flash""#, "qwen3.8-flash"),
+        (#", "model": null"#, nil),
+        ("", nil),
+    ] as [(String, String?)])
+    func translationModelRoundTripsThroughDiskCache(field: String, expected: String?) async throws {
+        let directory = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let json = String(articleDetailJSON().dropLast())
+            + #", "content_html_zh": "<p>译文</p>", "translation": {"lang":"zh-CN","status":"done","blocks":[]\#(field)}}"#
+        let raw = Data(json.utf8)
+        let detail = try JSONCoding.decoder().decode(ArticleDetail.self, from: raw)
+        await ArticleDiskCache(directory: directory).save(raw: raw, detail: detail)
+        let hit = try #require(await ArticleDiskCache(directory: directory).load(id: "a1"))
+        let translation = try #require(hit.detail.translation)
+        #expect(translation.model == expected)
+        #expect(hit.detail == detail)
+    }
+
     @Test func evictsLeastRecentlyUsedWhenOverLimit() async {
         let clock = Clock()
         let (raw, detail) = detailData(html: String(repeating: "x", count: 1000))

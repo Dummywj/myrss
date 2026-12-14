@@ -454,6 +454,13 @@ public enum ArticlePresentation {
             .joined(separator: " · ")
     }
 
+    package static func readerTranslationModel(_ translation: ArticleTranslation?, showingTranslation: Bool) -> String? {
+        guard showingTranslation,
+              let model = translation?.model?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !model.isEmpty else { return nil }
+        return model
+    }
+
     public static func isVideo(_ article: Article) -> Bool {
         if let kind = article.mediaKind { return kind == "video" }
         return ["bilibili", "youtube", "tiktok", "douyin"].contains(article.platform?.lowercased() ?? "")
@@ -555,6 +562,14 @@ public struct ArticleTranslation: Decodable, Sendable, Equatable {
     public let lang: String
     public let status: Status
     public let blocks: [TranslationBlock]
+    public let model: String?
+
+    init(lang: String, status: Status, blocks: [TranslationBlock], model: String? = nil) {
+        self.lang = lang
+        self.status = status
+        self.blocks = blocks
+        self.model = model
+    }
 }
 
 public struct TranslationBlock: Decodable, Sendable, Equatable {
