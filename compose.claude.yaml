@@ -4,7 +4,7 @@
 services:
   worker:
     environment:
-      MYRSS_TRANSLATION_BACKEND: haiku
+      MYRSS_TRANSLATION_BACKEND: ${MYRSS_TRANSLATION_BACKEND:-haiku}
       MYRSS_TRANSLATION_THINKING_EFFORT: ${MYRSS_TRANSLATION_THINKING_EFFORT:-none}
       MYRSS_CLAUDE_EXECUTABLE: /usr/local/bin/claude
       CLAUDE_CONFIG_DIR: /tmp/claude

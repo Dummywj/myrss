@@ -382,6 +382,10 @@ def credentials():
     config = settings()
     if config.translation_backend == "haiku":
         return "claude-cli" if config.haiku_transport == "cli" else anthropic_credentials()[0]
+    if config.translation_backend == "openai":
+        if config.openai_api_key:
+            return config.openai_api_key.get_secret_value()
+        return os.getenv("OPENAI_API_KEY") or os.getenv("DASHSCOPE_API_KEY") or None
     key = config.deepseek_api_key
     if key:
         return key.get_secret_value()
@@ -447,7 +451,7 @@ def request_batch(batch, key, usage_callback=None):
     return json.loads(choice["message"]["content"])
 
 
-_ANTHROPIC_TASKS = {
+_STRUCTURED_TASKS = {
     "_article_brief": (PREPASS_SYSTEM_PROMPT, PREPASS_TOOL_SCHEMA, 4096, "translation_thinking_effort"),
     "_review_patch": (REFLECT_SYSTEM_PROMPT, REFLECT_TOOL_SCHEMA, 8192, "translation_thinking_effort"),
     "_title_batch": (TITLE_PROMPT, TITLE_TOOL_SCHEMA, 4096, None),
@@ -462,7 +466,7 @@ _ANTHROPIC_TASKS = {
 }
 
 
-def _anthropic_user_content(task, batch, first):
+def _structured_user_content(task, batch, first):
     if task == "_article_brief":
         user_text = PREPASS_USER_TEMPLATE.format(
             title=escape(first.get("article_title", ""), quote=False),
@@ -498,15 +502,19 @@ def _anthropic_user_content(task, batch, first):
     return [{"type": "text", "text": user_text}]
 
 
-def _anthropic_payload(batch, config):
+def _structured_task(batch):
     first = batch[0] if batch else {}
-    task = next((task for task in _ANTHROPIC_TASKS if first.get(task)), "_body")
-    prompt, schema, max_tokens, effort_setting = _ANTHROPIC_TASKS[task]
+    return next((task for task in _STRUCTURED_TASKS if first.get(task)), "_body"), first
+
+
+def _anthropic_payload(batch, config):
+    task, first = _structured_task(batch)
+    prompt, schema, max_tokens, effort_setting = _STRUCTURED_TASKS[task]
     payload = {
         "model": resolve_anthropic_model(),
         "max_tokens": max_tokens,
         "system": [{"type": "text", "text": prompt, "cache_control": {"type": "ephemeral"}}],
-        "messages": [{"role": "user", "content": _anthropic_user_content(task, batch, first)}],
+        "messages": [{"role": "user", "content": _structured_user_content(task, batch, first)}],
         "tools": [schema],
         "tool_choice": {"type": "tool", "name": schema["name"]},
     }
@@ -514,6 +522,79 @@ def _anthropic_payload(batch, config):
     if effort != "none":
         payload.update(thinking={"type": "adaptive"}, output_config={"effort": effort})
     return payload
+
+
+def _json_shape(schema):
+    if schema["type"] == "object":
+        return {name: _json_shape(schema["properties"][name]) for name in schema["required"]}
+    if schema["type"] == "array":
+        return [_json_shape(schema["items"])]
+    return schema["type"]
+
+
+def _openai_payload(batch, config):
+    task, first = _structured_task(batch)
+    prompt, schema, max_tokens, _ = _STRUCTURED_TASKS[task]
+    shape = json.dumps(_json_shape(schema["input_schema"]))
+    user_text = "\n".join(part["text"] for part in _structured_user_content(task, batch, first))
+    payload = {
+        "model": config.openai_model,
+        "temperature": 0,
+        "max_tokens": min(max_tokens, 8192),
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": (
+                f"{prompt}\n\nFor this request, reply directly with a single JSON object "
+                "with exactly these keys "
+                f"(values shown as types): {shape}\n{schema['description']}"
+            )},
+            {"role": "user", "content": user_text},
+        ],
+    }
+    if config.openai_enable_thinking is not None:
+        payload["enable_thinking"] = config.openai_enable_thinking
+    return payload
+
+
+def _openai_cached_tokens(usage):
+    details = usage.get("prompt_tokens_details")
+    if isinstance(details, dict) and details.get("cached_tokens") is not None:
+        return details["cached_tokens"]
+    return usage.get("prompt_cache_hit_tokens", 0)
+
+
+def request_batch_openai(batch, key, usage_callback=None):
+    """Send a JSON-mode Chat Completions request."""
+    if not key:
+        raise ValueError("OpenAI credentials are unavailable")
+    config = settings()
+    request = Request(
+        config.openai_base_url.rstrip("/") + "/chat/completions",
+        data=json.dumps(_openai_payload(batch, config), ensure_ascii=False).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    request.add_unredirected_header("Authorization", "Bearer " + key)
+    with urlopen(request, timeout=120) as response:
+        value = json.loads(response.read(2_000_000))
+    if not isinstance(value, dict):
+        raise ValueError("incomplete response")
+    if usage_callback and isinstance(usage := value.get("usage"), dict):
+        usage_callback({
+            "provider": "openai",
+            "prompt_tokens": usage.get("prompt_tokens"),
+            "completion_tokens": usage.get("completion_tokens"),
+            "prompt_cache_hit_tokens": _openai_cached_tokens(usage),
+        })
+    choices = value.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise ValueError("incomplete response")
+    choice = choices[0]
+    if choice.get("finish_reason") != "stop":
+        raise ValueError("incomplete response")
+    message = choice.get("message")
+    if not isinstance(message, dict) or not isinstance(content := message.get("content"), str):
+        raise ValueError("incomplete response")
+    return json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip(), flags=re.I))
 
 
 def request_batch_haiku(batch, key, usage_callback=None):
@@ -753,6 +834,10 @@ def anthropic_cost(input_tokens, cache_write, cache_read, output_tokens, config)
 
 def request_cost(batch, sender=None):
     config = settings()
+    if sender is request_batch_openai or (sender is None and config.translation_backend == "openai"):
+        payload = _openai_payload(batch, config)
+        input_tokens = len(json.dumps(payload, ensure_ascii=False).encode())
+        return _openai_cost(input_tokens, 0, payload["max_tokens"], config)
     if config.haiku_transport == "api" and (
         sender is request_batch_haiku or (sender is None and config.translation_backend == "haiku")
     ):
@@ -765,7 +850,16 @@ def request_cost(batch, sender=None):
             + 8192 * config.translation_output_usd_per_million) / 1_000_000
 
 
+def _openai_cost(prompt, cached, completion, config):
+    return ((prompt - cached) * config.openai_input_usd_per_million
+            + cached * config.openai_cache_hit_usd_per_million
+            + completion * config.openai_output_usd_per_million) / 1_000_000
+
+
 def budgeted_request(batch, key, sender=None):
+    sender = sender or {
+        "deepseek": request_batch, "haiku": request_batch_haiku, "openai": request_batch_openai,
+    }[settings().translation_backend]
     cost = request_cost(batch, sender)
     with Session(engine()) as db:
         db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LOCK + 1})
@@ -791,6 +885,14 @@ def budgeted_request(batch, key, sender=None):
                 return
             input_count, cache_write, cache_read, output_count = tokens
             actual = anthropic_cost(input_count, cache_write, cache_read, output_count, config)
+        elif sender is request_batch_openai or usage.get("provider") == "openai":
+            prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
+            if type(prompt) is not int or type(completion) is not int or min(prompt, completion) < 0:
+                return
+            cached = _openai_cached_tokens(usage)
+            if type(cached) is not int or not 0 <= cached <= prompt:
+                cached = 0
+            actual = _openai_cost(prompt, cached, completion, config)
         elif "cost_usd" in usage:
             actual = usage["cost_usd"]
             if type(actual) not in {int, float} or actual < 0 or not math.isfinite(actual):
@@ -815,7 +917,6 @@ def budgeted_request(batch, key, sender=None):
             budget.reserved_usd = max(0, budget.reserved_usd + actual - cost)
             db.commit()
 
-    sender = sender or (request_batch_haiku if settings().translation_backend == "haiku" else request_batch)
     return sender(batch, key, usage_callback=settle)
 
 
@@ -1011,7 +1112,8 @@ def translate_document(
     config = settings()
     harness_active = (
         sender in (None, budgeted_request, limited_request)
-        and config.translation_backend == "haiku" and config.haiku_transport == "api"
+        and (config.translation_backend == "openai"
+             or (config.translation_backend == "haiku" and config.haiku_transport == "api"))
     )
     sender = sender or budgeted_request
     # A fuse trip from an earlier run must not stick to the cached blocks forever.
@@ -1200,7 +1302,7 @@ def translate_scheduled(task_id, generation):
 
 def backfill(feed_id=None, limit=0):
     if not credentials():
-        raise ValueError("DeepSeek credentials unavailable")
+        raise ValueError(f"Translation credentials unavailable for {settings().translation_backend}")
     return run_translation("backfill:" + uuid.uuid4().hex, limit, feed_id)
 
 

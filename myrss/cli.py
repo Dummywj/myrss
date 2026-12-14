@@ -104,7 +104,7 @@ def main():
     retranslate = commands.add_parser("translation-redo", help="Admin: discard and redo translation of given articles")
     retranslate.add_argument("articles", nargs="+")
     retranslate.add_argument("--backup-dir", required=True)
-    ai_summary = commands.add_parser("ai-summary", help="Generate Haiku summaries for chosen articles")
+    ai_summary = commands.add_parser("ai-summary", help="Generate AI summaries for chosen articles")
     ai_summary.add_argument("--article", action="append", required=True)
     ai_summary.add_argument("--force", action="store_true")
     github_digest_parser = commands.add_parser("github-digest", help="Create the scheduled GitHub trending digest")

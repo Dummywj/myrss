@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,7 +12,14 @@ class Settings(BaseSettings):
     deepseek_api_key: SecretStr | None = None
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-flash"
-    translation_backend: Literal["deepseek", "haiku"] = "deepseek"
+    translation_backend: Literal["deepseek", "haiku", "openai"] = "deepseek"
+    openai_api_key: SecretStr | None = None
+    openai_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    openai_model: str = "qwen3.8-flash"
+    openai_enable_thinking: bool | None = False
+    openai_input_usd_per_million: float = Field(default=0.15, gt=0)
+    openai_cache_hit_usd_per_million: float = Field(default=0.015, gt=0)
+    openai_output_usd_per_million: float = Field(default=0.47, gt=0)
     haiku_transport: Literal["api", "cli"] = "api"
     anthropic_api_key: SecretStr | None = None
     anthropic_base_url: str | None = None
@@ -60,6 +67,13 @@ class Settings(BaseSettings):
     trusted_rsshub_route_prefixes: list[str] = [
         "/zhihu", "/bilibili", "/github", "/anthropic", "/anthropic-sources", "/openai",
     ]
+
+    @field_validator("openai_enable_thinking", mode="before")
+    @classmethod
+    def parse_openai_enable_thinking(cls, value):
+        if isinstance(value, str) and value.strip().lower() == "null":
+            return None
+        return value
 
 
 @lru_cache

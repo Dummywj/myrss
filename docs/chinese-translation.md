@@ -92,6 +92,24 @@ reservations, so normal backfill throughput should be substantially higher than
 the worst-case bound suggests. The daily ceiling can spread backfill across days;
 production deployment and the actual backfill are separate operations.
 
+## OpenAI-compatible translation
+
+Set `MYRSS_TRANSLATION_BACKEND=openai` and supply your Alibaba Cloud Bailian
+(Model Studio) API key as `MYRSS_OPENAI_API_KEY`. The defaults use
+`qwen3.8-flash` at `https://dashscope.aliyuncs.com/compatible-mode/v1` and send
+`enable_thinking=false` for JSON mode. Outside Compose, credentials can also
+come from `OPENAI_API_KEY` or `DASHSCOPE_API_KEY` in the process environment,
+in that order. [Bailian Chat Completions API](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions)
+
+For another provider with Chat Completions and JSON mode, set
+`MYRSS_OPENAI_BASE_URL` to its API base URL and `MYRSS_OPENAI_MODEL` to its
+model ID. Set `MYRSS_OPENAI_ENABLE_THINKING=null` to omit the provider-specific
+field from requests. This value also works in the Compose environment file.
+The budget uses the uncached input, cached input, and output rates in
+`MYRSS_OPENAI_INPUT_USD_PER_MILLION`, `MYRSS_OPENAI_CACHE_HIT_USD_PER_MILLION`,
+and `MYRSS_OPENAI_OUTPUT_USD_PER_MILLION` (defaults 0.15, 0.015, and 0.47 USD
+per million tokens, respectively).
+
 ## Flash accounting, verified 2026-11-06
 
 The default model is now `deepseek-flash`. Official [pricing](https://api-docs.deepseek.com/quick_start/pricing/) lists USD per million tokens: peak hit/miss/output 0.006/0.30/1.20, off-peak 0.003/0.15/0.60. Peak hours are weekdays 01–04 and 06–10 UTC excluding Chinese public holidays. We deliberately keep peak rates for reservations and settlement at all times: the ledger is a conservative budget estimate, not an exact invoice (off-peak usage is overestimated). Existing historical ledger amounts are preserved.
