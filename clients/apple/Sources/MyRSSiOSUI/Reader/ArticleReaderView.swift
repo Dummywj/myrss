@@ -9,7 +9,6 @@ struct ArticleReaderView: View {
     let id: String
     @State private var model: ArticleDetailModel
     let library: LibraryModel
-    @State private var zoomImage: ZoomImage?
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @Environment(ConnectionModel.self) private var connection
@@ -118,7 +117,7 @@ struct ArticleReaderView: View {
                                    findSession: findPresented ? findSession : nil,
                                    findQuery: findQuery, onFindResult: { webFindResult = $0 },
                                    onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) },
-                                   onImage: openImage, onImageFeedback: showImageFeedback) { layout in
+                                   onImageFeedback: showImageFeedback) { layout in
                         if showsWebBody, let article = model.article { nativeHeader(article, layout: layout) }
                     }
                     .environment(\.readerFindBarFrame, findPresented ? findBarFrame : nil)
@@ -164,7 +163,6 @@ struct ArticleReaderView: View {
         .navigationTitle("阅读")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { if webMode { readerToolbar } }
-        .fullScreenCover(item: $zoomImage) { ImageZoomView(source: $0.source) }
         .onChange(of: scenePhase, initial: true) { _, phase in
             ReaderWebHost.shared.sceneChanged(active: phase == .active, background: phase == .background)
         }
@@ -172,7 +170,6 @@ struct ArticleReaderView: View {
             closeFind()
             model.cancelLoading()
             chrome.reset()
-            zoomImage = nil
             translationOverride = nil
             model = ArticleDetailModel(id: id, articles: model.articles)
         }
@@ -304,12 +301,6 @@ struct ArticleReaderView: View {
         let revision: UUID
         let online: Bool
         let background: Bool
-    }
-
-    private func openImage(_ source: String) {
-        guard let resolved = ReaderImageActions.resolveSource(source) else { return }
-        let imageSource = resolved.fallbackVariantSource ?? resolved.canonicalSource
-        zoomImage = ZoomImage(source: imageSource)
     }
 
     private var webMode: Bool {

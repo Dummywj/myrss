@@ -56,7 +56,8 @@ public enum ReaderImageInteraction {
         event.preventDefault();
         event.stopImmediatePropagation();
         if (window.__myrssSuppressImageClick) return;
-        window.webkit.messageHandlers.readerImage.postMessage(image.getAttribute('data-full') || image.src);
+        const source = image.getAttribute('data-full') || image.src;
+        window.webkit.messageHandlers.readerImage.postMessage(window.__myrssImageTap?.(image, source) ?? source);
       }, true);
     })();
     """#
