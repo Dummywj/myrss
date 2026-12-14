@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from starlette.exceptions import HTTPException
 
 from myrss.auth import DB, Owner
+from myrss.compression import GZipMiddleware
 from myrss.config import settings
 from myrss.errors import Problem, http_error, response, validation_error
 from myrss.schemas import ProblemOut
@@ -34,6 +35,8 @@ async def integrity_error(request, exc):
     return response(request, 409, "资源重复或关联状态发生变化", "resource_conflict")
 
 
+# Compress finite responses before request_context wraps their ASGI body in a stream.
+app.add_middleware(GZipMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings().allowed_origins,
