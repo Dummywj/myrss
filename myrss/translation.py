@@ -377,6 +377,15 @@ def resolve_anthropic_model():
     }.get(config.claude_model, config.claude_model)
 
 
+def active_translation_model() -> str:
+    config = settings()
+    if config.translation_backend == "openai":
+        return config.openai_model
+    if config.translation_backend == "haiku":
+        return resolve_anthropic_model()
+    return config.deepseek_model
+
+
 def credentials():
     """Resolve the selected translation backend's credentials."""
     config = settings()
@@ -1194,7 +1203,8 @@ def detail_translation(article):
     return {"content_html": annotated,
             "content_html_zh": article.content_html_zh if cached["status"] == "done" else None,
             "title_zh": space_zh_text(article.title_zh),
-            "translation": {"lang": cached["lang"], "status": cached["status"], "blocks": legacy}}
+            "translation": {"lang": cached["lang"], "status": cached["status"],
+                            "model": cached.get("model"), "blocks": legacy}}
 
 
 def run_translation(run_id, limit, feed_id=None, key=None):
@@ -1246,7 +1256,8 @@ def run_translation(run_id, limit, feed_id=None, key=None):
                         if cached.get("fingerprint") != fingerprint:
                             article.translation = {
                                 "fingerprint": fingerprint, "lang": "zh-CN",
-                                "status": "pending", "blocks": blocks,
+                                "status": "pending", "model": active_translation_model(),
+                                "blocks": blocks,
                             }
                             db.commit()
                         break
@@ -1259,7 +1270,7 @@ def run_translation(run_id, limit, feed_id=None, key=None):
                     run.articles += 1
                     article.translation = {
                         "fingerprint": fingerprint, "lang": "zh-CN", "status": "pending",
-                        "blocks": blocks,
+                        "model": active_translation_model(), "blocks": blocks,
                     }
                     db.commit()  # Persist pending state; each provider request reserves spend separately.
                     feed = db.get(Feed, article.feed_id)
@@ -1275,7 +1286,7 @@ def run_translation(run_id, limit, feed_id=None, key=None):
                                                    if state == "done" else None)
                         article.translation = {
                             "fingerprint": fingerprint, "lang": "zh-CN", "status": state,
-                            "blocks": translated,
+                            "model": active_translation_model(), "blocks": translated,
                         }
                         totals[state] += 1
                         db.commit()
@@ -1358,7 +1369,8 @@ def translate_one(ident, key, sender=None):
                 return "done"
             blocks = cached["blocks"]
         article.translation = {"fingerprint": fingerprint, "lang": "zh-CN",
-                               "status": "pending", "blocks": blocks}
+                               "status": "pending", "model": active_translation_model(),
+                               "blocks": blocks}
         db.commit()
     translated = space_zh_translation({"blocks": translate_document(
         blocks, key, title, sender, feed_name=feed_name,
@@ -1376,7 +1388,8 @@ def translate_one(ident, key, sender=None):
                 state = "failed"
         article.content_html_zh = rendered
         article.translation = {"fingerprint": fingerprint, "lang": "zh-CN",
-                               "status": state, "blocks": translated}
+                               "status": state, "model": active_translation_model(),
+                               "blocks": translated}
         db.commit()
         return state
 

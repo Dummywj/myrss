@@ -141,6 +141,7 @@ class TranslationBlock(BaseModel):
 class TranslationOut(BaseModel):
     lang: Literal["zh-CN"]
     status: Literal["done", "partial", "failed", "pending"]
+    model: str | None = None
     blocks: list[TranslationBlock]
 
 
