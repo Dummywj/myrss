@@ -4,7 +4,7 @@ import UIKit
 import WebKit
 
 /// WebKit's public UI delegate only supplies configurations for link hit tests. An interaction
-/// on the containing web view also covers inline images without links and the full-screen image.
+/// on the containing web view also covers inline images without links.
 @MainActor
 final class ReaderImageContextMenu: NSObject, UIContextMenuInteractionDelegate, WKScriptMessageHandler {
     private weak var webView: WKWebView?
@@ -12,8 +12,6 @@ final class ReaderImageContextMenu: NSObject, UIContextMenuInteractionDelegate, 
     var client: () -> APIClient? = { nil }
     var feedback: (String) -> Void = { _ in }
     var zoom: ((String) -> Void)?
-    /// Zoom renders the original URL, but actions can still use the inline variant if needed.
-    var sourceOverride: String?
 
     func attach(to webView: WKWebView, contentController: WKUserContentController) {
         self.webView = webView
@@ -36,14 +34,14 @@ final class ReaderImageContextMenu: NSObject, UIContextMenuInteractionDelegate, 
     }
 
     func configuration(source: String) -> UIContextMenuConfiguration {
-        let source = sourceOverride ?? source
         let client = client()
         let zoomAction = zoom.map { zoom in { zoom(source) } }
         let preview: UIContextMenuContentPreviewProvider? = zoomAction.map { _ in
             { ReaderImageMenuPreview(source: source, client: client) }
         }
-        return UIContextMenuConfiguration(identifier: source as NSString, previewProvider: preview) { [feedback] _ in
-            ReaderImageActions.menu(source: source, client: client, feedback: feedback, zoom: zoomAction)
+        return UIContextMenuConfiguration(identifier: source as NSString, previewProvider: preview) { [feedback, weak webView] _ in
+            guard let webView else { return nil }
+            return ReaderImageActions.menu(source: source, client: client, anchor: webView, feedback: feedback, zoom: zoomAction)
         }
     }
 

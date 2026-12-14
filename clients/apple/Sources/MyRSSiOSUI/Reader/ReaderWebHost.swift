@@ -103,7 +103,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var restoreRetrying = false
     private var contextImageSource: String?
     private let transitionImages = NSCache<NSString, NSData>()
-    private var lightbox: ImageZoomView?
+    private var lightbox: ImageZoomController?
     private let imageContextMenu = ReaderImageContextMenu()
     private var offsetObservation: NSKeyValueObservation?
 
@@ -151,7 +151,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     /// UIKit may clamp its retained offset during reparenting, so matching HTML is
     /// not evidence that this presentation has restored its reading position.
     func beginPresentation(in container: UIView) {
-        lightbox?.cancel()
+        lightbox?.zoomView.cancel()
         presentation = ObjectIdentifier(container)
         recovery.reset()
         trace("begin-presentation")
@@ -164,7 +164,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     func endPresentation(in container: UIView) {
         guard presentation == ObjectIdentifier(container) else { return }
-        lightbox?.cancel()
+        lightbox?.zoomView.cancel()
         presentation = nil
     }
 
@@ -232,7 +232,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         pendingRestore = nil
         restoreRetryCount = 0
         restoreRetrying = false
-        if articleID != lightbox?.articleID { lightbox?.cancel() }
+        if articleID != lightbox?.zoomView.articleID { lightbox?.zoomView.cancel() }
         documentOwner = UUID().uuidString
         let final = ImageVariants.finalWidth(paneWidth: paneWidth)
         let body = ArticleHTML.proxyImages(in: ArticleHTML.readerBody(html: content.html), baseURL: content.baseURL,
@@ -632,7 +632,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     private func showImage(_ source: String, tap: ReaderImageTap? = nil) {
         guard lightbox == nil, presentation != nil, let articleID,
-              let window = web.window, let root = window.rootViewController?.view, let container = root.superview,
+              let window = web.window, let presenter = ReaderImageActions.topPresenter(in: window),
+              let presenterView = presenter.viewIfLoaded, web.isDescendant(of: presenterView),
               let resolved = ReaderImageActions.resolveSource(source) else { return }
         let painted = tap?.paintedSource.flatMap(ReaderImageActions.resolveSource)
         let variant = painted?.fallbackVariantSource ?? resolved.fallbackVariantSource
@@ -642,10 +643,13 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         let geometry = tap.flatMap { imageGeometry($0, in: window) }
         let owner = documentOwner
         let overlay = ImageZoomView(articleID: articleID, source: resolved.canonicalSource, variant: variant,
-                                    client: client, preview: preview, imageSize: tap?.imageSize,
-                                    frame: container.convert(window.bounds, from: window))
-        lightbox = overlay
-        overlay.onClose = { [weak self] in self?.lightbox = nil }
+                                    client: client, preview: preview, imageSize: tap?.imageSize)
+        let controller = ImageZoomController(zoomView: overlay)
+        lightbox = controller
+        overlay.onClose = { [weak self, weak controller] in
+            guard let self, let controller else { return }
+            controller.dismiss(animated: false) { [weak self] in self?.lightbox = nil }
+        }
         overlay.resolveDestination = { [weak self, weak window] complete in
             guard let self, let window, let token = tap?.token,
                   self.documentOwner == owner, self.web.window === window else { complete(nil); return }
@@ -664,7 +668,13 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
         // WebKit can paint formats that UIImage cannot decode. Capture the painted IMG
         // when its entire box is available, with a bounded wait in the overlay.
-        if preview == nil, let geometry, geometry.clip.contains(geometry.image) {
+        presenter.present(controller, animated: false) { [weak self, weak overlay] in
+            guard let self, let overlay else { return }
+            guard preview == nil, let geometry, geometry.clip.contains(geometry.image) else {
+                overlay.start(from: geometry, awaitingSnapshot: false)
+                return
+            }
+            overlay.start(from: geometry, awaitingSnapshot: true)
             let config = WKSnapshotConfiguration()
             config.rect = web.convert(geometry.image, from: window)
             let offset = web.scrollView.contentOffset
@@ -672,9 +682,6 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
                 guard let self, self.documentOwner == owner, self.web.scrollView.contentOffset == offset else { return }
                 overlay?.useSnapshot(image, source: geometry)
             }
-            overlay.present(above: root, in: container, source: geometry, awaitingSnapshot: true)
-        } else {
-            overlay.present(above: root, in: container, source: geometry, awaitingSnapshot: false)
         }
     }
 

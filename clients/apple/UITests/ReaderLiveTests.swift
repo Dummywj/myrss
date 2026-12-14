@@ -210,7 +210,7 @@ final class ReaderLiveTests: XCTestCase {
         }
         image.tap()
         XCTAssertTrue(app.buttons["关闭"].waitForExistence(timeout: 10))
-        let full = app.webViews.images["完整图片"]
+        let full = app.images["完整图片"]
         XCTAssertTrue(full.waitForExistence(timeout: 10))
         let loaded = NSPredicate { _, _ in full.frame.height > 100 && full.frame.width > 100 }
         expectation(for: loaded, evaluatedWith: nil)
@@ -223,7 +223,7 @@ final class ReaderLiveTests: XCTestCase {
         waitForExpectations(timeout: 5)
         try shot("06-image-zoomed")
         app.buttons["关闭"].tap()
-        XCTAssertFalse(app.webViews.images["完整图片"].exists)
+        XCTAssertFalse(full.exists)
         try shot("07-image-closed")
     }
 
