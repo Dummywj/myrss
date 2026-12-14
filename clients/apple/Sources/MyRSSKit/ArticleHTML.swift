@@ -268,10 +268,12 @@ public enum ArticleHTML {
         return "document.documentElement.style.setProperty('--head','\(Int(head))px');document.body.innerHTML=\(jsonString(content));\(keepScroll ? "" : "window.scrollTo(0,0);")true"
     }
 
-    public static func headHeightScript(_ height: Double) -> String {
-        """
+    public static func headHeightScript(_ height: Double, adjustScroll: Bool = true) -> String {
+        let head = height.isFinite ? min(2000, max(0, height)) : 0
+        if !adjustScroll { return "document.documentElement.style.setProperty('--head','\(head)px');true" }
+        return """
         (function(){var root=document.documentElement,y=window.scrollY,old=parseFloat(getComputedStyle(root).getPropertyValue('--head'))||0;
-        var head=\(height.isFinite ? min(2000, max(0, height)) : 0);
+        var head=\(head);
         root.style.setProperty('--head',head+'px');
         if(y>old){window.scrollTo(0,y+head-old);}return true;})()
         """
@@ -357,12 +359,17 @@ public enum ArticleHTML {
 
     public static func document(body: String, fontSize: Double, dark: Bool, lead: String? = nil,
                                 embed: VideoEmbed? = nil, topInset: Double = 0,
-                                imageMaxWidthPercent: Int = Self.defaultImageMaxWidthPercent) -> String {
+                                imageMaxWidthPercent: Int = Self.defaultImageMaxWidthPercent,
+                                fillsPane: Bool = false) -> String {
         let imageWidth = min(100, max(1, imageMaxWidthPercent))
         let inset = topInset.isFinite ? min(2000, max(0, topInset)) : 0
         let size = fontSize.isFinite ? min(72, max(12, fontSize)) : 17
         let theme = themeProperties(dark: dark)
         let tokens = theme.sorted(by: { $0.key < $1.key }).map { "--\($0.key): \($0.value);" }.joined(separator: " ")
+        let column = fillsPane ? "width: 100%; margin: 0;" : """
+        width: 100%; max-width: calc(38em + 2 * var(--pad));
+        margin: 0 0 0 max(0px, calc((100vw - 38em - 2 * var(--pad)) / 2));
+        """
         return """
         <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src myrss-image: data:; style-src 'unsafe-inline'\(embed.map { "; frame-src \($0.frameOrigin)" } ?? "")">
@@ -377,10 +384,7 @@ public enum ArticleHTML {
         body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
           font-size: var(--fs); line-height: 1.75; letter-spacing: .015em; text-align: justify;
           color: var(--ink); background: var(--background);
-          /* about 38em is roughly 38 Chinese or 75 Latin characters per line, centered; narrow screens fill the width */
-          width: 100%; max-width: calc(38em + 2 * var(--pad));
-          /* centered against the full viewport (a permanent scroll bar included), so the native header can match it */
-          margin: 0 0 0 max(0px, calc((100vw - 38em - 2 * var(--pad)) / 2)); padding: calc(.5em + var(--head)) var(--pad) 4.5em; overflow-x: hidden;
+          \(column) padding: calc(.5em + var(--head)) var(--pad) 4.5em; overflow-x: hidden;
           overflow-wrap: break-word; line-break: strict; text-autospace: normal; text-spacing-trim: space-first;
           -webkit-font-smoothing: antialiased; }
         @media (min-width: 700px) { body { font-size: calc(var(--fs) * 1.0588); line-height: 1.85; } }
@@ -424,6 +428,7 @@ public enum ArticleHTML {
         p.lead { font-size: .98em; line-height: 1.72; color: var(--muted); background: var(--surface-subtle); border: 1px solid var(--hairline); border-left: 3px solid var(--accent-border); border-radius: 10px; padding: .9em 1.15em; margin: 0 0 1.8em; }
         .hn-meta { font-size: .8em; color: var(--muted); border-top: 1px solid var(--hairline); padding-top: 1em; margin-top: 2.4em; }
         .hn-meta a { color: inherit; }
+        \(fillsPane ? ":root { --pad: clamp(20px, 4.5vw, 40px); } body { overflow-wrap: anywhere; } pre { overflow-wrap: normal; }" : "")
         </style></head><body>\(embed.map { "<div class=\"video\"><iframe src=\"\(escape($0.url.absoluteString))\" allowfullscreen allow=\"fullscreen; picture-in-picture; encrypted-media\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></div>" } ?? "")\(lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "")<div id="content">\(body)</div></body></html>
         """
     }

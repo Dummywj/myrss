@@ -51,20 +51,29 @@ public struct ReaderChromeTracker: Equatable, Sendable {
 
 extension ReaderChromeTracker {
     /// Script macOS injects (in an isolated content world, outside the article's CSP) to report
-    /// `[scrollY, maxScrollY]` to the `reader` message handler at most every 16 ms.
+    /// `[scrollY, maxScrollY]` after each batch of scroll events, including in an occluded window.
     public static let reporterScript = """
     (function () {
       var queued = false;
       var root = document.documentElement;
-      var maxY = 0, lastY, lastMaxY, lastOwner;
+      var maxY = 0, viewportHeight, resizeQueued = false, lastY, lastMaxY, lastOwner;
       function measureLimit() {
-        maxY = Math.max(0, root.scrollHeight - window.innerHeight);
+        viewportHeight = window.innerHeight;
+        maxY = Math.max(0, root.scrollHeight - viewportHeight);
       }
       measureLimit();
       var observer = new ResizeObserver(measureLimit);
       observer.observe(root);
       observer.observe(document.body);
-      addEventListener('resize', measureLimit, { passive: true });
+      addEventListener('resize', function () {
+        // The observer handles reflow. A height-only change may leave both observed boxes intact.
+        if (resizeQueued || viewportHeight === window.innerHeight) return;
+        resizeQueued = true;
+        setTimeout(function () {
+          resizeQueued = false;
+          if (viewportHeight !== window.innerHeight) measureLimit();
+        }, 0);
+      }, { passive: true });
 
       function report() {
         queued = false;
@@ -76,7 +85,7 @@ extension ReaderChromeTracker {
         lastOwner = owner;
         window.webkit.messageHandlers.reader.postMessage([y, maxY]);
       }
-      addEventListener('scroll', function () { if (!queued) { queued = true; setTimeout(report, 16); } }, { passive: true });
+      addEventListener('scroll', function () { if (!queued) { queued = true; setTimeout(report, 0); } }, { passive: true });
     })();
     """
 }

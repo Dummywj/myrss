@@ -9,6 +9,69 @@ import Testing
 @Suite("Reader scroll reporting")
 @MainActor
 struct ReaderScrollReportTests {
+    @Test func desktopArticleReflowsWithoutOverflowOrUpscalingSmallImages() async throws {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 360, height: 600), configuration: config)
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 360, height: 600),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = web
+        let word = String(repeating: "unbroken", count: 160)
+        let cells = String(repeating: "<td>列</td>", count: 90)
+        let image = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+        let body = """
+        <h2>\(word)</h2><p id="prose">\(word) <mark data-block-index="4">标注</mark></p>
+        <blockquote>\(word)</blockquote><ol><li>\(word)<ul><li>嵌套列表</li></ul></li></ol>
+        <pre><code>\(word)</code></pre><table><tr>\(cells)</tr></table>
+        <figure><img id="small" src="\(image)"><img src="\(image)" style="width:2400px;aspect-ratio:2400/1200">
+        <figcaption>图片说明</figcaption></figure>
+        """
+        web.loadHTMLString(ArticleHTML.document(body: body, fontSize: 17, dark: false, lead: word, fillsPane: true),
+                           baseURL: nil)
+        func run(_ script: String) async throws -> Any? {
+            try await web.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
+        }
+        for _ in 0..<100 {
+            if (try? await run("document.querySelector('#small')?.naturalWidth === 1")) as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        var narrowHeight = 0.0
+        for width in [360, 600, 1000, 1800] {
+            window.setContentSize(NSSize(width: width, height: 600))
+            for _ in 0..<100 {
+                if (try? await run("window.innerWidth === \(width)")) as? Bool == true { break }
+                try await Task.sleep(for: .milliseconds(15))
+            }
+            let metrics = try await run("""
+            (() => {
+              const prose = document.querySelector('#prose').getBoundingClientRect();
+              const blocks = [...document.querySelectorAll('.lead, #content > *, li, img, figcaption')];
+              return [innerWidth, prose.left, prose.width, prose.height,
+                document.documentElement.clientWidth, document.documentElement.scrollWidth,
+                document.querySelector('#small').getBoundingClientRect().width,
+                document.querySelectorAll('mark[data-block-index="4"]').length,
+                Number(blocks.every(el => {
+                  const r = el.getBoundingClientRect();
+                  return r.left >= prose.left - 1 && r.right <= prose.right + 1;
+                })),
+                Number(['pre', 'table'].every(s => {
+                  const el = document.querySelector(s); return el.scrollWidth > el.clientWidth;
+                }))];
+            })()
+            """)
+            let values = try #require(metrics as? [Double])
+            let layout = ReaderLayout(viewportWidth: values[0], fontSize: 17, fillsPane: true)
+            #expect(values[0] == Double(width))
+            #expect(abs(values[1] - layout.leading) <= 1)
+            #expect(abs(values[2] - (values[4] - 2 * values[1])) <= 1)
+            #expect(values[5] == values[4])
+            #expect(Array(values.suffix(4)) == [1, 1, 1, 1])
+            if width == 360 { narrowHeight = values[3] }
+            if width == 1800 { #expect(values[3] < narrowHeight) }
+        }
+        window.contentView = nil
+    }
+
     final class Handler: NSObject, WKScriptMessageHandler {
         var reports: [[Double]] = []
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {

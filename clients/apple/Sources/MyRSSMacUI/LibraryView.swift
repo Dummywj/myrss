@@ -207,7 +207,8 @@ struct MainView: View {
         let rows = SidebarRowBuilder.rows(groups: library.groups, subscriptions: library.subscriptions,
                                           expandedGroupIDs: Set(library.groups.map(\.id)).subtracting(preferences.collapsedGroupIDs))
         let ordinaryIDs = SidebarRow.ordinarySubscriptionIDs(in: rows)
-        let selectedIDs = ordinaryIDs.filter(sidebarSelection.selectedSubscriptionIDs.contains)
+        let selected = sidebarSelection.selectedSubscriptionIDs
+        let selectedIDs = selected.isEmpty ? [] : ordinaryIDs.filter(selected.contains)
 
         return List {
             macScopeRow(.all) {
@@ -242,7 +243,7 @@ struct MainView: View {
                     case .group(let group):
                         macGroupRow(group, depth: row.depth)
                     case .subscription(let subscription):
-                        let isBatchSelected = selectedIDs.contains(subscription.id)
+                        let isBatchSelected = !subscription.managed && selected.contains(subscription.id)
                         let active = selection == .subscription(subscription.id)
                         SubscriptionLink(subscription: subscription, library: library, landscape: false,
                                          edit: { editor = $0 },

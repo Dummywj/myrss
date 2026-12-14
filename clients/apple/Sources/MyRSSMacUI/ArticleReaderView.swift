@@ -5,6 +5,37 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
+/// Preparing the lead scans the whole article. Keep it out of reader chrome updates.
+@MainActor
+private final class ReaderBodyCache {
+    struct Value {
+        let html: String?
+        let lead: String?
+        let embed: VideoEmbed?
+        let hasTranslation: Bool
+    }
+
+    private var last: (detail: ArticleDetail, translated: Bool, url: String?, value: Value)?
+
+    func value(for detail: ArticleDetail, translated: Bool, url: String?) -> Value {
+        if let last, last.translated == translated, last.url == url, last.detail == detail { return last.value }
+        let hasTranslation = ArticlePresentation.hasDistinctTranslation(detail: detail)
+        let embed = ArticleHTML.videoEmbed(for: url)
+        var html = ArticlePresentation.readerHTML(detail: detail, showTranslation: hasTranslation && translated)
+        if html == nil, embed != nil {
+            let text = ArticleContent.introductionText(detail)
+            html = text.isEmpty ? "" : "<p>\(ArticleHTML.escape(text))</p>"
+        }
+        let lead = html.flatMap { _ in
+            ArticleContent.lead(detail, summary: ArticlePresentation.displaySummary(for: detail.article,
+                                                                                     showTranslation: translated))
+        }
+        let value = Value(html: html, lead: lead, embed: embed, hasTranslation: hasTranslation)
+        last = (detail, translated, url, value)
+        return value
+    }
+}
+
 struct ArticleReaderView: View {
     static let findTopPadding: CGFloat = 12
 
@@ -26,6 +57,7 @@ struct ArticleReaderView: View {
     @State private var translationOverride: (id: String, show: Bool)?
     @State private var chatPresented = false
     @State private var chrome = ReaderChromeState()
+    @State private var bodyCache = ReaderBodyCache()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let barHeight: CGFloat = 40
@@ -39,7 +71,7 @@ struct ArticleReaderView: View {
     @State private var plainFindIndex = 1
 
     private var hasDistinctTranslation: Bool {
-        model.detail.map(ArticlePresentation.hasDistinctTranslation(detail:)) ?? false
+        webBody?.hasTranslation ?? false
     }
 
     private var showingTranslation: Bool {
@@ -104,9 +136,6 @@ struct ArticleReaderView: View {
         }
     }
 
-    private func showImageFeedback(_ message: String) {
-    }
-
     private var chatPanel: some View {
         ArticleChatPanel(model: model.articles.chatModel(articleID: model.id), close: { chatPresented = false }) { canSend, send in
             MacChatDraftKeys(canSend: canSend, send: send)
@@ -116,30 +145,25 @@ struct ArticleReaderView: View {
 
     private var reader: some View {
         let detail = model.detail
-        let embed = model.article.flatMap { ArticleHTML.videoEmbed(for: $0.url) }
-        let html = detail.flatMap { webHTML($0, embed: embed) }
+        let body = webBody
+        let html = body?.html
         let showsWebBody = html != nil
-        let lead = detail.flatMap {
-            ArticleContent.lead($0, summary: ArticlePresentation.displaySummary(for: $0.article,
-                                                                                showTranslation: showingTranslatedTitle))
-        }
         let waitingForBody = detail == nil && model.message == nil
         let mountsWebBody = showsWebBody || (hasWebBody && waitingForBody)
         return VStack(spacing: 0) {
             if showsWebBody && (model.message != nil || model.stateMessage != nil) {
                 errors
-                    .frame(maxWidth: Theme.readerWidth, alignment: .leading)
                     .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
-                    .frame(maxWidth: .infinity, alignment: .center)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             ZStack {
                 if mountsWebBody {
-                    ArticleWebView(id: model.id, html: html ?? "", lead: lead, embed: embed,
+                    ArticleWebView(id: model.id, html: html ?? "", lead: body?.lead, embed: body?.embed,
                                    baseURL: ArticleHTML.browserURL(model.article?.url), active: showsWebBody,
                                    findSession: findPresented ? findSession : nil,
                                    findQuery: findQuery, onFindResult: { webFindResult = $0 },
                                    onScroll: { offset, maxOffset in updateChrome(offset: offset, maxOffset: maxOffset) },
-                                   onImage: openImage, onImageFeedback: showImageFeedback) { layout in
+                                   onImage: openImage) { layout in
                         if showsWebBody, let article = model.article { nativeHeader(article, layout: layout) }
                     }
                     .overlay(alignment: .top) { compactBar }
@@ -159,6 +183,7 @@ struct ArticleReaderView: View {
                 }
                 .padding(.trailing, 16)
                 .padding(.top, showsWebBody && compactBarVisible ? Self.compactFindTopPadding : Self.findTopPadding)
+                .animation(chromeAnimation, value: compactBarVisible)
             }
         }
         .onChange(of: findQuery) {
@@ -319,9 +344,8 @@ struct ArticleReaderView: View {
                     ProgressView("正在加载正文…").frame(maxWidth: .infinity)
                 }
             }
-            .frame(maxWidth: Theme.readerWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
-            .frame(maxWidth: .infinity, alignment: .center)
         }
     }
 
@@ -336,14 +360,16 @@ struct ArticleReaderView: View {
         MacImageViewer.shared.open(source: imageSource, client: connection.client)
     }
 
-    private var webMode: Bool {
-        guard let detail = model.detail else { return false }
-        return webHTML(detail, embed: model.article.flatMap { ArticleHTML.videoEmbed(for: $0.url) }) != nil
+    private var webMode: Bool { webBody?.html != nil }
+
+    private var webBody: ReaderBodyCache.Value? {
+        guard let detail = model.detail else { return nil }
+        return bodyCache.value(for: detail, translated: showingTranslatedTitle, url: model.article?.url)
     }
 
     private func updateChrome(offset: Double, maxOffset: Double?) {
         chrome.update(offset: offset, maxOffset: maxOffset, headerHeight: ReaderWebHost.shared.headHeight,
-                      animated: !reduceMotion)
+                      animated: false)
     }
 
     private func headerModel(_ article: Article) -> ReaderHeaderView.Model {
@@ -451,6 +477,7 @@ struct ArticleReaderView: View {
     }
 
     private var compactBarVisible: Bool { chrome.isVisible && chrome.showsTitle }
+    private var chromeAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.2) }
 
     private var compactBar: some View {
         let shown = compactBarVisible
@@ -472,15 +499,8 @@ struct ArticleReaderView: View {
         .overlay(alignment: .bottom) { Divider().opacity(chrome.showsTitle ? 0.6 : 0) }
         .offset(y: shown ? 0 : -Self.barHeight)
         .opacity(shown ? 1 : 0)
+        .animation(chromeAnimation, value: shown)
         .allowsHitTesting(shown)
-    }
-
-    private func webHTML(_ detail: ArticleDetail, embed: VideoEmbed?) -> String? {
-        if let html = ArticlePresentation.readerHTML(detail: detail, showTranslation: showingTranslation) { return html }
-        guard embed != nil else { return nil }
-        // Videos without a collected body still show the player, with the description below it.
-        let text = ArticleContent.introductionText(detail)
-        return text.isEmpty ? "" : "<p>\(ArticleHTML.escape(text))</p>"
     }
 
     @ViewBuilder private var headerContent: some View {

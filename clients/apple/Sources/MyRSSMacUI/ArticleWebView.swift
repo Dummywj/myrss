@@ -21,60 +21,43 @@ struct ArticleWebView<Header: View>: View {
     /// Reports the content offset (0 at the top) and the largest in-bounds offset, when known.
     var onScroll: (Double, Double?) -> Void = { _, _ in }
     var onImage: (String) -> Void = { _ in }
-    var onImageFeedback: (String) -> Void = { _ in }
     @ViewBuilder let header: (ReaderLayout) -> Header
     @Environment(ConnectionModel.self) private var connection
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @ScaledMetric(relativeTo: .body) private var fontSize = 17.0
-    private let actionFrames: [CGRect] = []
-
     var body: some View {
         let host = ReaderWebHost.shared
-        GeometryReader { viewport in
-            let layout = ReaderLayout(viewportWidth: viewport.size.width, fontSize: fontSize)
-            let findBarHitRegion: CGRect? = nil
-            ZStack(alignment: .topLeading) {
-                HTMLWebView(host: host,
-                            content: ReaderWebContent(id: id, html: html, lead: lead, embed: embed, baseURL: baseURL,
-                                                      fontSize: fontSize, dark: colorScheme == .dark),
-                            onImage: onImage,
-                            onImageFeedback: onImageFeedback,
-                            findSession: findSession, findQuery: findQuery, onFindResult: onFindResult,
-                            paneWidth: layout.width, client: connection.client, open: { openURL($0) },
-                            onScroll: onScroll, active: active, actionFrames: actionFrames,
-                            findBarHitRegion: findBarHitRegion)
-                    .frame(width: viewport.size.width, height: viewport.size.height)
-                    .accessibilityLabel("文章正文")
-                HeaderOverlay(scroll: host.scroll, host: host, active: active) { header(layout) }
-                    .frame(width: viewport.size.width, alignment: .topLeading)
+        HTMLWebView(host: host,
+                    content: ReaderWebContent(id: id, html: html, lead: lead, embed: embed, baseURL: baseURL,
+                                              fontSize: fontSize, dark: colorScheme == .dark),
+                    onImage: onImage, findSession: findSession, findQuery: findQuery, onFindResult: onFindResult,
+                    client: connection.client, open: { openURL($0) }, onScroll: onScroll, active: active)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityLabel("文章正文")
+            .overlay(alignment: .topLeading) {
+                GeometryReader { viewport in
+                    let layout = ReaderLayout(viewportWidth: viewport.size.width, fontSize: fontSize, fillsPane: true)
+                    HeaderPlacement(scroll: host.scroll, content: header(layout)
+                        .background(ReaderHeaderWheelBridge(web: host.web))
+                        .onGeometryChange(for: Double?.self) { [active] geometry in
+                            active ? geometry.size.height : nil
+                        } action: { height in
+                            if let height { host.setHeadHeight(height) }
+                        })
+                }
             }
-            .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
             .clipped()
-        }
     }
 }
 
 /// Observes the native header's placement only while it moves across the viewport.
-private struct HeaderOverlay<Content: View>: View {
+private struct HeaderPlacement<Content: View>: View {
     let scroll: ReaderScrollState
-    let host: ReaderWebHost
-    let active: Bool
-    @ViewBuilder let content: () -> Content
+    let content: Content
 
     var body: some View {
-        // AppKit has no top reserve. Preserve the selectable header's native wheel-bridge geometry.
-        measuredHeader.offset(y: scroll.headerY)
-    }
-
-    private var measuredHeader: some View {
-        content()
-            .background(ReaderHeaderWheelBridge(web: host.web))
-            .onGeometryChange(for: Double?.self) { [active] geometry in
-                active ? geometry.size.height : nil
-            } action: { height in
-                if let height { host.setHeadHeight(height) }
-            }
+        content.offset(y: scroll.headerY)
     }
 }
 
@@ -84,17 +67,13 @@ private struct HTMLWebView {
     let host: ReaderWebHost
     let content: ReaderWebContent
     let onImage: (String) -> Void
-    let onImageFeedback: (String) -> Void
     let findSession: UUID?
     let findQuery: String
     let onFindResult: (ReaderFindResult) -> Void
-    let paneWidth: Double
     let client: APIClient?
     let open: (URL) -> Void
     let onScroll: (Double, Double?) -> Void
     let active: Bool
-    let actionFrames: [CGRect]
-    let findBarHitRegion: CGRect?
 
     func update() {
         guard active else { return }
@@ -102,7 +81,7 @@ private struct HTMLWebView {
         host.open = open
         host.onScroll = onScroll
         host.onImage = onImage
-        host.apply(content, paneWidth: paneWidth)
+        host.apply(content)
         if let findSession {
             host.updateFind(.init(session: findSession, articleID: content.id, query: findQuery), onResult: onFindResult)
         }
@@ -111,7 +90,7 @@ private struct HTMLWebView {
 
 extension HTMLWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView { host.web }
-    func updateNSView(_ view: WKWebView, context: Context) { update(); host.viewportDidResize() }
+    func updateNSView(_ view: WKWebView, context: Context) { update() }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: WKWebView, context: Context) -> CGSize? {
         // The document scrolls inside WebKit. Its current native frame must not
         // become a minimum height that pushes the reader header/footer offscreen.

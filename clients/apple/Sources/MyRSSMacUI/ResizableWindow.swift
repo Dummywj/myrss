@@ -72,17 +72,23 @@ struct SplitViewPersistence: NSViewRepresentable {
     @MainActor
     final class Probe: NSView {
         private weak var observed: NSSplitView?
-        private var observer: NSObjectProtocol?
         private var target: ColumnWidths?
         private var restoring = false
         private var attempts = 0
+        private var attachmentScheduled = false
+        private let saveDebounce = ReaderPositionDebounce(delay: .milliseconds(180))
+        private var savedWidths: ColumnWidths?
         var defaults = UserDefaults.standard
 
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); schedule() }
 
         func schedule() {
+            guard observed == nil, !attachmentScheduled else { return }
+            attachmentScheduled = true
             DispatchQueue.main.async { [weak self] in
-                guard let self, observed == nil, let root = window?.contentView else { return }
+                guard let self else { return }
+                attachmentScheduled = false
+                guard observed == nil, let root = window?.contentView else { return }
                 if let split = findSplit(root) { attach(split) }
             }
         }
@@ -98,9 +104,10 @@ struct SplitViewPersistence: NSViewRepresentable {
             restoreWindowFrame()
             restoring = true
             attempts = 0
-            observer = NotificationCenter.default.addObserver(forName: NSSplitView.didResizeSubviewsNotification, object: split, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.didResize() }
-            }
+            let center = NotificationCenter.default
+            center.addObserver(self, selector: #selector(didResize), name: NSSplitView.didResizeSubviewsNotification, object: split)
+            center.addObserver(self, selector: #selector(flushWidths), name: NSWindow.didEndLiveResizeNotification, object: window)
+            center.addObserver(self, selector: #selector(flushWidths), name: NSWindow.willCloseNotification, object: window)
             applyTarget()
         }
 
@@ -142,10 +149,19 @@ struct SplitViewPersistence: NSViewRepresentable {
         private func finishRestore() {
             restoring = false
             target = nil
+            savedWidths = current()
         }
 
-        private func didResize() {
-            guard !restoring, let widths = current(), widths.sidebar > 0, widths.list > 0 else { return }
+        @objc private func didResize() {
+            guard !restoring, window?.inLiveResize == false else { return }
+            saveDebounce.schedule { [weak self] in self?.flushWidths() }
+        }
+
+        @objc private func flushWidths() {
+            saveDebounce.cancel()
+            guard !restoring, let widths = current(), widths.sidebar > 0, widths.list > 0,
+                  savedWidths?.matches(widths, tolerance: 0.5) != true else { return }
+            savedWidths = widths
             defaults.set([widths.sidebar, widths.list], forKey: ColumnWidths.key)
         }
     }

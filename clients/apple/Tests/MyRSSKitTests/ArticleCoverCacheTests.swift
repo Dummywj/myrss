@@ -4,9 +4,45 @@ import ImageIO
 import Testing
 @testable import MyRSSKit
 @testable import MyRSSSharedUI
+#if os(macOS)
+@testable import MyRSSMacUI
+#endif
 
 @Suite("Article cover cache")
 struct ArticleCoverCacheTests {
+    #if os(macOS)
+    @Test @MainActor func macPrefetchRestartsAfterRemountAndClientChange() async throws {
+        let gate = ArticleRequestGate()
+        let png = try makePNG()
+        let first = ArticleHTTPFixture { _ in
+            await gate.wait()
+            return (200, ["Content-Type": "image/png"], png)
+        }
+        let second = ArticleHTTPFixture { _ in (200, ["Content-Type": "image/png"], png) }
+        defer { first.close(); second.close() }
+        let url = "https://covers.test/\(UUID().uuidString).png"
+        let article = try JSONCoding.decoder().decode(Article.self, from: Data(
+            (String(articleJSON().dropLast()) + ", \"cover_image_url\":\"\(url)\"}").utf8))
+        let cache = ArticleCoverCache()
+        let prefetch = ArticleListView.CoverPrefetch(cache: cache)
+        func trigger(_ client: APIClient) -> ArticleListView.CoverPrewarmTrigger {
+            .init(first: article.id, last: article.id, count: 1, filter: ArticleFilter(scope: .all),
+                  clientID: ObjectIdentifier(client))
+        }
+        prefetch.update(trigger(first.client), rows: [article], client: first.client)
+        await waitForArticleRequest { first.requests.count == 1 }
+        prefetch.cancel()
+        prefetch.update(trigger(first.client), rows: [article], client: first.client)
+        await waitForArticleRequest { first.requests.count == 2 }
+        prefetch.update(trigger(second.client), rows: [article], client: second.client)
+        await waitForArticleRequest { second.requests.count == 1 }
+        await gate.release()
+        for _ in 0..<100 where cache.image(for: url) == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(cache.image(for: url) != nil)
+        prefetch.cancel()
+    }
+    #endif
+
     @Test func coverURLUsesSizeAppropriateVariants() throws {
         func decode(_ extras: String) throws -> Article {
             try JSONCoding.decoder().decode(Article.self, from: Data((String(articleJSON().dropLast()) + extras + "}").utf8))

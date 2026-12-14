@@ -6,10 +6,16 @@ public struct ReaderLayout: Equatable, Sendable {
     public let leading: Double
     public let width: Double
 
-    public init(viewportWidth: Double, fontSize: Double) {
+    public init(viewportWidth: Double, fontSize: Double, fillsPane: Bool = false) {
         let viewport = viewportWidth.isFinite ? max(0, viewportWidth) : 0
-        let size = fontSize.isFinite ? min(72, max(12, fontSize)) : 17
+        if fillsPane {
+            let pad = min(40, max(20, viewport * 0.045))
+            leading = pad
+            width = max(0, viewport - 2 * pad)
+            return
+        }
         let pad = viewport >= 1000 ? 40.0 : viewport >= 600 ? 32.0 : 20.0
+        let size = fontSize.isFinite ? min(72, max(12, fontSize)) : 17
         let em = viewport >= 700 ? size * 1.0588 : size
         let outer = 38 * em + 2 * pad
         leading = max(0, (viewport - outer) / 2) + pad

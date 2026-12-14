@@ -372,9 +372,8 @@ public final class ArticlesModel {
     /// Starts the next page as the visible list approaches its end. Repeated row appearances
     /// for the same boundary are coalesced while that request is in flight.
     public func loadMoreIfNeeded(currentID: String, threshold: Int = 15) async {
-        guard threshold > 0, let index = ids.firstIndex(of: currentID),
-              ids.count - index <= threshold, let cursor = nextCursor,
-              prefetchedCursor != cursor, !isLoading else { return }
+        guard threshold > 0, !isLoading, let cursor = nextCursor, prefetchedCursor != cursor,
+              let index = ids.firstIndex(of: currentID), ids.count - index <= threshold else { return }
         prefetchedCursor = cursor
         await loadMore()
         if prefetchedCursor == cursor { prefetchedCursor = nil }
