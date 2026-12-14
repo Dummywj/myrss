@@ -59,6 +59,7 @@ public final class APIClient: Sendable {
     public let endpoint: ServerEndpoint
     public let requests: RequestControl
     private let images = ImageCache()
+    let detailReads = ArticleDetailReads()
     /// Persistent stores, present on the app's real client. Image bytes are cached on disk per source URL.
     public let articleCache: ArticleDiskCache?
     private let imageDisk: DiskLRUCache?

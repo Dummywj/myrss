@@ -99,12 +99,12 @@ public final class OfflineCacheManager {
                     detail = cached.detail
                 } else {
                     do {
+                        let detailRevision = articles.detailRevision
                         let (loaded, raw) = try await client.articleWithRaw(id: article.id)
                         try checkSyncCanContinue()
                         detail = loaded
                         if let disk {
-                            let detailRevision = articles.detailRevision
-                            await disk.save(raw: raw, detail: detail)
+                            await disk.saveIfAbsent(raw: raw, detail: detail)
                             try checkSyncCanContinue()
                             if articles.detailRevision == detailRevision {
                                 articles.refreshedDetails.insert(article.id)

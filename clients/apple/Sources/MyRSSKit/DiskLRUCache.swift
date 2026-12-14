@@ -58,6 +58,11 @@ public actor DiskLRUCache {
     /// Tag of a stored entry, without reading its payload into the caller.
     public func tag(forKey key: String) -> String? { value(forKey: key)?.tag }
 
+    func insertIfAbsent(_ data: Data, tag: String, forKey key: String) {
+        guard !contains(key: key) else { return }
+        insert(data, tag: tag, forKey: key)
+    }
+
     public func insert(_ data: Data, tag: String, forKey key: String) {
         guard data.count <= limitBytes else { return }
         let name = Self.fileName(for: key)

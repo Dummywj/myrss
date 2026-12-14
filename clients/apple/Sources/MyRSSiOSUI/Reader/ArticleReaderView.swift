@@ -179,6 +179,7 @@ struct ArticleReaderView: View {
             model.cancelLoading()
             guard scenePhase != .background else { return }
             await model.load()
+            if !Task.isCancelled, model.detail != nil { model.articles.scheduleDetailWarmup(after: model.id) }
         }
         .onDisappear {
             closeFind()

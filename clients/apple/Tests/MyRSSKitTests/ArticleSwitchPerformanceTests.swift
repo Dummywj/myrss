@@ -19,6 +19,95 @@ private func switchDetail(_ id: String) throws -> (Data, ArticleDetail) {
 
 @MainActor
 struct ArticleSwitchPerformanceTests {
+    @Test func speculativeTopReadJoinsOpeningReaderAndDoesNotWarmOtherRows() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let network = ArticleRequestGate()
+        let (session, sessionID) = ArticleStubURLProtocol.session { request in
+            let id = request.url!.lastPathComponent
+            if id == "articles" { return json(200, switchArticlePage()) }
+            await network.wait()
+            return (200, ["Content-Type": "application/json"], try switchDetail(id).0)
+        }
+        defer { session.invalidateAndCancel(); ArticleStubURLProtocol.remove(sessionID) }
+        let client = APIClient(endpoint: testEndpoint, token: "test-token", session: session,
+                               maxNetworkRetries: 0, articleCache: ArticleDiskCache(directory: dir))
+        let articles = ArticlesModel(client: client)
+        await articles.reload()
+        articles.scheduleDetailWarmup()
+        articles.scheduleDetailWarmup(after: switchIDs[0])
+        await waitForArticleRequest { ArticleStubURLProtocol.requests(sessionID).count == 2 }
+        let reader = ArticleDetailModel(id: switchIDs[0], articles: articles)
+        let load = Task { await reader.load() }
+        await waitForArticleRequest { client.detailReads.waiterCount(for: switchIDs[0]) == 2 }
+        await network.release()
+        await load.value
+        #expect(reader.detail?.contentHtml?.contains(switchIDs[0]) == true)
+        #expect(ArticleStubURLProtocol.requests(sessionID).map { $0.url!.lastPathComponent } == ["articles", switchIDs[0]])
+        #expect(await client.articleCache?.contains(id: switchIDs[0]) == true)
+    }
+
+    @Test(arguments: ["scope", "identity", "offline"])
+    func cancelledWarmupCannotPublishLateDetail(change: String) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let network = ArticleRequestGate()
+        let (session, sessionID) = ArticleStubURLProtocol.session { request in
+            let id = request.url!.lastPathComponent
+            if id == "articles" { return json(200, switchArticlePage()) }
+            await network.wait()
+            return (200, ["Content-Type": "application/json"], try switchDetail(id).0)
+        }
+        defer { session.invalidateAndCancel(); ArticleStubURLProtocol.remove(sessionID) }
+        let client = APIClient(endpoint: testEndpoint, token: "test-token", session: session,
+                               maxNetworkRetries: 0, articleCache: ArticleDiskCache(directory: dir))
+        let articles = ArticlesModel(client: client)
+        await articles.reload()
+        if change == "offline" { client.requests.isOnline = false }
+        articles.scheduleDetailWarmup()
+        if change == "offline" {
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(ArticleStubURLProtocol.requests(sessionID).count == 1)
+        } else {
+            await waitForArticleRequest { ArticleStubURLProtocol.requests(sessionID).count == 2 }
+            if change == "identity" { articles.clearCaches() }
+            else { await articles.setFilter(ArticleFilter(scope: .starred)) }
+            await waitForArticleRequest { client.detailReads.waiterCount(for: switchIDs[0]) == 0 }
+        }
+        await network.release()
+        #expect(articles.detail(for: switchIDs[0]) == nil)
+        #expect(await client.articleCache?.contains(id: switchIDs[0]) == false)
+    }
+
+    @Test(arguments: [true, false])
+    func completedSpeculationOpensImmediatelyAndRevalidatesPendingTranslation(complete: Bool) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let reads = RequestCounter()
+        let (session, sessionID) = ArticleStubURLProtocol.session { request in
+            let id = request.url!.lastPathComponent
+            if id == "articles" { return json(200, switchArticlePage()) }
+            let attempt = reads.next()
+            let raw = try switchDetail(id).0
+            let status = complete || attempt > 1 ? "done" : "pending"
+            let body = String(String(decoding: raw, as: UTF8.self).dropLast())
+                + #", "translation":{"lang":"zh","status":"\#(status)","blocks":[]}}"#
+            return json(200, body)
+        }
+        defer { session.invalidateAndCancel(); ArticleStubURLProtocol.remove(sessionID) }
+        let client = APIClient(endpoint: testEndpoint, token: "test-token", session: session,
+                               maxNetworkRetries: 0, articleCache: ArticleDiskCache(directory: dir))
+        let articles = ArticlesModel(client: client)
+        await articles.reload()
+        articles.scheduleDetailWarmup(after: switchIDs[0])
+        await waitForArticleRequest { articles.detail(for: switchIDs[1]) != nil }
+        let reader = ArticleDetailModel(id: switchIDs[1], articles: articles)
+        #expect(reader.detail?.translation?.status == (complete ? .done : .pending))
+        await reader.load()
+        #expect(reader.detail?.translation?.status == .done)
+        #expect(ArticleStubURLProtocol.requests(sessionID).filter { $0.url?.lastPathComponent == switchIDs[1] }.count == (complete ? 1 : 2))
+    }
+
     @Test func prewarmMakesDiskBodiesAvailableBeforeReaderLoadWithoutHTTP() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -172,6 +261,7 @@ extension ArticleSwitchPerformanceTests {
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                 characters: arrow, charactersIgnoringModifiers: arrow, isARepeat: false, keyCode: 125))
             // The offscreen window has no WindowServer key dispatch. Drive its verified first responder.
+            let missStart = ContinuousClock.now
             table.keyDown(with: downArrow)
             try #require(await waitForSwitch {
                 selection.id == switchIDs[2] && fixture.requests.count == 2
@@ -180,8 +270,10 @@ extension ArticleSwitchPerformanceTests {
             #expect(host.web.superview === webContainer)
             #expect(host.web.window === window)
             #expect(host.documentMutationCount == before + 1)
+            let responseRelease = ContinuousClock.now
             await network.release()
             try #require(await waitForSwitch { await showsBody(switchIDs[2], in: host) })
+            print("Article miss measurement: arrow to pending request \(missStart.duration(to: responseRelease)), response release to visible DOM \(responseRelease.duration(to: .now))")
             #expect(host.web.superview === webContainer)
             #expect(host.documentMutationCount == before + 2)
         }

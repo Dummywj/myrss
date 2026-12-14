@@ -41,6 +41,10 @@ public struct ArticleDiskCache: Sendable {
         await store.insert(raw, tag: Self.revision(of: detail), forKey: detail.article.id)
     }
 
+    func saveIfAbsent(raw: Data, detail: ArticleDetail) async {
+        await store.insertIfAbsent(raw, tag: Self.revision(of: detail), forKey: detail.article.id)
+    }
+
     public func removeAll() async { await store.removeAll() }
     public var totalBytes: Int { get async { await store.totalBytes } }
     public var count: Int { get async { await store.count } }

@@ -76,6 +76,54 @@ private final class OfflineFixture {
 
 @MainActor
 struct OfflineCacheTests {
+    @Test func listRefreshLetsOfflineDownloadCompleteAndVisibleReaderFetchFreshBody() async throws {
+        let response = ArticleRequestGate()
+        let details = RequestCounter()
+        let fixture = OfflineFixture { request in
+            if request.url!.lastPathComponent == "articles" { return json(200, articlePage([offlineArticle("a1")])) }
+            let count = details.next()
+            if count == 1 { await response.wait() }
+            return (200, ["Content-Type": "application/json"], try offlineDetail("a1", html: "<p>body \(count)</p>"))
+        }
+        defer { fixture.close() }
+        let download = Task { await fixture.manager.syncNow() }
+        await waitForArticleRequest { fixture.client.detailReads.waiterCount(for: "a1") == 1 }
+        await fixture.articles.reload()
+        #expect(fixture.manager.isSyncing)
+        let reader = ArticleDetailModel(id: "a1", articles: fixture.articles)
+        let open = Task { await reader.load() }
+        await waitForArticleRequest { fixture.client.detailReads.waiterCount(for: "a1") == 2 }
+        #expect(fixture.requests.filter { $0.url?.lastPathComponent == "a1" }.count == 1)
+        await response.release()
+        await download.value
+        await open.value
+        #expect(!fixture.manager.lastSyncIncomplete)
+        #expect(reader.detail?.contentHtml == "<p>body 2</p>")
+        #expect(await fixture.disk.load(id: "a1")?.detail.contentHtml == "<p>body 2</p>")
+    }
+
+    @Test func readerDeadlineDoesNotCancelSharedOfflineDownload() async throws {
+        let response = ArticleRequestGate()
+        let fixture = OfflineFixture { request in
+            if request.url!.lastPathComponent == "articles" { return json(200, articlePage([offlineArticle("a1")])) }
+            await response.wait()
+            return (200, ["Content-Type": "application/json"], try offlineDetail("a1", html: "<p>retained</p>"))
+        }
+        defer { fixture.close() }
+        let download = Task { await fixture.manager.syncNow() }
+        await waitForArticleRequest { fixture.client.detailReads.waiterCount(for: "a1") == 1 }
+        await #expect(throws: APIError.timedOut) {
+            try await fixture.client.readerArticleWithRaw(id: "a1", timeout: .milliseconds(50))
+        }
+        #expect(fixture.manager.isSyncing)
+        #expect(fixture.client.detailReads.waiterCount(for: "a1") == 1)
+        await response.release()
+        await download.value
+        #expect(!fixture.manager.lastSyncIncomplete)
+        #expect(fixture.requests.filter { $0.url?.lastPathComponent == "a1" }.count == 1)
+        #expect(await fixture.disk.load(id: "a1")?.detail.contentHtml == "<p>retained</p>")
+    }
+
     @Test func offlineStoreCoalescesCleansCorruptFilesAndPreservesOutbox() async throws {
         let fixture = OfflineFixture { _ in json(500, "{}") }
         defer { fixture.close() }
