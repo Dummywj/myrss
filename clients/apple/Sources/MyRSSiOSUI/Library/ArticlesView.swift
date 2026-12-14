@@ -6,6 +6,7 @@ struct ArticleListView: View {
     let model: ArticlesModel
     let library: LibraryModel
     let scope: ArticleScope
+    let isCurrentScope: () -> Bool
     @Binding var selection: String?
     @Environment(ConnectionModel.self) private var connection
     @State private var coverPrefetchPosition: ArticleCoverPrefetchPosition?
@@ -22,7 +23,10 @@ struct ArticleListView: View {
                     .onAppear {
                         coverPrefetchPosition = ArticleCoverPrefetchPosition(
                             rowIndex: index, filter: filter, firstID: rows.first?.id)
-                        Task { await model.loadMoreIfNeeded(currentID: article.id) }
+                        Task {
+                            guard model.filter == filter else { return }
+                            await model.loadMoreIfNeeded(currentID: article.id)
+                        }
                     }
                     .contextMenu { stateButtons(article) }
                     .swipeActions(edge: .leading) {
@@ -39,7 +43,9 @@ struct ArticleListView: View {
                     ErrorBanner(message: message, retry: { Task { await model.retryState(id: article.id) } })
                 }
             }
-            if let message = model.message {
+            if filter.scope != scope || (rows.isEmpty && model.isLoading) {
+                ProgressView("正在加载文章…").frame(maxWidth: .infinity)
+            } else if let message = model.message {
                 ErrorBanner(message: message, retry: { Task { await model.retryLoading() } })
             } else if model.hasMore {
                 Group {
@@ -47,12 +53,12 @@ struct ArticleListView: View {
                         HStack { ProgressView(); Text("正在加载旧文章…").foregroundStyle(.secondary) }
                             .frame(maxWidth: .infinity)
                     } else {
-                        Button("加载更多") { Task { await model.loadMore() } }
+                        Button("加载更多") { Task { await loadMore(for: filter) } }
                             .frame(maxWidth: .infinity)
                     }
                 }
                     .id("\(model.nextCursor ?? "loading-more")-\(rows.count)")
-                    .onAppear { Task { await model.loadMore() } }
+                    .onAppear { Task { await loadMore(for: filter) } }
             } else if rows.isEmpty && model.hasLoaded {
                 ContentUnavailableView(model.emptyMessage, systemImage: "doc.text",
                     description: Text("可以切换筛选，或同步服务端已有的文章。"))
@@ -62,24 +68,19 @@ struct ArticleListView: View {
         .toolbar {
             ToolbarItem {
                 Toggle(isOn: Binding(get: { model.filter.unreadOnly }, set: { unread in
-                    Task { await model.setFilter(ArticleFilter(scope: scope, unreadOnly: unread)) }
+                    Task {
+                        guard model.filter.scope == scope else { return }
+                        await model.setFilter(ArticleFilter(scope: scope, unreadOnly: unread))
+                    }
                 })) { Label("仅未读", systemImage: model.filter.unreadOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
                 .toggleStyle(.button)
                 .accessibilityLabel("仅显示未读文章")
             }
             ToolbarItem {
-                Button { Task { await model.reload() } } label: { Label("同步文章", systemImage: "arrow.triangle.2.circlepath") }
+                Button { Task { await refreshCurrentScope() } } label: { Label("同步文章", systemImage: "arrow.triangle.2.circlepath") }
             }
         }
-        .refreshable { await model.reload() }
-        .task(id: scope) {
-            guard !Task.isCancelled else { return }
-            if model.filter.scope != scope { selection = nil }
-            // The model owns this load across view swaps. A new filter or connection
-            // lifecycle change can still cancel it through the model.
-            let load = Task { await model.setFilter(ArticleFilter(scope: scope, unreadOnly: model.filter.unreadOnly)) }
-            await load.value
-        }
+        .refreshable { await refreshCurrentScope() }
         .task(id: PrewarmTrigger(selection: selection, first: rows.first?.id, last: rows.last?.id,
                                  filter: model.filter, revision: model.detailRevision), priority: .utility) {
             await model.prewarmCachedDetails(around: selection)
@@ -89,6 +90,16 @@ struct ArticleListView: View {
             guard let client = connection.client else { return }
             await ArticleCoverCache.shared.prefetch(rows, from: coverStart, using: client)
         }
+    }
+
+    private func loadMore(for filter: ArticleFilter) async {
+        guard model.filter == filter, filter.scope == scope, model.message == nil else { return }
+        await model.loadMore()
+    }
+
+    private func refreshCurrentScope() async {
+        guard isCurrentScope(), model.filter.scope == scope else { return }
+        await model.reload()
     }
 
 

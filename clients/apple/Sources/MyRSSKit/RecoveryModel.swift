@@ -13,9 +13,12 @@ public final class NetworkMonitor {
         monitor?.cancel()
         let monitor = NWPathMonitor()
         self.monitor = monitor
-        monitor.pathUpdateHandler = { path in
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
             let online = path.status == .satisfied
-            Task { @MainActor in onChange(online) }
+            Task { @MainActor [weak self, weak monitor] in
+                guard let monitor, self?.monitor === monitor else { return }
+                onChange(online)
+            }
         }
         monitor.start(queue: queue)
     }
@@ -63,14 +66,14 @@ public final class RecoveryModel {
     }
 
     public func setOnline(_ online: Bool) {
-        guard isOnline != online else { return }
+        guard connection.client === articles.client, isOnline != online else { return }
         connection.requests.isOnline = online
         if online { recover() } else { suspend() }
     }
 
     public func recover() {
-        guard isActive, isOnline, connection.requests.canRequest,
-              connection.client != nil, task == nil else { return }
+        guard isActive, isOnline, connection.requests.isAuthorized,
+              let client = connection.client, client === articles.client, task == nil else { return }
         let current = UUID()
         revision = current
         isRecovering = true
@@ -79,18 +82,24 @@ public final class RecoveryModel {
             defer {
                 if self.revision == current { self.task = nil; self.isRecovering = false }
             }
-            await self.connection.recheckNow()
-            guard !Task.isCancelled, self.isActive, self.isOnline,
-                  self.connection.requests.canRequest else { return }
-            await self.articles.syncPendingReadingPositions()
-            if self.offlineCache != nil || self.articles.pendingMutationCount > 0 { _ = await self.articles.syncPendingMutations() }
-            self.jobs.setPollingAllowed(true)
+            guard !Task.isCancelled else { return }
+            // The diagnostic check can run independently of the visible content.
+            async let check: Void = self.connection.recheckNow()
+            if self.offlineCache != nil || self.articles.pendingMutationCount > 0 {
+                await self.articles.waitForPendingMutationSync()
+            }
+            guard !Task.isCancelled, self.connection.client === client, self.connection.requests.isAuthorized else { return }
             async let subscriptions: Void = self.library.load()
             async let articles: Void = self.articles.refreshIfNeeded()
             _ = await (subscriptions, articles)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.isActive, self.isOnline,
+                  self.connection.client === client, self.connection.requests.canRequest else { return }
+            await self.articles.syncPendingReadingPositions()
+            guard !Task.isCancelled, self.connection.client === client, self.connection.requests.canRequest else { return }
+            self.jobs.setPollingAllowed(true)
             await self.jobs.loadPendingResults()
             self.offlineCache?.scheduleAutoSyncIfNeeded()
+            await check
         }
     }
 
@@ -102,6 +111,7 @@ public final class RecoveryModel {
         task = nil
         isRecovering = false
         articles.cancelLoading()
+        articles.cancelPendingMutationSync()
         offlineCache?.cancelSync()
         jobs.setPollingAllowed(false)
     }

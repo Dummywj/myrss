@@ -55,6 +55,12 @@ struct ArticleWebView<Header: View>: View {
                 HeaderOverlay(scroll: host.scroll, host: host, active: active) { header(layout) }
                     .frame(width: viewport.size.width, alignment: .topLeading)
                     .zIndex(1)
+                if active && host.showsDocumentRetry(for: id) {
+                    ErrorBanner(message: "正文显示失败。", requiresConnection: false, retry: { host.retryDocument(for: id) })
+                        .padding()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .zIndex(2)
+                }
             }
             .onPreferenceChange(ReaderHeaderActionFrames.self) { actionFrames = $0 }
             .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
@@ -142,7 +148,7 @@ extension HTMLWebView: UIViewRepresentable {
         view.updateContent = active ? { update() } : nil
         view.actionFrames = active ? actionFrames : []
         view.findBarHitRegion = active ? findBarHitRegion : nil
-        view.presentIfActive()
+        if active { view.presentIfActive() } else { view.endPresentation() }
     }
 
     static func dismantleUIView(_ view: ReaderWebContainerView, coordinator: ()) {
@@ -150,6 +156,7 @@ extension HTMLWebView: UIViewRepresentable {
         view.updateContent = nil
         view.actionFrames = []
         view.findBarHitRegion = nil
+        view.endPresentation()
     }
 }
 
@@ -179,7 +186,12 @@ private final class ReaderWebContainerView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         hasPresentedInWindow = false
+        if window == nil { endPresentation() }
         presentIfActive()
+    }
+
+    func endPresentation() {
+        host.endPresentation(in: self)
     }
 
     func presentIfActive() {
@@ -187,10 +199,12 @@ private final class ReaderWebContainerView: UIView {
         if host.web.superview !== self {
             // An outgoing container can still receive updates during a transition.
             guard !hasPresentedInWindow else { return }
-            host.beginPresentation()
+            host.beginPresentation(in: self)
             host.web.frame = bounds
             host.web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             addSubview(host.web)
+        } else if !host.ownsPresentation(in: self) {
+            host.beginPresentation(in: self)
         }
         hasPresentedInWindow = true
         updateContent()

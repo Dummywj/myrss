@@ -53,6 +53,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     let web: WKWebView
     let scroll = ReaderScrollState()
+    let recovery = ReaderDocumentRecovery()
     var client: APIClient? { didSet { imageHandler.client = client } }
     /// Registered on the configuration before the web view exists: WebKit copies the configuration at creation.
     private let imageHandler = ImageSchemeHandler()
@@ -80,6 +81,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var readerOwnsPosition = false
     private var interactionGeneration = 0
     private var activeNavigation: WKNavigation?
+    private var documentLoadDeadline: Task<Void, Never>?
+    private var presentation: ObjectIdentifier?
     private var sceneActive = true
     private var appearanceDark: Bool?
     private var lastContent: ReaderWebContent?
@@ -134,13 +137,34 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     /// A new representable can adopt the same document after returning from the list.
     /// UIKit may clamp its retained offset during reparenting, so matching HTML is
     /// not evidence that this presentation has restored its reading position.
-    func beginPresentation() {
+    func beginPresentation(in container: UIView) {
+        presentation = ObjectIdentifier(container)
+        recovery.reset()
         trace("begin-presentation")
         flushPosition()
         canSave = false
         readerOwnsPosition = false
         restoreGeneration += 1
         documentKey = nil
+    }
+
+    func endPresentation(in container: UIView) {
+        guard presentation == ObjectIdentifier(container) else { return }
+        presentation = nil
+    }
+
+    func ownsPresentation(in container: UIView) -> Bool {
+        presentation == ObjectIdentifier(container)
+    }
+
+    func showsDocumentRetry(for id: String) -> Bool {
+        recovery.showsRetry && lastContent?.id == id
+    }
+
+    func retryDocument(for id: String) {
+        guard presentation != nil, let content = lastContent, content.id == id else { return }
+        recovery.reset()
+        apply(content, paneWidth: lastPaneWidth)
     }
 
     func setHeadHeight(_ height: Double) {
@@ -153,11 +177,13 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     func apply(_ content: ReaderWebContent, paneWidth: Double) {
         if lastContent?.dark != content.dark { trace("appearance-request-\(content.dark ? "dark" : "light")") }
+        if lastContent != content { recovery.reset() }
         lastContent = content
         if let findRequest, findRequest.articleID != content.id {
             clearFind(session: findRequest.session)
         }
         lastPaneWidth = paneWidth
+        if recovery.needsReload { recoverDocumentIfPossible(); return }
         // Never overlap native about:blank navigations. A warm-up's delayed policy callback can
         // otherwise consume the next load's one-shot initialDocument permission and cancel it.
         // Keep only the latest article/revalidation until the current template has finished.
@@ -205,14 +231,24 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             // UIKit owns the inset-aware reset below. A DOM scrollTo queued here can arrive
             // after that reset and move the first paragraph back underneath the native header.
             let keepDOMScroll = true
-            var script = "globalThis.myrssFind?.clear();document.documentElement.setAttribute('data-reader-owner','\(documentOwner)');"
+            let script = "globalThis.myrssFind?.clear();document.documentElement.setAttribute('data-reader-owner','\(documentOwner)');"
                 + ArticleHTML.swapScript(bodyHTML: body, lead: content.lead, headHeight: headHeight, keepScroll: keepDOMScroll)
                 + ";" + Self.installContentScripts
             let generation = restoreGeneration
-            let interaction = interactionGeneration
+            startDocumentLoadDeadline()
             web.evaluateJavaScript(script, in: nil, in: .defaultClient) { [weak self] result in
                 MainActor.assumeIsolated {
                     guard let self, generation == self.restoreGeneration else { return }
+                    if case .failure(let error) = result {
+                        // The termination delegate invalidates this document. The deadline
+                        // remains armed in case WebKit only reports the JavaScript failure.
+                        let nsError = error as NSError
+                        if nsError.domain == WKError.errorDomain,
+                           nsError.code == WKError.webContentProcessTerminated.rawValue { return }
+                        self.documentFailed()
+                        return
+                    }
+                    self.documentLoadDeadline?.cancel()
                     self.contentReady(generation: generation, saved: saved, keepScroll: refresh)
                 }
             }
@@ -259,6 +295,16 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         templateReady = false
         initialDocument = true
         activeNavigation = web.loadHTMLString(document.replacingOccurrences(of: "<html ", with: "<html data-reader-owner=\"\(documentOwner)\" "), baseURL: nil)
+        startDocumentLoadDeadline()
+    }
+
+    private func startDocumentLoadDeadline() {
+        documentLoadDeadline?.cancel()
+        documentLoadDeadline = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.documentFailed()
+        }
     }
 
     private func run(_ script: String) {
@@ -599,6 +645,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         sceneActive = active
         trace(active ? "scene-active" : background ? "scene-background" : "scene-inactive")
         if background { flushPosition() }
+        if active { recoverDocumentIfPossible() }
         if active, let content = lastContent, templateReady, appearanceDark != content.dark {
             run(ArticleHTML.appearanceScript(dark: content.dark))
             appearanceDark = content.dark
@@ -607,21 +654,43 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         trace("process-terminated")
-        guard let content = lastContent else { return }
+        documentFailed()
+    }
+
+    private func documentFailed() {
+        documentLoadDeadline?.cancel()
+        documentLoadDeadline = nil
+        activeNavigation = nil
         web.isHidden = true
         canSave = false
         readerOwnsPosition = false
+        restoreGeneration += 1
+        pendingRestore = nil
+        pendingSaved = nil
+        findReady = false
+        findGeneration += 1
+        initialDocument = false
         documentKey = nil
         templateReady = false
         loadedTemplate = nil
         queuedContent = nil
+        web.stopLoading()
+        if lastContent != nil { recovery.invalidate() }
+        recoverDocumentIfPossible()
+    }
+
+    private func recoverDocumentIfPossible() {
+        guard let content = lastContent,
+              recovery.takeAutomaticRetry(isVisible: presentation != nil, isActive: sceneActive) else { return }
         apply(content, paneWidth: lastPaneWidth)
     }
 
     // MARK: Navigation and images
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard navigation === activeNavigation else { return }
+        guard let navigation, navigation === activeNavigation else { return }
+        activeNavigation = nil
+        documentLoadDeadline?.cancel()
         trace("navigation-finished")
         templateReady = true
         if let (content, paneWidth) = queuedContent {
@@ -639,6 +708,14 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         run(ArticleHTML.headHeightScript(headHeight) + ";" + Self.installContentScripts)
         contentReady(generation: restoreGeneration, saved: pendingSaved ?? .known(nil))
         pendingSaved = nil
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        if let navigation, navigation === activeNavigation { documentFailed() }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        if let navigation, navigation === activeNavigation { documentFailed() }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,

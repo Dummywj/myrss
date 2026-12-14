@@ -27,6 +27,26 @@ func jobJSON(id: String = "job-1", status: String, poll: Int? = 2, type: String 
 @Suite("Library endpoints and state")
 @MainActor
 struct LibraryTests {
+    @Test func cancelledLoadDoesNotPublishCompleteSnapshotForSelectionValidation() async {
+        let gate = ArticleRequestGate()
+        let reads = RequestCounter()
+        let fixture = ArticleHTTPFixture { request in
+            if request.url?.path == "/api/v1/groups" { return json(200, testGroupsJSON) }
+            if reads.next() == 1 { await gate.wait() }
+            return json(200, "{\"items\":[\(subscriptionJSON())],\"next_cursor\":null}")
+        }
+        defer { fixture.close() }
+        let library = LibraryModel(client: fixture.client)
+        let first = Task { await library.load() }
+        await waitForArticleRequest { fixture.requests.count == 2 }
+        first.cancel()
+        await first.value
+        #expect(library.completeLoadRevision == nil && !library.isLoading)
+        await library.load()
+        await gate.release()
+        #expect(library.completeLoadRevision != nil && library.subscriptions.count == 1)
+    }
+
     @Test(arguments: [nil, false, true] as [Bool?])
     func managedFlagDefaultsAndSurvivesSnapshotEncoding(managed: Bool?) throws {
         let groupFields = managed.map { #","managed":\#($0)"# } ?? ""

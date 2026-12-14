@@ -19,6 +19,7 @@ public struct APIRequest: Sendable {
     /// Set only for OPML import. Reused across network retries.
     public var idempotencyKey: String?
     public var timeoutInterval: TimeInterval?
+    var resourceTimeout: Duration?
     public var authenticated: Bool
 
     public init(
@@ -258,7 +259,8 @@ public final class APIClient: Sendable {
             try await requests.check(authenticated: request.authenticated)
             do {
                 try Task.checkCancellation()
-                let (data, response) = try await session.data(for: urlRequest, delegate: EndpointRedirectGuard(endpoint: endpoint))
+                let (data, response) = try await data(for: urlRequest, resourceTimeout: request.resourceTimeout)
+                try Task.checkCancellation()
                 guard let http = response as? HTTPURLResponse else {
                     throw APIError.transport("非 HTTP 响应")
                 }
@@ -280,7 +282,14 @@ public final class APIClient: Sendable {
                 throw APIError.cancelled
             } catch let error as URLError {
                 let mapped = APIError.from(urlError: error)
-                guard mapped.isTransient, request.isRetrySafe, attempt < maxNetworkRetries else { throw mapped }
+                if Task.isCancelled { throw APIError.cancelled }
+                switch error.code {
+                case .networkConnectionLost, .timedOut, .notConnectedToInternet,
+                     .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
+                    guard request.isRetrySafe, attempt < maxNetworkRetries else { throw mapped }
+                default:
+                    throw mapped
+                }
             } catch {
                 throw APIError.transport(error.localizedDescription)
             }
@@ -290,6 +299,21 @@ public final class APIClient: Sendable {
             } catch {
                 throw APIError.cancelled
             }
+        }
+    }
+
+    private func data(for request: URLRequest, resourceTimeout: Duration?) async throws -> (Data, URLResponse) {
+        let delegate = EndpointRedirectGuard(endpoint: endpoint)
+        guard let resourceTimeout else { return try await session.data(for: request, delegate: delegate) }
+        // A per-request deadline bounds article reads even if a server keeps sending bytes.
+        return try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
+            group.addTask { try await self.session.data(for: request, delegate: delegate) }
+            group.addTask {
+                try await Task.sleep(for: resourceTimeout)
+                throw APIError.timedOut
+            }
+            defer { group.cancelAll() }
+            return try await group.next()!
         }
     }
 

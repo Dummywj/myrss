@@ -471,6 +471,90 @@ struct OfflineCacheTests {
         #expect(await fixture.store.loadOutbox().isEmpty)
     }
 
+    @Test func refreshPublishesWhileOutboxIsStalledAndKeepsOptimisticUnreadMembership() async throws {
+        let releasePatch = ArticleRequestGate()
+        let fixture = OfflineFixture { request in
+            if request.httpMethod == "PATCH" {
+                await releasePatch.wait()
+                return json(200, articleStateJSON(read: true))
+            }
+            return json(200, articlePage([offlineArticle("a1"), offlineArticle("new")], cursor: "more"))
+        }
+        defer { fixture.close() }
+        await fixture.store.saveArticleIndex(OfflineArticleIndex(articles: [try decodedArticle(offlineArticle("a1"))]))
+        await fixture.store.enqueueMutation(articleId: "a1", patch: ArticleStatePatch(isRead: true))
+        fixture.client.requests.isOnline = false
+        await fixture.articles.hydrateFromOfflineStore()
+        await fixture.articles.setFilter(ArticleFilter(unreadOnly: true))
+        fixture.client.requests.isOnline = true
+
+        let canceledRefresh = Task { await fixture.articles.reload() }
+        await waitForArticleRequest { fixture.requests.count == 1 }
+        canceledRefresh.cancel()
+        let refresh = Task { await fixture.articles.reload() }
+        await waitForArticleRequest(timeout: .seconds(3)) { fixture.articles.nextCursor == "more" }
+        #expect(fixture.articles.articles.map(\.id) == ["new"])
+        #expect(fixture.articles.knownArticles["a1"]?.isRead == true)
+        #expect(fixture.articles.pendingMutationCount == 1)
+        #expect(await fixture.store.loadOutbox().count == 1)
+        #expect(fixture.requests.map(\.httpMethod) == ["PATCH", "GET"])
+
+        await releasePatch.release()
+        await refresh.value
+        await canceledRefresh.value
+        await waitForArticleRequest { !fixture.articles.isSyncingPendingMutations }
+        #expect(await fixture.store.loadOutbox().isEmpty)
+        #expect(fixture.articles.articles.map(\.id) == ["new"])
+        #expect(fixture.articles.knownArticles["a1"]?.isRead == true)
+    }
+
+    @Test func foregroundReadCanPublishAfterReplayBudgetAndRejectsStatePredatingConfirmation() async throws {
+        let releasePatch = ArticleRequestGate()
+        let releasePage = ArticleRequestGate()
+        let fixture = OfflineFixture { request in
+            switch request.url!.path {
+            case "/health/live", "/health/ready": return json(200, #"{"status":"ok"}"#)
+            case "/api/v1/me": return json(200, #"{"id":"test-user"}"#)
+            case "/api/v1/articles/a1/state":
+                await releasePatch.wait()
+                return json(200, articleStateJSON(read: false, starred: true))
+            case "/api/v1/articles":
+                await releasePage.wait()
+                return json(200, articlePage([offlineArticle("server-star", starred: true)]))
+            case "/api/v1/groups": return json(200, testGroupsJSON)
+            case "/api/v1/subscriptions": return json(200, articlePage([subscriptionJSON()]))
+            default: return json(200, articlePage([]))
+            }
+        }
+        defer { fixture.close() }
+        let session = fixture.session
+        let connection = ConnectionModel(tokenStore: InMemoryTokenStore(), defaults: fixture.defaults, makeSession: { session })
+        #expect(await connection.save(serverURL: "https://rss.test", token: "test-token"))
+        let client = try #require(connection.client)
+        let library = LibraryModel(client: client)
+        let articles = ArticlesModel(client: client, library: library, offlineStore: fixture.store, initialScope: .starred)
+        let recovery = RecoveryModel(connection: connection, library: library, articles: articles,
+                                     jobs: JobsModel(client: client, library: library), monitor: nil)
+        defer { recovery.stop() }
+        await fixture.store.saveArticleIndex(OfflineArticleIndex(articles: [try decodedArticle(offlineArticle("a1"))]))
+        await fixture.store.enqueueMutation(articleId: "a1", patch: ArticleStatePatch(isStarred: true))
+        await articles.hydrateFromOfflineStore()
+        recovery.setActive(true)
+
+        await waitForArticleRequest(timeout: .seconds(3)) {
+            fixture.requests.contains { $0.url?.path == "/api/v1/articles" }
+        }
+        #expect(articles.pendingMutationCount == 1)
+        #expect(fixture.requests.filter { $0.httpMethod == "PATCH" }.count == 1)
+        await releasePatch.release()
+        await waitForArticleRequest { !articles.isSyncingPendingMutations }
+        #expect(await fixture.store.loadOutbox().isEmpty)
+        await releasePage.release()
+        await recovery.waitForRecovery()
+        #expect(Set(articles.articles.map(\.id)) == ["a1", "server-star"])
+        #expect(articles.knownArticles["a1"]?.isStarred == true)
+    }
+
     @Test func unauthorizedReplayClearsMemoryAndLeavesDiskOutbox() async throws {
         let fixture = OfflineFixture { _ in json(401, "{}") }
         defer { fixture.close() }
