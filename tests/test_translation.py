@@ -4,9 +4,11 @@ import re
 import pytest
 from sqlalchemy import select
 
+from myrss.config import Settings
 from myrss.models import Article, Feed, Subscription, TranslationRun
 from myrss.service import refresh_job
 from myrss.translation import (
+    active_translation_model,
     detail_translation,
     english,
     run_translation,
@@ -19,6 +21,21 @@ from myrss.worker import claim_task, execute_task
 
 BODY = 'The researchers explain how the new system works and why the results matter. '
 HTML = f'<h2>Research results</h2><p>{BODY}<a href="/more">Read more</a></p>'
+
+
+@pytest.mark.parametrize(("backend", "anthropic_model", "expected"), [
+    ("openai", None, "configured-openai"),
+    ("deepseek", None, "configured-deepseek"),
+    ("haiku", None, "claude-haiku-5-5"),
+    ("haiku", "configured-anthropic", "configured-anthropic"),
+])
+def test_active_translation_model(monkeypatch, backend, anthropic_model, expected):
+    config = Settings(
+        _env_file=None, translation_backend=backend, openai_model="configured-openai",
+        deepseek_model="configured-deepseek", claude_model="haiku", anthropic_model=anthropic_model,
+    )
+    monkeypatch.setattr("myrss.translation.settings", lambda: config)
+    assert active_translation_model() == expected
 
 
 @pytest.mark.parametrize("name", ["TITLE_PROMPT", "SUMMARY_PROMPT", "SYSTEM_PROMPT"])
@@ -120,6 +137,7 @@ def test_cache_budget_content_invalidation_and_retry(db, monkeypatch):
     run_translation('slot', 1, key='fake')
     db.refresh(article)
     assert article.translation['status'] == 'pending'
+    assert article.translation['model'] == active_translation_model()
     assert len(calls) == 1
     assert run_translation('next-slot', 1, key='fake')['done'] == 1
     assert len(calls) == 2
@@ -359,6 +377,20 @@ def test_detail_full_body_status_and_stale_geometry(client, auth, db, monkeypatc
     db.commit()
     stale = client.get('/api/v1/articles/' + article.id, headers=auth).json()
     assert stale['content_html_zh'] is None and stale['translation'] is None
+
+
+@pytest.mark.parametrize("cached_model", ["previous-translation-model", None])
+def test_article_detail_returns_cached_translation_model(
+    client, auth, db, translated_article, cached_model,
+):
+    if cached_model is not None:
+        translated_article.translation = {**translated_article.translation, "model": cached_model}
+        db.commit()
+    assert detail_translation(translated_article)["translation"]["model"] == cached_model
+
+    response = client.get(f"/api/v1/articles/{translated_article.id}", headers=auth)
+    assert response.status_code == 200
+    assert response.json()["translation"]["model"] == cached_model
 
 
 def test_provider_usage_releases_unused_reservation(db, monkeypatch):
@@ -657,7 +689,7 @@ def test_haiku_refusal_is_an_error_not_a_translation(monkeypatch):
 
 
 @pytest.mark.parametrize("entry_point", ["run", "one"])
-def test_document_entry_points_supply_feed_title(db, monkeypatch, entry_point):
+def test_document_entry_points_store_model_and_supply_feed_title(db, monkeypatch, entry_point):
     from myrss import translation
 
     article = make_article(db)
@@ -666,9 +698,14 @@ def test_document_entry_points_supply_feed_title(db, monkeypatch, entry_point):
     calls = []
 
     def document(blocks, key, title, sender=None, *, feed_name=""):
+        db.refresh(article)
+        assert article.translation["status"] == "pending"
+        assert article.translation["model"] == "configured-openai"
         calls.append(feed_name)
         return translated_rows(blocks)
 
+    config = Settings(_env_file=None, translation_backend="openai", openai_model="configured-openai")
+    monkeypatch.setattr(translation, "settings", lambda: config)
     monkeypatch.setattr(translation, "ensure_title", lambda *args: "done")
     monkeypatch.setattr(translation, "translate_document", document)
     if entry_point == "run":
@@ -676,6 +713,9 @@ def test_document_entry_points_supply_feed_title(db, monkeypatch, entry_point):
     else:
         assert translation.translate_one(article.id, "fake", sender=fake_sender) == "done"
     assert calls == ["SemiAnalysis"]
+    db.refresh(article)
+    assert article.translation["status"] == "done"
+    assert article.translation["model"] == "configured-openai"
 
 
 def _two_batch_blocks():
