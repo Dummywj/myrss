@@ -17,6 +17,7 @@ struct ReaderWebContent: Equatable {
 @MainActor
 final class ImageSchemeHandler: NSObject, WKURLSchemeHandler {
     var client: APIClient?
+    var didServe: ((String, Data) -> Void)?
     private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
 
     func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
@@ -30,6 +31,7 @@ final class ImageSchemeHandler: NSObject, WKURLSchemeHandler {
                 }
                 let (data, mime) = try await client.imageData(for: source)
                 guard !Task.isCancelled else { return }
+                self?.didServe?(source, data)
                 urlSchemeTask.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil))
                 urlSchemeTask.didReceive(data)
                 urlSchemeTask.didFinish()
@@ -54,12 +56,16 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     let web: WKWebView
     let scroll = ReaderScrollState()
     let recovery = ReaderDocumentRecovery()
-    var client: APIClient? { didSet { imageHandler.client = client } }
+    var client: APIClient? {
+        didSet {
+            if oldValue !== client { transitionImages.removeAllObjects() }
+            imageHandler.client = client
+        }
+    }
     /// Registered on the configuration before the web view exists: WebKit copies the configuration at creation.
     private let imageHandler = ImageSchemeHandler()
     var open: (URL) -> Void = { _ in }
     var onScroll: (Double, Double?) -> Void = { _, _ in }
-    var onImage: (String) -> Void = { _ in }
     var onImageFeedback: (String) -> Void = { _ in }
     var onPositionSaved: ((String, ReadingPosition) -> Void)?
     var onPositionFlush: ((String, ReadingPosition) async -> Void)?
@@ -96,6 +102,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var restoreRetryCount = 0
     private var restoreRetrying = false
     private var contextImageSource: String?
+    private let transitionImages = NSCache<NSString, NSData>()
+    private var lightbox: ImageZoomView?
     private let imageContextMenu = ReaderImageContextMenu()
     private var offsetObservation: NSKeyValueObservation?
 
@@ -115,7 +123,12 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         imageContextMenu.attach(to: view, contentController: configuration.userContentController)
         imageContextMenu.client = { [weak self] in self?.client }
         imageContextMenu.feedback = { [weak self] in self?.onImageFeedback($0) }
-        imageContextMenu.zoom = { [weak self] in self?.onImage($0) }
+        imageContextMenu.zoom = { [weak self] in self?.showImage($0) }
+        transitionImages.totalCostLimit = 24 * 1024 * 1024
+        transitionImages.countLimit = 32
+        imageHandler.didServe = { [weak self] source, data in
+            self?.transitionImages.setObject(data as NSData, forKey: source as NSString, cost: data.count)
+        }
         view.allowsBackForwardNavigationGestures = false
         observeScrolling()
         configuration.userContentController.add(self, contentWorld: .defaultClient, name: "readerImage")
@@ -138,6 +151,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     /// UIKit may clamp its retained offset during reparenting, so matching HTML is
     /// not evidence that this presentation has restored its reading position.
     func beginPresentation(in container: UIView) {
+        lightbox?.cancel()
         presentation = ObjectIdentifier(container)
         recovery.reset()
         trace("begin-presentation")
@@ -150,6 +164,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     func endPresentation(in container: UIView) {
         guard presentation == ObjectIdentifier(container) else { return }
+        lightbox?.cancel()
         presentation = nil
     }
 
@@ -217,6 +232,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         pendingRestore = nil
         restoreRetryCount = 0
         restoreRetrying = false
+        if articleID != lightbox?.articleID { lightbox?.cancel() }
         documentOwner = UUID().uuidString
         let final = ImageVariants.finalWidth(paneWidth: paneWidth)
         let body = ArticleHTML.proxyImages(in: ArticleHTML.readerBody(html: content.html), baseURL: content.baseURL,
@@ -280,7 +296,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     private static var installContentScripts: String {
         let scripts = ArticleHTML.imageUpgradeScript + ";" + ReaderImageInteraction.install
-        return scripts + ReaderImageInteraction.normalizeImageLinks + ReaderImageInteraction.useNativeImageMenus
+        return scripts + ReaderImageInteraction.normalizeImageLinks + ReaderImageInteraction.useNativeImageMenus + ReaderImageTap.install
     }
     private var pendingSaved: SavedPosition?
 
@@ -608,7 +624,72 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        if message.name == "readerImage", let source = message.body as? String { onImage(source) }
+        guard message.name == "readerImage", message.frameInfo.isMainFrame,
+              let body = message.body as? [String: Any], let source = body["source"] as? String,
+              body["owner"] as? String == documentOwner else { return }
+        showImage(source, tap: ReaderImageTap(body))
+    }
+
+    private func showImage(_ source: String, tap: ReaderImageTap? = nil) {
+        guard lightbox == nil, presentation != nil, let articleID,
+              let window = web.window, let root = window.rootViewController?.view, let container = root.superview,
+              let resolved = ReaderImageActions.resolveSource(source) else { return }
+        let painted = tap?.paintedSource.flatMap(ReaderImageActions.resolveSource)
+        let variant = painted?.fallbackVariantSource ?? resolved.fallbackVariantSource
+        let paintedKey = painted.map { $0.fallbackVariantSource ?? $0.canonicalSource }
+        let data = transitionImages.object(forKey: (paintedKey ?? variant ?? resolved.canonicalSource) as NSString)
+        let preview = data.flatMap { UIImage(data: $0 as Data) }
+        let geometry = tap.flatMap { imageGeometry($0, in: window) }
+        let owner = documentOwner
+        let overlay = ImageZoomView(articleID: articleID, source: resolved.canonicalSource, variant: variant,
+                                    client: client, preview: preview, imageSize: tap?.imageSize,
+                                    frame: container.convert(window.bounds, from: window))
+        lightbox = overlay
+        overlay.onClose = { [weak self] in self?.lightbox = nil }
+        overlay.resolveDestination = { [weak self, weak window] complete in
+            guard let self, let window, let token = tap?.token,
+                  self.documentOwner == owner, self.web.window === window else { complete(nil); return }
+            self.web.callAsyncJavaScript(
+                "return window.__myrssMeasureTappedImage?.(token);", arguments: ["token": token],
+                in: nil, in: .defaultClient
+            ) { [weak self, weak window] result in
+                guard let self, let window, self.documentOwner == owner, self.web.window === window,
+                      let body = (try? result.get()) as? [String: Any], let tap = ReaderImageTap(body) else {
+                    complete(nil)
+                    return
+                }
+                complete(self.imageGeometry(tap, in: window))
+            }
+        }
+
+        // WebKit can paint formats that UIImage cannot decode. Capture the painted IMG
+        // when its entire box is available, with a bounded wait in the overlay.
+        if preview == nil, let geometry, geometry.clip.contains(geometry.image) {
+            let config = WKSnapshotConfiguration()
+            config.rect = web.convert(geometry.image, from: window)
+            let offset = web.scrollView.contentOffset
+            web.takeSnapshot(with: config) { [weak self, weak overlay] image, _ in
+                guard let self, self.documentOwner == owner, self.web.scrollView.contentOffset == offset else { return }
+                overlay?.useSnapshot(image, source: geometry)
+            }
+            overlay.present(above: root, in: container, source: geometry, awaitingSnapshot: true)
+        } else {
+            overlay.present(above: root, in: container, source: geometry, awaitingSnapshot: false)
+        }
+    }
+
+    private func imageGeometry(_ tap: ReaderImageTap, in window: UIWindow) -> ImageZoomSource? {
+        let scroll = web.scrollView
+        guard !web.isHidden, tap.imageSize != nil,
+              let local = ReaderImageTransitionGeometry.webViewRect(
+                imageRect: tap.rect, visualPageOrigin: tap.visualPageOrigin, visualOffset: tap.visualOffset,
+                contentOffset: scroll.contentOffset, scale: scroll.zoomScale
+              ) else { return nil }
+        let image = web.convert(local, to: window)
+        let viewport = web.convert(web.bounds.inset(by: scroll.adjustedContentInset), to: window)
+        guard let clip = ReaderImageTransitionGeometry.visibleClip(for: image, in: viewport, window: window.bounds)
+        else { return nil }
+        return ImageZoomSource(image: image, clip: clip)
     }
 
     private func activeImageSource(completion: @escaping (String?) -> Void) {
@@ -637,7 +718,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     func webView(_ webView: WKWebView, contextMenuForElement elementInfo: WKContextMenuElementInfo,
                  willCommitWithAnimator animator: UIContextMenuInteractionCommitAnimating) {
         guard let source = contextImageSource else { return }
-        animator.addCompletion { [weak self] in self?.onImage(source) }
+        animator.addCompletion { [weak self] in self?.showImage(source) }
     }
 
     /// Scene activation is deliberately observational: the live document already owns its position.

@@ -55,6 +55,41 @@ final class ReaderImageActionsUITests: XCTestCase {
         XCTAssertTrue(zoom.waitForNonExistence(timeout: 5))
     }
 
+    @MainActor func testLightboxGesturesAndFullWindowHitTesting() {
+        let app = launchApp()
+        let inline = app.webViews.images["Fixture unlinked image"]
+        assertLoaded(inline)
+        let zoom = app.webViews.images["完整图片"]
+        let close = app.buttons["关闭"]
+        let window = app.windows.firstMatch
+        let backdrop = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12))
+
+        inline.tap()
+        assertLoaded(zoom)
+        XCTAssertEqual(zoom.frame.width, window.frame.width, accuracy: 2)
+        XCTAssertEqual(zoom.frame.midY, window.frame.midY, accuracy: 2)
+        zoom.doubleTap()
+        XCTAssertTrue(close.exists)
+        zoom.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+
+        inline.tap()
+        assertLoaded(zoom)
+        backdrop.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+
+        inline.tap()
+        assertLoaded(zoom)
+        let start = zoom.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 175)))
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+
+        inline.tap()
+        assertLoaded(zoom)
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+    }
+
     @MainActor private func launchApp() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
