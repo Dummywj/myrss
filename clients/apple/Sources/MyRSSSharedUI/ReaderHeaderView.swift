@@ -53,17 +53,19 @@ package struct ReaderHeaderView: View {
     package let model: Model
     package let layout: ReaderLayout
     package let titleSize: Double
+    private let translationModel: String?
     package var onRead: () -> Void = {}
     package var onStar: () -> Void = {}
     package var onOpen: () -> Void = {}
     package var onTranslate: () -> Void = {}
 
-    package init(model: Model, layout: ReaderLayout, titleSize: Double,
+    package init(model: Model, layout: ReaderLayout, titleSize: Double, translationModel: String? = nil,
                  onRead: @escaping () -> Void = {}, onStar: @escaping () -> Void = {},
                  onOpen: @escaping () -> Void = {}, onTranslate: @escaping () -> Void = {}) {
         self.model = model
         self.layout = layout
         self.titleSize = titleSize
+        self.translationModel = translationModel
         self.onRead = onRead
         self.onStar = onStar
         self.onOpen = onOpen
@@ -83,7 +85,7 @@ package struct ReaderHeaderView: View {
                 .allowsHitTesting(false)
                 #endif
             HStack(spacing: 8) {
-                Text(model.meta).lineLimit(2)
+                byline
                     #if os(macOS)
                     .textSelection(.enabled)
                     #endif
@@ -104,6 +106,15 @@ package struct ReaderHeaderView: View {
         .frame(width: layout.width, alignment: .leading)
         .padding(.leading, layout.leading)
         .padding(.top, 14).padding(.bottom, 26)
+    }
+
+    @ViewBuilder private var byline: some View {
+        if let translationModel {
+            let text = model.meta.isEmpty ? translationModel : "\(model.meta) · \(translationModel)"
+            Text(verbatim: text).lineLimit(1).truncationMode(.middle)
+        } else {
+            Text(model.meta).lineLimit(2)
+        }
     }
 
     @ViewBuilder private var buttons: some View {
