@@ -40,6 +40,9 @@ public final class ArticlesModel {
     }
     @ObservationIgnored private var filters: [ArticleFilter: CachedFilter] = [:]
     @ObservationIgnored private var detailUsage: [String: UInt64] = [:]
+    @ObservationIgnored private var detailWarmup: (id: String, task: Task<Void, Never>)?
+    @ObservationIgnored private var attemptedWarmups: [String] = []
+    @ObservationIgnored private var prefetchedAt: [String: Date] = [:]
     @ObservationIgnored var detailRequests: [String: UUID] = [:]
     @ObservationIgnored private var usage: UInt64 = 0
     @ObservationIgnored private let cacheLifetime: TimeInterval
@@ -136,15 +139,21 @@ public final class ArticlesModel {
 
     private func mergeRemotePositions(from articles: [Article]) async {
         guard let positions else { return }
+        let candidates = articles.compactMap { article -> (String, ReadingPosition)? in
+            guard let remote = article.readingPosition else { return nil }
+            if case .loaded(let local?) = positions.cachedPosition(for: article.id), local.savedAt >= remote.savedAt { return nil }
+            return (article.id, remote)
+        }
+        guard !candidates.isEmpty else { return }
+        let revision = cacheRevision
         let pending = await offlineStore?.loadPositionOutbox() ?? []
+        guard cacheRevision == revision, !Task.isCancelled else { return }
         let pendingByID = Dictionary(pending.map { ($0.articleId, $0.position) }, uniquingKeysWith: { first, last in
             first.savedAt >= last.savedAt ? first : last
         })
-        let remote = articles.compactMap { article -> (String, ReadingPosition)? in
-            guard let position = article.readingPosition, pendingByID[article.id]?.savedAt ?? .distantPast < position.savedAt else { return nil }
-            return (article.id, position)
-        }
-        await positions.mergeRemote(remote)
+        await positions.mergeRemote(candidates.filter { id, position in
+            pendingByID[id]?.savedAt ?? .distantPast < position.savedAt
+        })
     }
 
     public func ingestOfflineIndex(_ articles: [Article]) {
@@ -219,6 +228,7 @@ public final class ArticlesModel {
         guard !Task.isCancelled else { return }
         preferences?.unreadOnly = newFilter.unreadOnly
         if filter != newFilter {
+            cancelDetailWarmup()
             cancelLoading()
             filter = newFilter
             let cached = filters[newFilter]
@@ -251,11 +261,8 @@ public final class ArticlesModel {
         // Automatic list freshness on foreground must not restart the live reader.
         // Explicit refresh still invalidates details (including completed translations).
         if invalidateDetails {
-            detailRevision = UUID()
-            details = [:]
-            detailUsage = [:]
-            refreshedDetails = []
-            detailRequests = [:]
+            client.detailReads.markReadsBeforeRefresh()
+            invalidateArticleDetails()
         }
         await startPage(cursor: nil, syncPending: invalidateDetails)
     }
@@ -264,13 +271,13 @@ public final class ArticlesModel {
     public func clearCaches() {
         cancelLoading()
         cacheRevision = UUID()
-        detailRevision = UUID()
+        client.detailReads.cancelAll()
+        invalidateArticleDetails()
         for task in writes.values { task.cancel() }
         outboxSync?.cancel()
         pending = [:]
         for id in Array(knownArticles.keys) { render(id: id) }
-        filters = [:]; details = [:]; detailUsage = [:]; refreshedDetails = []
-        detailRequests = [:]
+        filters = [:]
         offlineIndexArticles = []
         outboxFilterIDs = []
         ids = []; knownArticles = [:]; confirmed = [:]
@@ -279,6 +286,77 @@ public final class ArticlesModel {
         invalidatedPagination = []
         nextCursor = nil; hasLoaded = false; message = nil; retryAt = nil
         failedFirstPage = false
+    }
+
+    private func invalidateArticleDetails() {
+        cancelDetailWarmup()
+        detailRevision = UUID()
+        details = [:]
+        detailUsage = [:]
+        refreshedDetails = []
+        detailRequests = [:]
+        attemptedWarmups = []
+        prefetchedAt = [:]
+    }
+
+    func cancelDetailWarmup(except id: String? = nil) {
+        guard let warmup = detailWarmup, warmup.id != id else { return }
+        warmup.task.cancel()
+        detailWarmup = nil
+    }
+
+    /// One prediction at a time: the top row before selection, then the next row after a reader opens.
+    /// Wait for foreground work to settle, and use speculative HTTP only on a local miss.
+    package func scheduleDetailWarmup(after selectedID: String? = nil) {
+        guard let disk = client.articleCache, client.requests.canRequest, detailWarmup == nil else { return }
+        let ordered = articles
+        let candidate: Article?
+        if let selectedID {
+            guard let index = ordered.firstIndex(where: { $0.id == selectedID }) else { return }
+            candidate = ordered.dropFirst(index + 1).first
+        } else {
+            candidate = ordered.first
+        }
+        guard let id = candidate?.id, details[id] == nil, detailRequests[id] == nil,
+              !attemptedWarmups.contains(id) else { return }
+        let task = Task(priority: .utility) { [weak self] in
+            guard let self else { return }
+            defer {
+                if !Task.isCancelled { self.detailWarmup = nil }
+            }
+            do {
+                try await Task.sleep(for: .milliseconds(350))
+                guard self.client.requests.canRequest, self.detailRequests.isEmpty, !self.isLoading,
+                      self.details[id] == nil else { return }
+                if let stored = await disk.load(id: id) {
+                    guard !Task.isCancelled, self.details[id] == nil else { return }
+                    self.cacheStoredDetail(stored.detail, preserveListMetadata: true)
+                    return
+                }
+                guard !Task.isCancelled, self.client.requests.canRequest,
+                      self.detailRequests.isEmpty, self.details[id] == nil else { return }
+                if self.attemptedWarmups.count == 32 { self.attemptedWarmups.removeFirst() }
+                self.attemptedWarmups.append(id)
+                let (detail, raw) = try await self.client.readerArticleWithRaw(id: id)
+                guard !Task.isCancelled, self.detailRequests[id] == nil, self.details[id] == nil else { return }
+                await self.ingestReadingPositions([detail.article])
+                guard !Task.isCancelled, self.detailRequests[id] == nil, self.details[id] == nil else { return }
+                self.cacheStoredDetail(detail, preserveListMetadata: true)
+                if detail.translation?.status == .done {
+                    self.prefetchedAt[id] = self.now()
+                }
+                await disk.save(raw: raw, detail: detail)
+            } catch {
+                // Speculation has no reader error state. RequestControl still handles 401/429.
+            }
+        }
+        detailWarmup = (id, task)
+    }
+
+    func acceptRecentPrefetch(id: String) -> Bool {
+        guard let date = prefetchedAt.removeValue(forKey: id), now().timeIntervalSince(date) < cacheLifetime else { return false }
+        refreshedDetails.insert(id)
+        return true
     }
 
     func detail(for id: String) -> ArticleDetail? { details[id] }
@@ -297,13 +375,14 @@ public final class ArticlesModel {
         }
         let cacheRevision = self.cacheRevision
         let detailRevision = self.detailRevision
+        let filter = self.filter
         let warmUp = Task(priority: .utility) { [weak self, detailCacheLimit] in
             for id in candidates.prefix(detailCacheLimit) {
                 guard let self, !Task.isCancelled, self.cacheRevision == cacheRevision,
-                      self.detailRevision == detailRevision else { return }
+                      self.detailRevision == detailRevision, self.filter == filter else { return }
                 guard self.details[id] == nil, let stored = await disk.load(id: id) else { continue }
                 guard !Task.isCancelled, self.cacheRevision == cacheRevision,
-                      self.detailRevision == detailRevision else { return }
+                      self.detailRevision == detailRevision, self.filter == filter else { return }
                 if self.details[id] == nil { self.cacheStoredDetail(stored.detail, preserveListMetadata: true) }
             }
         }
@@ -336,9 +415,9 @@ public final class ArticlesModel {
         return detail
     }
 
-    func cacheDetail(_ detail: ArticleDetail, stateRevision: UUID?) {
+    func cacheDetail(_ detail: ArticleDetail, stateRevision: UUID?, mergePosition: Bool = true) {
         ingest(detail.article, stateRevision: stateRevision)
-        if detail.article.readingPosition != nil {
+        if mergePosition, detail.article.readingPosition != nil {
             Task { await self.mergeRemotePositions(from: [detail.article]) }
         }
         var value = detail
@@ -354,6 +433,7 @@ public final class ArticlesModel {
         if details.count > detailCacheLimit, let oldest = detailUsage.min(by: { $0.value < $1.value })?.key {
             details[oldest] = nil
             detailUsage[oldest] = nil
+            prefetchedAt[oldest] = nil
         }
     }
 
@@ -615,7 +695,7 @@ public final class ArticlesModel {
                 // A lost response may follow a committed write. Reconcile before the next queued write.
                 if Self.needsReconciliation(error) {
                     do {
-                        let detail = try await client.article(id: id)
+                        let detail = try await client.reconcileArticle(id: id)
                         guard self.cacheRevision == cacheRevision, !Task.isCancelled else { return false }
                         if confirmed[id]?.isRead != detail.article.isRead { invalidateReadOrderPagination() }
                         confirmed[id] = detail.article

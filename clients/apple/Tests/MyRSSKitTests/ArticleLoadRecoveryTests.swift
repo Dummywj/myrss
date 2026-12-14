@@ -100,7 +100,7 @@ struct ArticleLoadRecoveryTests {
         #expect(!model.isLoading)
     }
 
-    @Test func olderReaderForSameArticleCannotPublishAfterReplacement() async {
+    @Test func newerReaderJoinsInFlightDetailAndReceivesItsBody() async {
         let releaseResponse = ArticleRequestGate()
         let reads = RequestCounter()
         let http = ArticleHTTPFixture { _ in
@@ -116,10 +116,13 @@ struct ArticleLoadRecoveryTests {
         let newer = ArticleDetailModel(id: "a1", articles: articles)
         let oldLoad = Task { await previous.load() }
         await waitForArticleRequest { http.requests.count == 1 }
-        await newer.load()
+        let replacement = Task { await newer.load() }
+        await waitForArticleRequest { articles.client.detailReads.waiterCount(for: "a1") == 2 }
         await releaseResponse.release()
+        await replacement.value
         await oldLoad.value
-        #expect(newer.detail?.article.title == "newer")
+        #expect(http.requests.count == 1)
+        #expect(newer.detail?.article.title == "older")
         #expect(!previous.isLoading && articles.detailRequests.isEmpty)
     }
 

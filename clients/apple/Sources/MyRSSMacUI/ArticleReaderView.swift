@@ -232,6 +232,7 @@ struct ArticleReaderView: View {
             guard !Task.isCancelled else { return }
             model.cancelLoading()
             await model.load()
+            if !Task.isCancelled, model.detail != nil { model.articles.scheduleDetailWarmup(after: model.id) }
         }
         .onDisappear {
             closeFind()

@@ -36,8 +36,9 @@ public final class ArticleDetailModel {
             return
         }
         let showingMemory = articles.cachedDetail(for: id) != nil
+        articles.cancelDetailWarmup(except: id)
         if showingMemory && (articles.client.articleCache == nil || !articles.client.requests.isOnline ||
-                             articles.refreshedDetails.contains(id)) { return }
+                             articles.refreshedDetails.contains(id) || articles.acceptRecentPrefetch(id: id)) { return }
         let currentRevision = revision
         let cacheRevision = articles.cacheRevision
         let detailRevision = articles.detailRevision
@@ -73,15 +74,15 @@ public final class ArticleDetailModel {
                 return
             }
             do {
-                let (loaded, raw) = try await self.articles.client.articleWithRaw(id: self.id, resourceTimeout: .seconds(20))
+                let (loaded, raw) = try await self.articles.client.readerArticleWithRaw(id: self.id)
                 guard current(self) else { return }
                 await self.articles.ingestReadingPositions([loaded.article])
                 guard current(self) else { return }
-                if let disk = self.articles.client.articleCache { await disk.save(raw: raw, detail: loaded) }
-                guard current(self) else { return }
                 self.articles.refreshedDetails.insert(self.id)
-                self.articles.cacheDetail(loaded, stateRevision: stateRevision)
+                self.articles.cacheDetail(loaded, stateRevision: stateRevision, mergePosition: false)
                 self.retryAt = nil
+                // Publish before the disk actor updates the offline cache and its LRU index.
+                if let disk = self.articles.client.articleCache { await disk.save(raw: raw, detail: loaded) }
             } catch {
                 guard current(self) else { return }
                 self.retryAt = ArticlesModel.retryDate(error)

@@ -111,6 +111,7 @@ public final class RecoveryModel {
         task = nil
         isRecovering = false
         articles.cancelLoading()
+        articles.cancelDetailWarmup()
         articles.cancelPendingMutationSync()
         offlineCache?.cancelSync()
         jobs.setPollingAllowed(false)

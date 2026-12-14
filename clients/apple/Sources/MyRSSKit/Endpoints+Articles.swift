@@ -89,19 +89,38 @@ extension APIClient {
     }
 
     public func article(id: String) async throws -> ArticleDetail {
-        try await send(APIRequest(.get, "/api/v1/articles/\(id)"))
+        try await articleWithRaw(id: id).0
     }
 
     /// The decoded detail with the raw response, which is what the disk cache stores.
     public func articleWithRaw(id: String) async throws -> (ArticleDetail, Data) {
-        try await articleWithRaw(id: id, resourceTimeout: nil)
+        try await loadArticle(id: id)
     }
 
-    func articleWithRaw(id: String, resourceTimeout: Duration?) async throws -> (ArticleDetail, Data) {
-        var request = APIRequest(.get, "/api/v1/articles/\(id)")
-        request.resourceTimeout = resourceTimeout
-        let response = try await send(request)
-        return (try Self.decode(ArticleDetail.self, from: response.data), response.data)
+    func readerArticleWithRaw(id: String, timeout: Duration = .seconds(20)) async throws -> (ArticleDetail, Data) {
+        // A reader deadline applies to its waiter. An offline download sharing the GET can continue.
+        return try await withThrowingTaskGroup(of: ArticleDetailReads.Value.self) { group in
+            group.addTask { try await self.loadArticle(id: id, requiresCurrent: true) }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw APIError.timedOut
+            }
+            defer { group.cancelAll() }
+            return try await group.next()!
+        }
+    }
+
+    /// A lost PATCH response needs a read started after the write, even if a reader GET is in progress.
+    func reconcileArticle(id: String) async throws -> ArticleDetail {
+        try await loadArticle(id: id, afterCurrent: true).0
+    }
+
+    private func loadArticle(id: String, requiresCurrent: Bool = false, afterCurrent: Bool = false) async throws -> (ArticleDetail, Data) {
+        try await requests.check(authenticated: true)
+        return try await detailReads.load(id: id, requiresCurrent: requiresCurrent, afterCurrent: afterCurrent) {
+            let response = try await self.send(APIRequest(.get, "/api/v1/articles/\(id)"))
+            return (try Self.decode(ArticleDetail.self, from: response.data), response.data)
+        }
     }
 
     public func updateArticleState(id: String, patch: ArticleStatePatch) async throws -> ArticleState {
@@ -112,5 +131,85 @@ extension APIClient {
     public func updateReadingPosition(id: String, position: ReadingPosition) async throws -> ReadingPosition {
         let request = try APIRequest.json(.put, "/api/v1/articles/\(id)/reading-position", body: RemoteReadingPosition(position))
         return try await send(request, as: RemoteReadingPosition.self).readingPosition
+    }
+}
+
+/// Shares an authenticated GET and its decode across the reader, warmup and offline sync.
+@MainActor
+final class ArticleDetailReads {
+    typealias Value = (ArticleDetail, Data)
+
+    private struct Read {
+        let generation: UUID
+        let task: Task<Void, Never>
+        var predatesRefresh = false
+        var waiters: [UUID: CheckedContinuation<Value, any Error>] = [:]
+    }
+
+    private var reads: [String: Read] = [:]
+    private var epoch = UUID()
+
+    nonisolated init() {}
+
+    func load(id: String, requiresCurrent: Bool, afterCurrent: Bool,
+              fetch: @escaping @Sendable () async throws -> Value) async throws -> Value {
+        let waiter = UUID()
+        return try await withTaskCancellationHandler {
+            let epoch = self.epoch
+            if let read = reads[id], afterCurrent || (requiresCurrent && read.predatesRefresh) {
+                // Preserve subscribers to the earlier response while waiting to start the fresh GET.
+                _ = try? await join(id: id, waiter: waiter, fetch: fetch)
+                guard epoch == self.epoch else { throw APIError.cancelled }
+            }
+            let value = try await join(id: id, waiter: waiter, fetch: fetch)
+            guard !Task.isCancelled else { throw APIError.cancelled }
+            return value
+        } onCancel: {
+            Task { @MainActor in self.cancel(id: id, waiter: waiter) }
+        }
+    }
+
+    private func join(id: String, waiter: UUID, fetch: @escaping @Sendable () async throws -> Value) async throws -> Value {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Value, any Error>) in
+            guard !Task.isCancelled else {
+                continuation.resume(throwing: APIError.cancelled)
+                return
+            }
+            if reads[id] == nil {
+                let generation = UUID()
+                let task = Task { [weak self] in
+                    let result: Result<Value, any Error>
+                    do { result = .success(try await fetch()) }
+                    catch { result = .failure(error) }
+                    guard let self, self.reads[id]?.generation == generation,
+                          let read = self.reads.removeValue(forKey: id) else { return }
+                    for continuation in read.waiters.values { continuation.resume(with: result) }
+                }
+                reads[id] = Read(generation: generation, task: task)
+            }
+            reads[id]?.waiters[waiter] = continuation
+        }
+    }
+
+    func waiterCount(for id: String) -> Int { reads[id]?.waiters.count ?? 0 }
+
+    func markReadsBeforeRefresh() {
+        for id in Array(reads.keys) { reads[id]?.predatesRefresh = true }
+    }
+
+    private func cancel(id: String, waiter: UUID) {
+        guard let continuation = reads[id]?.waiters.removeValue(forKey: waiter) else { return }
+        if reads[id]?.waiters.isEmpty == true { reads.removeValue(forKey: id)?.task.cancel() }
+        continuation.resume(throwing: APIError.cancelled)
+    }
+
+    func cancelAll() {
+        epoch = UUID()
+        let cancelled = reads
+        reads.removeAll()
+        for read in cancelled.values {
+            read.task.cancel()
+            for continuation in read.waiters.values { continuation.resume(throwing: APIError.cancelled) }
+        }
     }
 }

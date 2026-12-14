@@ -101,6 +101,8 @@ struct ArticleListView: View {
         .task(id: PrewarmTrigger(selection: selection, first: rows.first?.id, last: rows.last?.id,
                                  filter: model.filter, revision: model.detailRevision), priority: .utility) {
             await model.prewarmCachedDetails(around: selection)
+            guard !Task.isCancelled, selection == nil, model.filter.scope == scope, !rows.isEmpty else { return }
+            model.scheduleDetailWarmup()
         }
         .onChange(of: coverTrigger) { _, trigger in
             coverPrefetch.update(trigger, rows: rows, client: client)
