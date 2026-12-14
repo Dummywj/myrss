@@ -2,9 +2,9 @@ from datetime import datetime
 
 from fastapi import APIRouter
 from pydantic import StrictBool, model_validator
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, true
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import aliased, load_only
 
 from myrss.auth import DB, Owner
 from myrss.display import CONTENT_LABELS
@@ -67,21 +67,15 @@ class StatePatch(Write):
 
 def article_query(owner, *, subscription_id=None, group_ids=None):
     # Clients only ever see articles that completed the whole pipeline.
+    # Express membership as one set, including older articles with only a primary feed.
+    feed_ids = select(Article.feed_id).correlate(Article).union_all(
+        select(ArticleFeed.feed_id).where(ArticleFeed.article_id == Article.id).correlate(Article)
+    )
     chosen_subscription = (
-        select(func.min(Subscription.id))
-        .select_from(Subscription)
+        select(Subscription)
         .where(
             Subscription.owner_id == owner,
-            or_(
-                Subscription.feed_id == Article.feed_id,
-                Subscription.feed_id.in_(
-                    # Must correlate to the outer article; otherwise this adds
-                    # its own articles table and every subscription matches.
-                    select(ArticleFeed.feed_id)
-                    .where(ArticleFeed.article_id == Article.id)
-                    .correlate(Article)
-                ),
-            ),
+            Subscription.feed_id.in_(feed_ids),
         )
         .correlate(Article)
     )
@@ -89,9 +83,10 @@ def article_query(owner, *, subscription_id=None, group_ids=None):
         chosen_subscription = chosen_subscription.where(Subscription.id == subscription_id)
     if group_ids is not None:
         chosen_subscription = chosen_subscription.where(Subscription.group_id.in_(group_ids))
-    chosen_subscription = chosen_subscription.scalar_subquery()
+    chosen_subscription = chosen_subscription.order_by(Subscription.id).limit(1).lateral()
+    subscription = aliased(Subscription, chosen_subscription)
     query = (
-        select(Article, ArticleState, Subscription, ArticleReadingPosition)
+        select(Article, ArticleState, subscription, ArticleReadingPosition)
         .outerjoin(
             ArticleState,
             and_(ArticleState.article_id == Article.id, ArticleState.owner_id == owner),
@@ -103,15 +98,12 @@ def article_query(owner, *, subscription_id=None, group_ids=None):
                 ArticleReadingPosition.owner_id == owner,
             ),
         )
-        .outerjoin(
-            Subscription,
-            Subscription.id == chosen_subscription,
-        )
+        .outerjoin(chosen_subscription, true())
         .where(Article.stage == "published")
     )
     if subscription_id or group_ids is not None:
-        query = query.where(Subscription.id.is_not(None))
-    return query
+        query = query.where(subscription.id.is_not(None))
+    return query, subscription
 
 
 def summary_uses_body(article):
@@ -176,10 +168,11 @@ def list_article_json(db, rows):
 
 
 def visible_article(db, owner, ident):
+    query, subscription = article_query(owner)
     value = db.execute(
-        article_query(owner).where(
+        query.where(
             Article.id == ident,
-            or_(Subscription.id.is_not(None), ArticleState.is_starred.is_(True)),
+            or_(subscription.id.is_not(None), ArticleState.is_starred.is_(True)),
         )
     ).first()
     if not value:
@@ -210,7 +203,8 @@ def articles(
             if expanded == descendants:
                 break
             descendants = expanded
-    stmt = article_query(owner, subscription_id=subscription_id, group_ids=descendants).options(
+    stmt, subscription = article_query(owner, subscription_id=subscription_id, group_ids=descendants)
+    stmt = stmt.options(
         load_only(
             *(getattr(Article, field) for field in ARTICLE_JSON_FIELDS),
             Article.summary,
@@ -221,7 +215,7 @@ def articles(
     if is_starred is True:
         stmt = stmt.where(ArticleState.is_starred.is_(True))
     else:
-        stmt = stmt.where(Subscription.id.is_not(None))
+        stmt = stmt.where(subscription.id.is_not(None))
         if is_starred is False:
             stmt = stmt.where(func.coalesce(ArticleState.is_starred, False).is_(False))
     if is_read is not None:

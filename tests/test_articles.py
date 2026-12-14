@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import event, select
 
 from myrss.db import engine
-from myrss.models import Article, ArticleState, Feed, Subscription, User, now
+from myrss.models import Article, ArticleFeed, ArticleState, Feed, Group, Subscription, User, now
 from myrss.service import cursor_encode
 
 
@@ -58,6 +58,48 @@ def test_articles_sort_by_publication_time(client, auth, chronological_articles)
     unread = client.get("/api/v1/articles", headers=auth, params={"is_read": False})
     assert unread.status_code == 200
     assert [item["id"] for item in unread.json()["items"]] == ["a", "c"]
+
+
+def test_article_subscription_selection_includes_primary_and_secondary_feeds(
+    client, auth, db, translated_article
+):
+    owner_id = db.scalar(select(User.id))
+    primary = db.scalar(select(Subscription))
+    primary.id = "sub-z"
+    group = Group(id="group", owner_id=owner_id, name="Secondary feeds")
+    secondary_feed = Feed(feed_url="https://example.com/secondary")
+    unrelated_feed = Feed(feed_url="https://example.com/unrelated")
+    db.add_all([group, secondary_feed, unrelated_feed])
+    db.flush()
+    db.add_all(
+        [
+            ArticleFeed(article_id=translated_article.id, feed_id=secondary_feed.id),
+            Subscription(
+                id="sub-a", owner_id=owner_id, feed_id=secondary_feed.id, group_id=group.id,
+                display_title="Secondary", next_refresh_at=now(),
+            ),
+            Subscription(
+                id="sub-0", owner_id=owner_id, feed_id=unrelated_feed.id, group_id=group.id,
+                display_title="Unrelated", next_refresh_at=now(),
+            ),
+        ]
+    )
+    db.commit()
+
+    url = "/api/v1/articles"
+    for params, subscription in (
+        ({}, "sub-a"),
+        ({"group_id": group.id}, "sub-a"),
+        ({"subscription_id": primary.id}, primary.id),
+    ):
+        response = client.get(url, headers=auth, params=params)
+        assert response.status_code == 200
+        assert [(item["id"], item["subscription_id"]) for item in response.json()["items"]] == [
+            (translated_article.id, subscription)
+        ]
+    detail = client.get(f"{url}/{translated_article.id}", headers=auth)
+    assert detail.status_code == 200
+    assert detail.json()["subscription_id"] == "sub-a"
 
 
 def test_marking_page_tail_as_read_preserves_cursor(client, auth, chronological_articles):
