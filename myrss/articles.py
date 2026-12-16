@@ -1,7 +1,8 @@
 from datetime import datetime
+from typing import Annotated, Literal
 
-from fastapi import APIRouter
-from pydantic import StrictBool, model_validator
+from fastapi import APIRouter, Query
+from pydantic import StrictBool, StringConstraints, model_validator
 from sqlalchemy import and_, func, or_, select, true
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import aliased, load_only
@@ -24,6 +25,7 @@ from myrss.routes import Limit, Write
 from myrss.schemas import (
     ArticleDetail,
     ArticleOut,
+    ArticleSearchOut,
     Page,
     ReadingPositionOut,
     ReadingPositionPut,
@@ -180,16 +182,8 @@ def visible_article(db, owner, ident):
     return value
 
 
-@router.get("/articles", response_model=Page[ArticleOut])
-def articles(
-    db: DB,
-    owner: Owner,
-    limit: Limit = 50,
-    cursor: str | None = None,
-    subscription_id: str | None = None,
-    group_id: str | None = None,
-    is_read: bool | None = None,
-    is_starred: bool | None = None,
+def filtered_article_query(
+    db, owner, *, subscription_id, group_id, is_read, is_starred, include_unsubscribed_stars=False,
 ):
     if subscription_id and group_id:
         raise Problem(422, "conflicting_filters", "订阅与分组筛选不能同时使用")
@@ -204,16 +198,10 @@ def articles(
                 break
             descendants = expanded
     stmt, subscription = article_query(owner, subscription_id=subscription_id, group_ids=descendants)
-    stmt = stmt.options(
-        load_only(
-            *(getattr(Article, field) for field in ARTICLE_JSON_FIELDS),
-            Article.summary,
-            Article.content_source,
-            raiseload=True,
-        )
-    )
     if is_starred is True:
         stmt = stmt.where(ArticleState.is_starred.is_(True))
+    elif is_starred is None and include_unsubscribed_stars:
+        stmt = stmt.where(or_(subscription.id.is_not(None), ArticleState.is_starred.is_(True)))
     else:
         stmt = stmt.where(subscription.id.is_not(None))
         if is_starred is False:
@@ -222,6 +210,33 @@ def articles(
         stmt = stmt.where(func.coalesce(ArticleState.is_read, False) == is_read)
     if subscription_id:
         owned(db, Subscription, subscription_id, owner)
+    return stmt
+
+
+def list_article_fields(stmt):
+    return stmt.options(load_only(
+        *(getattr(Article, field) for field in ARTICLE_JSON_FIELDS),
+        Article.summary,
+        Article.content_source,
+        raiseload=True,
+    ))
+
+
+@router.get("/articles", response_model=Page[ArticleOut])
+def articles(
+    db: DB,
+    owner: Owner,
+    limit: Limit = 50,
+    cursor: str | None = None,
+    subscription_id: str | None = None,
+    group_id: str | None = None,
+    is_read: bool | None = None,
+    is_starred: bool | None = None,
+):
+    stmt = list_article_fields(filtered_article_query(
+        db, owner, subscription_id=subscription_id, group_id=group_id,
+        is_read=is_read, is_starred=is_starred,
+    ))
     binding = [owner, "articles", subscription_id, group_id, is_read, is_starred]
     upper = now()
     if cursor is not None:
@@ -265,6 +280,43 @@ def articles(
             },
         )
     return {"items": list_article_json(db, rows[:limit]), "next_cursor": next_cursor}
+
+
+@router.get("/articles/search", response_model=ArticleSearchOut)
+def search_articles(
+    db: DB,
+    owner: Owner,
+    q: Annotated[str, StringConstraints(strip_whitespace=True), Query(min_length=1, max_length=200)],
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    subscription_id: str | None = None,
+    group_id: str | None = None,
+    is_read: bool | None = None,
+    is_starred: bool | None = None,
+    sort: Literal["relevance", "latest"] = "relevance",
+):
+    from myrss.search import rank_articles
+
+    candidates = filtered_article_query(
+        db, owner, subscription_id=subscription_id, group_id=group_id,
+        is_read=is_read, is_starred=is_starred, include_unsubscribed_stars=True,
+    )
+    mode, total, hits = rank_articles(db, candidates, q, limit=limit, offset=offset, sort=sort)
+    rows = list(db.execute(list_article_fields(candidates).where(
+        Article.id.in_([hit.article_id for hit in hits])
+    ))) if hits else []
+    articles_by_id = {value["id"]: value for value in list_article_json(db, rows)}
+    items = [
+        {
+            "article": articles_by_id[hit.article_id],
+            "snippet": hit.snippet,
+            "highlights": hit.highlights,
+            "match_source": hit.match_source,
+            "score": hit.score,
+        }
+        for hit in hits if hit.article_id in articles_by_id
+    ]
+    return {"query": q, "mode": mode, "total": total, "has_more": offset + limit < total, "items": items}
 
 
 @router.get("/articles/{article_id}", response_model=ArticleDetail)

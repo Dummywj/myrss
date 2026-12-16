@@ -9,6 +9,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -229,6 +230,34 @@ class Article(Base):
     first_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stage_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     published_to_clients_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    search_chunks_current: Mapped[bool] = mapped_column(server_default=text("false"))
+
+
+class ArticleSearchChunk(Base):
+    __tablename__ = "article_search_chunks"
+    __table_args__ = (
+        UniqueConstraint("article_id", "chunk_index"),
+        CheckConstraint("kind IN ('summary', 'body')", name="article_search_chunks_kind_valid"),
+        Index(
+            "article_search_chunks_embedding_profile",
+            "embedding_model",
+            "embedding_dim",
+            "updated_at",
+            postgresql_where=text("embedding IS NOT NULL"),
+        ),
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    article_id: Mapped[str] = mapped_column(
+        ForeignKey("articles.id", ondelete="CASCADE"), index=True
+    )
+    chunk_index: Mapped[int]
+    kind: Mapped[str] = mapped_column(String(7))
+    content: Mapped[str] = mapped_column(Text)
+    content_fingerprint: Mapped[str] = mapped_column(String(64))
+    embedding_model: Mapped[str | None] = mapped_column(String(128))
+    embedding_dim: Mapped[int | None] = mapped_column(Integer)
+    embedding: Mapped[bytes | None] = mapped_column(LargeBinary)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
 
 
 class ArticleFeed(Base):

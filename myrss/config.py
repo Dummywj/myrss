@@ -20,6 +20,12 @@ class Settings(BaseSettings):
     openai_input_usd_per_million: float = Field(default=0.15, gt=0)
     openai_cache_hit_usd_per_million: float = Field(default=0.015, gt=0)
     openai_output_usd_per_million: float = Field(default=0.47, gt=0)
+    embedding_base_url: str = ""
+    embedding_model: str = Field(default="qwen3-embedding:0.6b", min_length=1, max_length=128)
+    embedding_api_key: SecretStr = SecretStr("")
+    embedding_dimensions: int = Field(default=512, ge=1)
+    embedding_query_timeout: float = Field(default=2.5, gt=0)
+    embedding_index_timeout: float = Field(default=30, gt=0)
     haiku_transport: Literal["api", "cli"] = "api"
     anthropic_api_key: SecretStr | None = None
     anthropic_base_url: str | None = None
