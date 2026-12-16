@@ -111,8 +111,10 @@ def run():
     pool = ThreadPoolExecutor(max_workers=5, thread_name_prefix="fetch")
     futures = set()
     from myrss.pipeline import Runner
+    from myrss.search_index import SearchIndexer
 
     runner = Runner()
+    indexer = SearchIndexer()
     last_cleanup = 0
     while not stopped.is_set():
         try:
@@ -139,6 +141,7 @@ def run():
                 futures.add(pool.submit(execute_task, task))
             runner.tick()
             summarize()
+            indexer.tick()
             if time.monotonic() - last_cleanup > 3600:
                 from myrss.maintenance import cleanup
 
@@ -150,6 +153,7 @@ def run():
     log.info("worker_stopped worker_id=%s", worker_id)
     pool.shutdown(wait=True)
     runner.shutdown()
+    indexer.shutdown()
 
 
 def claim_task():

@@ -3,6 +3,7 @@ import json
 import logging
 import secrets
 import sys
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from myrss.auth import digest
 from myrss.db import engine
-from myrss.models import ApiToken, User, now
+from myrss.models import ApiToken, Article, User, now
 
 
 def run_column(args):
@@ -46,6 +47,36 @@ def run_column(args):
         return result
 
 
+def run_search(parser, args):
+    from myrss.search import rank_articles
+    from myrss.search_index import backfill, status
+
+    if args.search_command == "backfill":
+        if args.limit is not None and args.limit < 1:
+            parser.error("--limit must be positive")
+        return backfill(limit=args.limit, force=args.force, lexical_only=args.lexical_only)
+    with Session(engine()) as db:
+        if args.search_command == "status":
+            return status(db)
+        query = args.query.strip()
+        if not 1 <= len(query) <= 200:
+            parser.error("query must be between 1 and 200 characters")
+        if not 1 <= args.limit <= 50:
+            parser.error("--limit must be between 1 and 50")
+        candidates = select(Article).where(Article.stage == "published")
+        mode, total, hits = rank_articles(db, candidates, query, limit=args.limit)
+        titles = {
+            ident: title for ident, title in db.execute(select(Article.id, Article.title).where(
+                Article.id.in_([hit.article_id for hit in hits])
+            ))
+        }
+        return {
+            "query": query, "mode": mode, "total": total, "has_more": args.limit < total,
+            "items": [{**asdict(hit), "title": titles[hit.article_id]}
+                      for hit in hits if hit.article_id in titles],
+        }
+
+
 def main():
     parser = argparse.ArgumentParser(prog="myrss")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -59,6 +90,16 @@ def main():
     commands.add_parser("worker")
     commands.add_parser("status")
     commands.add_parser("cleanup")
+    search_parser = commands.add_parser("search", help="Admin: index and query published articles")
+    search_commands = search_parser.add_subparsers(dest="search_command", required=True)
+    search_backfill = search_commands.add_parser("backfill")
+    search_backfill.add_argument("--limit", type=int)
+    search_backfill.add_argument("--force", action="store_true")
+    search_backfill.add_argument("--lexical-only", action="store_true")
+    search_commands.add_parser("status")
+    search_query = search_commands.add_parser("query")
+    search_query.add_argument("query")
+    search_query.add_argument("--limit", type=int, default=20)
     dedupe = commands.add_parser("article-dedupe", help="Admin: preview or merge global URL duplicates")
     dedupe.add_argument("--apply", action="store_true", help="Commit the merge; preview is the default")
     dedupe.add_argument("--limit", type=int, default=0)
@@ -133,6 +174,12 @@ def main():
     publish.add_argument("--url")
     publish.add_argument("--replace", action="store_true")
     args = parser.parse_args()
+    if args.command == "search":
+        result = run_search(search_parser, args)
+        print(json.dumps(result, ensure_ascii=False))
+        if result.get("failed"):
+            raise SystemExit(1)
+        return
     if args.command == "column":
         try:
             result = run_column(args)

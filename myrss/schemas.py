@@ -132,6 +132,22 @@ class ArticleOut(BaseModel):
     reading_position: ReadingPositionOut | None = None
 
 
+class ArticleSearchItem(BaseModel):
+    article: ArticleOut
+    snippet: str
+    highlights: list[str]
+    match_source: Literal["title", "summary", "body"]
+    score: float
+
+
+class ArticleSearchOut(BaseModel):
+    query: str
+    mode: Literal["hybrid", "lexical"]
+    total: int
+    has_more: bool
+    items: list[ArticleSearchItem]
+
+
 class TranslationBlock(BaseModel):
     index: int
     source_text: str
