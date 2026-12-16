@@ -140,7 +140,7 @@ def test_prepare_bilingual_chunks_and_fingerprints():
     assert chunks == prepare_chunks(article)
     assert chunks[0].kind == "summary"
     assert chunks[0].content == (
-        "高带宽显存\n\nHBM4 & Jalapeño\n\n中文摘要\n\nEnglish summary\n\nAI 总结"
+        "高带宽显存\n\nHBM4 & Jalapeño\n\nAI 总结\n\n中文摘要\n\nEnglish summary"
     )
     assert "HBM4" in chunks[1].content
     assert "18A-P" in chunks[-1].content and "正文结尾" in chunks[-1].content
@@ -158,6 +158,20 @@ def test_prepare_bilingual_chunks_and_fingerprints():
     first, second = body_chunks(["甲" * 470, "乙" * 400])
     assert first == "甲" * 470
     assert second.startswith("甲" * 78 + "\n\n")
+
+
+def test_prepare_chunks_caps_large_raw_summary():
+    article = Article(
+        title_zh="中文标题", title="English title", summary="原始摘要" * 12500,
+        summary_zh="中文摘要", ai_summary_html="<p>AI 摘要</p>",
+    )
+
+    summary = prepare_chunks(article)[0].content
+
+    assert len(summary) <= 1500
+    assert "中文标题" in summary
+    assert "English title" in summary
+    assert "AI 摘要" in summary
 
 
 def test_terms_and_snippet_offsets():
