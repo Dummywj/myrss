@@ -2,6 +2,34 @@ import UIKit
 import XCTest
 
 final class PadAdaptiveLayoutUITests: XCTestCase {
+    @MainActor func testGlobalSearchMarkedTextAndReaderBack() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchEnvironment["MYRSS_PAD_LAYOUT_PROBE"] = "1"
+        app.launchEnvironment["MYRSS_ARTICLE_SEARCH_PROBE"] = "1"
+        app.launch()
+
+        let searchField = app.searchFields.firstMatch
+        XCTAssertTrue(searchField.waitForExistence(timeout: 15), app.debugDescription)
+        searchField.tap()
+        app.buttons["Mark search text"].tap()
+        let counter = app.staticTexts["searchProbeCount"]
+        XCTAssertTrue(counter.wait(for: \.label, toEqual: "marked 0", timeout: 5), app.debugDescription)
+        XCTAssertFalse(counter.wait(for: \.label, toEqual: "marked 1", timeout: 1))
+        app.buttons["Commit search text"].tap()
+        XCTAssertTrue(counter.wait(for: \.label, toEqual: "marked 1", timeout: 5), app.debugDescription)
+
+        let result = app.buttons.containing(.staticText, identifier: "Fixture Article 1 中文标题").firstMatch
+        let row = result.exists ? result : app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Fixture Article 1 中文标题")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5), app.debugDescription)
+        row.tap()
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 10), app.debugDescription)
+    }
+
     @MainActor func testReaderAndScopeSurviveRoundTripRotation() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         continueAfterFailure = false

@@ -16,15 +16,25 @@ public struct MacNavigationActions {
 }
 
 extension FocusedValues {
+    @Entry var macArticleSearch: (() -> Void)?
     @Entry var macNavigationActions: MacNavigationActions?
 }
 
 public struct MacNavigationCommands: Commands {
+    @FocusedValue(\.macArticleSearch) private var search
     @FocusedValue(\.macNavigationActions) private var actions
 
     public init() {}
 
     public var body: some Commands {
+        CommandGroup(after: .pasteboard) {
+            Button("搜索文章…") { search?() }
+                .keyboardShortcut("k", modifiers: .command)
+                .disabled(search == nil)
+            Button("全局文章搜索…") { search?() }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .disabled(search == nil)
+        }
         CommandGroup(after: .windowArrangement) {
             Button("后退") { actions?.back() }
                 .keyboardShortcut("[", modifiers: .command)

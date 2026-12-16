@@ -525,6 +525,7 @@ public struct ArticleDetail: Decodable, Sendable, Equatable {
     public var article: Article
     public let contentHtml: String?
     public let contentText: String?
+    public let aiSummaryHtml: String?
     public let contentSource: String
     public let contentHtmlZh: String?
     /// Server revision of the article content, when the API provides one. Older servers omit it.
@@ -540,6 +541,7 @@ public struct ArticleDetail: Decodable, Sendable, Equatable {
         case contentHtml = "content_html"
         case contentHtmlZh = "content_html_zh"
         case contentText = "content_text"
+        case aiSummaryHtml = "ai_summary_html"
         case contentSource = "content_source"
         case updatedAt = "updated_at"
         case translation
@@ -551,6 +553,7 @@ public struct ArticleDetail: Decodable, Sendable, Equatable {
         contentHtml = try c.decodeIfPresent(String.self, forKey: .contentHtml)
         contentHtmlZh = try c.decodeIfPresent(String.self, forKey: .contentHtmlZh)
         contentText = try c.decodeIfPresent(String.self, forKey: .contentText)
+        aiSummaryHtml = try c.decodeIfPresent(String.self, forKey: .aiSummaryHtml)
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
         contentSource = try c.decode(String.self, forKey: .contentSource)
         translation = try c.decodeIfPresent(ArticleTranslation.self, forKey: .translation)

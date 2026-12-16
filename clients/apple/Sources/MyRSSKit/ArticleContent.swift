@@ -51,7 +51,7 @@ public enum ArticleContent {
         text.filter { !$0.isWhitespace }
     }
 
-    private static func plainText(_ html: String) -> String {
+    static func plainText(_ html: String) -> String {
         let withoutScripts = html.replacingOccurrences(of: #"(?is)<(script|style)\b[^>]*>.*?</\1\s*>"#,
                                                        with: "", options: .regularExpression)
         var text = withoutScripts.replacingOccurrences(of: #"<[^>]+>"#, with: " ", options: .regularExpression)
