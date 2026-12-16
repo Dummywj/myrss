@@ -20,6 +20,10 @@ BODY_MIN = 450
 BODY_MAX = 650
 BODY_OVERLAP = 80
 SNIPPET_LENGTH = 128
+TITLE_MAX = 200
+SUMMARY_MAX = 400
+AI_SUMMARY_MAX = 800
+SUMMARY_CHUNK_MAX = 1500
 MIN_SIMILARITY = 0.45
 RRF_K = 60
 FIELD_WEIGHTS = {"title": 3.5, "summary": 1.6, "body": 1.0}
@@ -95,10 +99,16 @@ class Chunk:
 
 
 def prepare_chunks(article):
-    summary = dict.fromkeys(filter(None, (plain(value) for value in (
-        article.title_zh, article.title, article.summary_zh, article.summary, article.ai_summary_html,
-    ))))
-    chunks = [Chunk("summary", "\n\n".join(summary))]
+    title_zh = plain(article.title_zh)[:TITLE_MAX]
+    title = plain(article.title)[:TITLE_MAX]
+    ai_summary = plain(article.ai_summary_html)[:AI_SUMMARY_MAX]
+    summary_zh = plain(article.summary_zh)[:SUMMARY_MAX]
+    summary = plain(article.summary)[:SUMMARY_MAX]
+    summary_fields = dict.fromkeys(filter(None, (
+        title_zh, title, ai_summary, summary_zh, summary,
+    )))
+    summary_content = "\n\n".join(summary_fields)[:SUMMARY_CHUNK_MAX]
+    chunks = [Chunk("summary", summary_content)]
     body = paragraphs(article.content_html_zh) or paragraphs(article.content_html)
     if not body:
         body = [clean for part in (article.content_text or "").splitlines() if (clean := plain(part))]
