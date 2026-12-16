@@ -36,10 +36,11 @@ struct MobileArticleSearch: ViewModifier {
         .searchable(text: text, isPresented: $presented, placement: .navigationBarDrawer(displayMode: .always),
                     prompt: MobileSearchEditor.prompt)
         .onSubmit(of: .search) {
-            guard editor.hasCommitted(model.query) else { return }
             model.submit()
             editor.dismissKeyboard()
         }
+        .onAppear { editor.observeComposition { model.updateQuery(model.query, inputReady: committed) } }
+        .onDisappear { editor.stopObservingComposition() }
         .onChange(of: presented) { _, isPresented in
             guard active else { return }
             if isPresented {
@@ -102,17 +103,15 @@ struct MobileArticleSearch: ViewModifier {
         showingResults = true
     }
 
-    private func committed() -> Bool { editor.hasCommitted(model.query) }
+    private func committed() -> Bool { editor.hasUnmarkedText }
 
     private func rerun(_ query: String) {
         if !presented { presented = true }
-        guard editor.hasCommitted(model.query) else { return }
         model.rerun(query)
         editor.dismissKeyboard()
     }
 
     private func openArticle(_ id: String) {
-        guard editor.hasCommitted(model.query) || !presented else { return }
         openingReader = pushesReader
         editor.dismissKeyboard()
         select(id)
@@ -128,10 +127,31 @@ final class MobileSearchEditor {
     static let prompt = "搜索文章"
     weak var anchor: UIViewController?
     weak var retainedField: UISearchTextField?
+    private var compositionObserver: NSObjectProtocol?
+    private var compositionCommitted: (() -> Void)?
 
-    func hasCommitted(_ query: String) -> Bool {
-        guard let field else { return false }
-        return field.markedTextRange == nil && (field.text ?? "") == query
+    var hasUnmarkedText: Bool {
+        guard let field, field.isFirstResponder, field.attributedPlaceholder?.string == Self.prompt else { return true }
+        return field.markedTextRange == nil
+    }
+
+    func observeComposition(_ committed: @escaping () -> Void) {
+        compositionCommitted = committed
+        guard compositionObserver == nil else { return }
+        compositionObserver = NotificationCenter.default.addObserver(
+            forName: UITextField.textDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.field?.isFirstResponder == true, self.hasUnmarkedText else { return }
+                self.compositionCommitted?()
+            }
+        }
+    }
+
+    func stopObservingComposition() {
+        if let compositionObserver { NotificationCenter.default.removeObserver(compositionObserver) }
+        compositionObserver = nil
+        compositionCommitted = nil
     }
 
     func dismissKeyboard() {
@@ -140,14 +160,15 @@ final class MobileSearchEditor {
 
     var field: UISearchTextField? {
         guard let anchor, let window = anchor.viewIfLoaded?.window else { return nil }
-        if let retainedField, retainedField.window === window, !retainedField.isHidden {
+        if let retainedField, retainedField.window === window, !retainedField.isHidden,
+           retainedField.attributedPlaceholder?.string == Self.prompt {
             return retainedField
         }
         let visibleController = anchor.navigationController?.topViewController
         var controller: UIViewController? = anchor
         while let current = controller {
             if let field = current.navigationItem.searchController?.searchBar.searchTextField,
-               field.window === window {
+               field.window === window, field.attributedPlaceholder?.string == Self.prompt {
                 retainedField = field
                 return field
             }
@@ -155,7 +176,7 @@ final class MobileSearchEditor {
             controller = current.parent
         }
         if let field = visibleController?.navigationItem.searchController?.searchBar.searchTextField,
-           field.window === window {
+           field.window === window, field.attributedPlaceholder?.string == Self.prompt {
             retainedField = field
             return field
         }
@@ -171,7 +192,7 @@ final class MobileSearchEditor {
     }
 
     static func searchField(in view: UIView, prompt: String) -> UISearchTextField? {
-        if let field = view as? UISearchTextField, field.placeholder == prompt { return field }
+        if let field = view as? UISearchTextField, field.attributedPlaceholder?.string == prompt { return field }
         for subview in view.subviews {
             if let field = searchField(in: subview, prompt: prompt) { return field }
         }

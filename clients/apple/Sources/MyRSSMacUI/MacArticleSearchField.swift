@@ -61,7 +61,7 @@ struct MacArticleSearchField: NSViewRepresentable {
             } else {
                 model.updateQuery(inputText) { [weak self] in
                     guard let self else { return false }
-                    return !self.hasMarkedText && self.inputText == self.model?.query
+                    return !self.hasMarkedText
                 }
             }
         }

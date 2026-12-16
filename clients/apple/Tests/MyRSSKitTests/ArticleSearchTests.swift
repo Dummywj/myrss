@@ -121,6 +121,29 @@ struct ArticleSearchTests {
         #expect(requested == ["前缀"])
     }
 
+    @Test func rerunIgnoresUnsyncedEditorAndUnchangedCompositionCommitRunsSearch() async throws {
+        var requested: [String] = []
+        let input = Input()
+        let model = model { request in
+            requested.append(request.query)
+            return self.page(request.query)
+        }
+
+        model.updateQuery("history query") { false }
+        model.rerun("history query")
+        await waitForArticleRequest { requested == ["history query"] }
+
+        input.marked = true
+        model.updateQuery("same text") { !input.marked }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(requested == ["history query"])
+
+        input.marked = false
+        model.updateQuery("same text") { !input.marked }
+        await waitForArticleRequest { requested.count == 2 }
+        #expect(requested == ["history query", "same text"])
+    }
+
     @Test func scopeStateAndSortRestartAtFirstPage() async throws {
         var requested: [ArticleSearchModel.Request] = []
         let model = model { request in

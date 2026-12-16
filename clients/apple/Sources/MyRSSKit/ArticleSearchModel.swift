@@ -36,6 +36,7 @@ public final class ArticleSearchModel {
     @ObservationIgnored private var offset = 0
     @ObservationIgnored private var retainedIDs: Set<String> = []
     @ObservationIgnored private var inputReady: () -> Bool = { true }
+    @ObservationIgnored private var suppressedQuery: String?
 
     public convenience init(articles: ArticlesModel, library: LibraryModel, defaults: UserDefaults = .standard) {
         self.init(articles: articles, library: library, defaults: defaults) { request in
@@ -123,8 +124,15 @@ public final class ArticleSearchModel {
     /// starts without a corresponding change to the SwiftUI text binding.
     public func updateQuery(_ value: String, inputReady: @escaping () -> Bool) {
         self.inputReady = inputReady
-        guard value != query else { return }
+        if value == query {
+            if suppressedQuery == value, inputReady() {
+                suppressedQuery = nil
+                restart(immediate: true)
+            }
+            return
+        }
         query = value
+        suppressedQuery = nil
         restart(immediate: false)
     }
 
@@ -134,8 +142,9 @@ public final class ArticleSearchModel {
     }
 
     public func rerun(_ value: String) {
-        guard inputReady() else { return }
+        inputReady = { true }
         query = value
+        suppressedQuery = nil
         restart(immediate: true)
     }
 
@@ -172,6 +181,7 @@ public final class ArticleSearchModel {
 
     private func restart(immediate: Bool) {
         cancel()
+        suppressedQuery = nil
         resetResults()
         let query = trimmedQuery
         guard !query.isEmpty else { return }
@@ -205,11 +215,14 @@ public final class ArticleSearchModel {
         task = Task { [weak self] in
             do {
                 if delay > .zero { try await Task.sleep(for: delay) }
-                while let self, self.generation == generation, !self.inputReady() {
-                    try await Task.sleep(for: .milliseconds(50))
+                guard let self, self.generation == generation else { return }
+                guard self.inputReady() else {
+                    self.suppressedQuery = request.query
+                    self.isLoading = false
+                    self.task = nil
+                    return
                 }
                 try Task.checkCancellation()
-                guard let self, self.generation == generation else { return }
                 await self.execute(request, generation: generation)
             } catch {
                 // A replaced task must leave the new task's loading state alone.
