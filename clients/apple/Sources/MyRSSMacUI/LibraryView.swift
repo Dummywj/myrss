@@ -40,6 +40,9 @@ struct MainView: View {
     @State private var library: LibraryModel
     @State private var jobs: JobsModel
     @State private var articles: ArticlesModel
+    @State private var search: ArticleSearchModel
+    @State private var isSearching = false
+    @State private var searchFocus = 0
     @State private var recovery: RecoveryModel
     @State private var preferences: ClientPreferences
     @State private var macNavigation: MacNavigationState
@@ -78,6 +81,7 @@ struct MainView: View {
         if let offlineCache { connection.registerOfflineCache(offlineCache) }
         let jobs = JobsModel(client: client, library: library, message: message)
         _articles = State(initialValue: articles)
+        _search = State(initialValue: ArticleSearchModel(articles: articles, library: library))
         _jobs = State(initialValue: jobs)
         _macNavigation = State(initialValue: MacNavigationState(selection: initialSelection))
         _recovery = State(initialValue: RecoveryModel(connection: connection, library: library, articles: articles, jobs: jobs, offlineCache: offlineCache))
@@ -148,6 +152,7 @@ struct MainView: View {
             .onChange(of: scenePhase) { _, phase in recovery.setActive(phase == .active) }
             .onChange(of: selection) { _, value in
                 preferences.lastScope = value.articleScope
+                if isSearching { search.updateCurrentScope(value.articleScope) }
             }
             .onChange(of: library.isLoading) { wasLoading, isLoading in
                 if isLoading && connection.requests.isOnline { onlineLibraryLoadStarted = true }
@@ -158,6 +163,7 @@ struct MainView: View {
             }
             .onChange(of: connection.state) { _, state in
                 if state == .unauthorized {
+                    closeSearch()
                     ReaderWebHost.shared.onPositionSaved = nil
                     ReaderWebHost.shared.onPositionFlush = nil
                     recovery.suspend()
@@ -172,6 +178,7 @@ struct MainView: View {
                 ReaderWebHost.shared.onPositionFlush = nil
             }
             .focusedSceneValue(\.macNavigationActions, macNavigationActions)
+            .focusedSceneValue(\.macArticleSearch, openSearch)
     }
 
     @ViewBuilder private var navigation: some View {
@@ -179,8 +186,26 @@ struct MainView: View {
             libraryList()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 360)
         } content: {
-            scope(selection, showsDetailBesideList: true)
-                .navigationSplitViewColumnWidth(min: 320, ideal: 400, max: 640)
+            ZStack {
+                scope(selection, showsDetailBesideList: true)
+                    .opacity(isSearching ? 0 : 1)
+                    .allowsHitTesting(!isSearching)
+                    .accessibilityHidden(isSearching)
+                if isSearching {
+                    VStack(spacing: 0) {
+                        MacArticleSearchField(model: search, focusRequest: searchFocus, close: closeSearch)
+                            .frame(height: 24)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 8)
+                        ArticleSearchResults(model: search, library: library,
+                                             selectedID: macNavigation.current.articleId,
+                                             select: { id in macNavigation.selectArticle(id, in: selection) },
+                                             rerun: search.rerun)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 320, ideal: 400, max: 640)
         } detail: {
             // The native split controller otherwise measures the loaded reader's
             // ideal size as a column minimum, expanding every column vertically.
@@ -438,8 +463,23 @@ struct MainView: View {
         preferences.lastScope = .all
     }
 
+    private func openSearch() {
+        if !isSearching {
+            search.begin(currentScope: selection.articleScope)
+            isSearching = true
+        }
+        searchFocus += 1
+    }
+
+    private func closeSearch() {
+        isSearching = false
+        search.end()
+    }
+
     @ToolbarContentBuilder private var mainToolbar: some ToolbarContent {
         ToolbarItemGroup {
+            Button(action: openSearch) { Label("搜索文章", systemImage: "magnifyingglass") }
+                .help("搜索文章 (⌘K)")
             Button { openWindow(id: "myrss-settings") } label: { Label("设置", systemImage: "gearshape") }
             Button { Task { await sync() } } label: { Label("同步", systemImage: "arrow.clockwise") }
                 .keyboardShortcut("r", modifiers: .command)

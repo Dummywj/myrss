@@ -61,6 +61,7 @@ public final class ArticlesModel {
     @ObservationIgnored private var revision = UUID()
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var retryAt: Date?
+    @ObservationIgnored private var searchArticleIDs: Set<String> = []
     @ObservationIgnored private var confirmed: [String: Article] = [:]
     @ObservationIgnored private(set) var stateRevisions: [String: UUID] = [:]
     @ObservationIgnored private var pending: [String: [Mutation]] = [:]
@@ -280,6 +281,7 @@ public final class ArticlesModel {
         filters = [:]
         offlineIndexArticles = []
         outboxFilterIDs = []
+        searchArticleIDs.removeAll()
         ids = []; knownArticles = [:]; confirmed = [:]
         pending = [:]; writes = [:]; stateRevisions = [:]
         failedPatches = [:]; stateMessages = [:]; stateRetryAt = [:]
@@ -457,6 +459,7 @@ public final class ArticlesModel {
     private func pruneArticles() {
         var retained = Set(filters.values.flatMap(\.ids) + ids + Array(details.keys) + Array(writes.keys))
         retained.formUnion(offlineIndexArticles.map(\.id))
+        retained.formUnion(searchArticleIDs)
         retained.formUnion(outboxFilterIDs)
         for cached in filters.values { retained.formUnion(cached.outboxIDs) }
         for (id, operations) in pending where !operations.isEmpty { retained.insert(id) }
@@ -585,6 +588,20 @@ public final class ArticlesModel {
         loadTask = task
         await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
+
+    func retainSearchArticles(_ articles: [Article], appending: Bool, stateSnapshot: [String: UUID]) {
+        searchArticleIDs.formUnion(articles.map(\.id))
+        for article in articles {
+            ingest(article, stateRevision: stateSnapshot[article.id])
+        }
+    }
+
+    func releaseSearchArticles(_ ids: Set<String>? = nil) {
+        if let ids { searchArticleIDs.subtract(ids) } else { searchArticleIDs.removeAll() }
+        pruneArticles()
+    }
+
+    func cachedSearchDetails() -> [String: ArticleDetail] { details }
 
     func stateRevision(for id: String) -> UUID? { stateRevisions[id] }
 

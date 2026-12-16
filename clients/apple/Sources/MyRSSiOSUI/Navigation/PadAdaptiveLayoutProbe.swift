@@ -4,6 +4,7 @@ import MyRSSSharedUI
 import MyRSSKit
 import os
 import SwiftUI
+import UIKit
 
 /// Exercises MainView with a local URLProtocol and a test-only credential store.
 public struct PadAdaptiveLayoutProbe: View {
@@ -14,6 +15,10 @@ public struct PadAdaptiveLayoutProbe: View {
     @State private var lastOpenedURL = ""
     @State private var openedURLCount = 0
     @State private var lastPatchedState = ""
+    @State private var searchRequests = 0
+    @State private var markedTextFound = false
+
+    private var verifiesSearch: Bool { ProcessInfo.processInfo.environment["MYRSS_ARTICLE_SEARCH_PROBE"] == "1" }
 
     public init() {
         let defaults = UserDefaults(suiteName: "myrss.pad-layout-probe")!
@@ -51,6 +56,35 @@ public struct PadAdaptiveLayoutProbe: View {
             .font(.system(size: 6))
             .allowsHitTesting(false)
         }
+        .overlay(alignment: .bottomLeading) {
+            if verifiesSearch {
+                HStack {
+                    Button("Mark search text") {
+                        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                            .flatMap(\.windows)
+                        guard let field = windows.lazy.compactMap({ MobileSearchEditor.searchField(in: $0, prompt: MobileSearchEditor.prompt) }).first else { return }
+                        field.becomeFirstResponder()
+                        field.insertText("Fixture")
+                        field.setMarkedText("中文", selectedRange: NSRange(location: 2, length: 0))
+                        markedTextFound = field.markedTextRange != nil
+                    }
+                    Button("Commit search text") {
+                        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                            .flatMap(\.windows)
+                        guard let field = windows.lazy.compactMap({ MobileSearchEditor.searchField(in: $0, prompt: MobileSearchEditor.prompt) }).first else { return }
+                        field.insertText("中文")
+                    }
+                    Text("\(markedTextFound ? "marked" : "unmarked") \(searchRequests)")
+                        .accessibilityIdentifier("searchProbeCount")
+                }
+                .font(.caption2)
+                .padding(5)
+                .background(.regularMaterial)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: PadFixtureProtocol.didSearch).receive(on: DispatchQueue.main)) { _ in
+            searchRequests += 1
+        }
         .onReceive(NotificationCenter.default.publisher(for: PadFixtureProtocol.didPatchState).receive(on: DispatchQueue.main)) {
             if let state = $0.object as? String { lastPatchedState = state }
         }
@@ -78,6 +112,7 @@ public struct PadAdaptiveLayoutProbe: View {
 
 private final class PadFixtureProtocol: URLProtocol, @unchecked Sendable {
     private static let stamp = "2026-11-02T08:00:00Z"
+    static let didSearch = Notification.Name("PadFixtureDidSearch")
     static let didPatchState = Notification.Name("PadFixtureDidPatchState")
 
     private struct State: Sendable {
@@ -141,6 +176,15 @@ private final class PadFixtureProtocol: URLProtocol, @unchecked Sendable {
                         "display_title": "Fixture Feed \(index)", "paused": false, "unread_count": 0,
                         "refresh_status": "ok", "next_refresh_at": stamp] as [String: Any]
             }])
+        case "/api/v1/articles/search":
+            NotificationCenter.default.post(name: didSearch, object: nil)
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                .first { $0.name == "q" }?.value ?? ""
+            let items = articles.map { article in
+                ["article": article, "snippet": "Fixture 中文 snippet", "highlights": ["Fixture", "中文"],
+                 "match_source": "body", "score": 1.5] as [String: Any]
+            }
+            return (200, ["query": query, "mode": "lexical", "total": items.count, "has_more": false, "items": items])
         case "/api/v1/articles":
             let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let empty = query.contains { item in

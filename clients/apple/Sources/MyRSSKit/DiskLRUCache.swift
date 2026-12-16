@@ -44,14 +44,17 @@ public actor DiskLRUCache {
     }
 
     public func value(forKey key: String) -> (data: Data, tag: String)? {
-        let name = Self.fileName(for: key)
+        entry(named: Self.fileName(for: key), updateRecency: true)
+    }
+
+    func entry(named name: String, updateRecency: Bool = false) -> (data: Data, tag: String)? {
         guard loadedIndex()[name] != nil else { return nil }
         let url = directory.appendingPathComponent(name)
         guard let raw = try? Data(contentsOf: url), let entry = Self.decode(raw) else {
             discard(name)
             return nil
         }
-        touch(name, at: url)
+        if updateRecency { touch(name, at: url) }
         return entry
     }
 
