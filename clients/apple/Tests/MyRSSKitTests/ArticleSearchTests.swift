@@ -294,6 +294,12 @@ struct ArticleSearchTests {
         let field = MacArticleSearchField.Field(frame: NSRect(x: 10, y: 10, width: 200, height: 24))
         let model = model { request in self.page(request.query) }
         field.model = model
+        var didClose = false
+        field.close = { [weak field] in
+            didClose = true
+            model.end()
+            field?.removeFromSuperview()
+        }
         field.delegate = field
         window.contentView?.addSubview(field)
         #expect(window.makeFirstResponder(field))
@@ -304,13 +310,15 @@ struct ArticleSearchTests {
         #expect(field.hasMarkedText)
         #expect(!field.control(field, textView: editor, doCommandBy: escape))
         #expect(field.currentEditor() === editor)
+        #expect(!didClose)
         editor.unmarkText()
         #expect(!field.hasMarkedText)
         field.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
         #expect(model.query == "中文")
         editor.doCommand(by: escape)
+        #expect(didClose)
         #expect(model.query.isEmpty && !model.isLoading)
-        #expect(field.stringValue.isEmpty && field.currentEditor() == nil)
+        #expect(field.superview == nil && field.currentEditor() == nil)
     }
     #endif
 

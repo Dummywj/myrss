@@ -41,6 +41,7 @@ struct MainView: View {
     @State private var jobs: JobsModel
     @State private var articles: ArticlesModel
     @State private var search: ArticleSearchModel
+    @State private var isSearchExpanded = false
     @State private var searchFocus = 0
     @State private var recovery: RecoveryModel
     @State private var preferences: ClientPreferences
@@ -151,6 +152,7 @@ struct MainView: View {
             .onChange(of: scenePhase) { _, phase in recovery.setActive(phase == .active) }
             .onChange(of: selection) { _, value in
                 preferences.lastScope = value.articleScope
+                closeSearch()
             }
             .onChange(of: library.isLoading) { wasLoading, isLoading in
                 if isLoading && connection.requests.isOnline { onlineLibraryLoadStarted = true }
@@ -160,8 +162,8 @@ struct MainView: View {
                 }
             }
             .onChange(of: connection.state) { _, state in
+                if state == .unauthorized || state == .unconfigured { closeSearch() }
                 if state == .unauthorized {
-                    search.end()
                     ReaderWebHost.shared.onPositionSaved = nil
                     ReaderWebHost.shared.onPositionFlush = nil
                     recovery.suspend()
@@ -171,12 +173,14 @@ struct MainView: View {
                 }
             }
             .onDisappear {
+                closeSearch()
                 recovery.stop()
                 ReaderWebHost.shared.onPositionSaved = nil
                 ReaderWebHost.shared.onPositionFlush = nil
             }
             .focusedSceneValue(\.macNavigationActions, macNavigationActions)
             .focusedSceneValue(\.macArticleSearch, focusSearch)
+            .background(MacArticleSearchShortcuts(focus: focusSearch))
     }
 
     @ViewBuilder private var navigation: some View {
@@ -194,6 +198,17 @@ struct MainView: View {
                     ArticleSearchResults(model: search, library: library,
                                          selectedID: macNavigation.current.articleId,
                                          select: { id in macNavigation.selectArticle(id, in: selection) })
+                }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if isSearchExpanded {
+                    VStack(spacing: 0) {
+                        MacArticleSearchField(model: search, focusRequest: searchFocus, close: closeSearch)
+                            .frame(height: 24)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                        Divider()
+                    }
                 }
             }
             .navigationSplitViewColumnWidth(min: 320, ideal: 400, max: 640)
@@ -397,7 +412,10 @@ struct MainView: View {
         )
         return ArticleListView(model: articles, library: library, scope: selected.articleScope,
                                selection: articleSelection, showsDetailBesideList: showsDetailBesideList,
-                               macNavigationActions: macNavigationActions)
+                               macNavigationActions: macNavigationActions,
+                               searchExpanded: Binding(get: { isSearchExpanded }, set: { expanded in
+                                   if expanded { focusSearch() } else { closeSearch() }
+                               }))
     }
 
     private func sync() async {
@@ -455,22 +473,17 @@ struct MainView: View {
     }
 
     private func focusSearch() {
+        guard connection.state != .unauthorized else { return }
+        isSearchExpanded = true
         searchFocus += 1
     }
 
+    private func closeSearch() {
+        isSearchExpanded = false
+        search.end()
+    }
+
     @ToolbarContentBuilder private var mainToolbar: some ToolbarContent {
-        if #available(macOS 26.1, *) {
-            ToolbarItem { toolbarSearchField }
-                .visibilityPriority(.high)
-        } else if #available(macOS 26.0, *) {
-            ToolbarItem { toolbarSearchField }
-        } else {
-            ToolbarItem { toolbarSearchField.padding(.trailing, 8) }
-        }
-        if #available(macOS 26.0, *) {
-            // Give the native search field its own glass capsule.
-            ToolbarSpacer(.fixed)
-        }
         ToolbarItemGroup {
             Button { openWindow(id: "myrss-settings") } label: { MainToolbarLabel("设置", systemImage: "gearshape") }
             Button { Task { await sync() } } label: { MainToolbarLabel("同步", systemImage: "arrow.clockwise") }
@@ -484,12 +497,6 @@ struct MainView: View {
             } label: { MainToolbarLabel("添加与导入", systemImage: "plus") }
             .disabled(library.isMutating || jobs.isSubmitting)
         }
-    }
-
-    private var toolbarSearchField: some View {
-        MacArticleSearchField(model: search, focusRequest: searchFocus)
-            .frame(width: 160)
-            .accessibilityLabel("搜索文章")
     }
 
     private var isSyncingPendingChanges: Bool {
