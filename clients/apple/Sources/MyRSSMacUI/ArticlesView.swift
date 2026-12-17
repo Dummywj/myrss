@@ -64,8 +64,19 @@ struct ArticleListView: View {
         }
         .background(ArticleListMouseDown())
         .navigationTitle(title)
+        .toolbar(removing: windowToolbarTitle)
         .toolbar {
             if #available(macOS 26.0, *) {
+                ToolbarItem(id: "article-list-title") {
+                    Text(title)
+                        .font(.headline)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(maxWidth: 220, alignment: .leading)
+                        .help(title)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                .sharedBackgroundVisibility(.hidden)
                 ToolbarSpacer(.flexible)
             }
             if let actions = macNavigationActions {
@@ -194,6 +205,10 @@ struct ArticleListView: View {
         Button(article.isStarred ? "取消收藏" : "收藏") {
             Task { await model.setStarred(id: article.id, isStarred: !article.isStarred) }
         }
+    }
+
+    private var windowToolbarTitle: ToolbarDefaultItemKind? {
+        if #available(macOS 26.0, *) { .title } else { nil }
     }
 
     private var title: String {

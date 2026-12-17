@@ -30,7 +30,8 @@ struct MacToolbarLayoutTests {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("myrss-toolbar-\(UUID())")
             defer { try? FileManager.default.removeItem(at: directory) }
             let store = OfflineStore(directory: directory)
-            let subscription = try JSONCoding.decoder().decode(Subscription.self, from: Data(subscriptionJSON(group: nil).utf8))
+            let subscription = try JSONCoding.decoder().decode(Subscription.self, from: Data(
+                subscriptionJSON(title: "一份关于技术与设计的长标题订阅", group: nil).utf8))
             let group = FeedGroup(id: "group-1", name: "技术", parentId: nil)
             await store.saveLibrarySnapshot(LibrarySnapshot(groups: [group], subscriptions: [subscription]))
             let client = APIClient(endpoint: testEndpoint, token: "test-token", session: fixture.session,
@@ -85,6 +86,7 @@ struct MacToolbarLayoutTests {
 }
 
 private let listActions = ["后退", "前进", "仅未读"]
+private let searchLabel = "搜索文章"
 private let detailActions = ["设置", "同步", "任务（0）", "添加与导入"]
 private let readerActions = ["查找", "问 AI", "分享图片"]
 
@@ -94,7 +96,7 @@ private struct ToolbarLayout {
 
     func expectSamePositions(as initial: ToolbarLayout) {
         #expect(abs(dividerX - initial.dividerX) <= 1)
-        for label in listActions + detailActions {
+        for label in listActions + [searchLabel] + detailActions {
             if let frame = frames[label], let reference = initial.frames[label] {
                 #expect(abs(frame.minX - reference.minX) <= 1, "Toolbar item moved: \(label)")
             }
@@ -156,19 +158,17 @@ private final class ToolbarWindow {
 
     func verifyPermanentSearch() async throws {
         let middle = try #require(split?.arrangedSubviews[1])
-        let field = try #require(views(in: middle).compactMap { $0 as? MacArticleSearchField.Field }.first)
-        let fieldFrame = field.convert(field.bounds, to: nil)
-        let columnFrame = middle.convert(middle.bounds, to: nil)
-        let toolbar = try #require(itemFrame("仅未读"))
-        #expect(fieldFrame.minX > columnFrame.minX && fieldFrame.maxX < columnFrame.maxX)
-        #expect(fieldFrame.maxY <= toolbar.minY)
+        let field = try #require(searchField)
+        #expect(!views(in: middle).contains { $0 is MacArticleSearchField.Field })
         let regular = try #require(table(1))
         let rowFrame = regular.convert(regular.rect(ofRow: 0), to: nil)
-        #expect(rowFrame.maxY < fieldFrame.minY)
+        let gap = window.contentLayoutRect.maxY - rowFrame.maxY
+        print("Mac toolbar to first article row: \(gap) pt")
+        #expect((0...16).contains(gap), "Expected the first article immediately below the toolbar")
+        let fieldFrame = field.convert(field.bounds, to: nil)
         #expect(field.currentEditor() == nil)
 
-        field.requestFocus(1)
-        try await wait("search field focused") { field.currentEditor() != nil }
+        try sendKey("k", modifiers: .command, keyCode: 40)
         let editor = try #require(field.currentEditor() as? NSTextView)
         editor.insertText("fixture", replacementRange: NSRange(location: 0, length: 0))
         try await wait("search results displayed") {
@@ -181,22 +181,51 @@ private final class ToolbarWindow {
             self.views(in: middle).compactMap { $0 as? NSTableView } == [regular]
         }
         #expect(field.currentEditor() === editor)
-        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        editor.insertText("fixture", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        try await wait("search results before Escape") {
+            self.views(in: middle).contains { ($0 as? NSTableView)?.numberOfRows == 2 }
+        }
+        try sendKey("\u{1b}", keyCode: 53)
+        try await wait("regular articles after Escape") {
+            self.views(in: middle).compactMap { $0 as? NSTableView } == [regular]
+        }
         #expect(field.currentEditor() == nil && field.stringValue.isEmpty)
         #expect(field.convert(field.bounds, to: nil) == fieldFrame)
 
-        for (key, modifiers, keyCode) in [("k", NSEvent.ModifierFlags.command, UInt16(40)),
-                                          ("F", [.command, .shift], UInt16(3))] {
-            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
-                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: key,
-                charactersIgnoringModifiers: key, isARepeat: false, keyCode: keyCode))
-            #expect(field.handleShortcut(event))
-            #expect(field.currentEditor() != nil)
-            window.makeFirstResponder(nil)
+        try sendKey("F", modifiers: [.command, .shift], keyCode: 3)
+        let refocusedEditor = try #require(field.currentEditor() as? NSTextView)
+        refocusedEditor.insertText("fixture", replacementRange: NSRange(location: 0, length: 0))
+        try await wait("search results after refocusing") {
+            self.views(in: middle).contains { ($0 as? NSTableView)?.numberOfRows == 2 }
         }
+        let cell = try #require(field.cell as? NSSearchFieldCell)
+        let clearButton = try #require(cell.cancelButtonCell)
+        #expect(field.bounds.insetBy(dx: 0, dy: -1).contains(field.cancelButtonBounds) && !field.cancelButtonBounds.isEmpty)
+        clearButton.performClick(field)
+        try await wait("regular articles after clearing") {
+            self.views(in: middle).compactMap { $0 as? NSTableView } == [regular]
+        }
+        #expect(field.currentEditor() == nil && field.stringValue.isEmpty)
+    }
+
+    private func sendKey(_ key: String, modifiers: NSEvent.ModifierFlags = [], keyCode: UInt16) throws {
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: key,
+            charactersIgnoringModifiers: key, isARepeat: false, keyCode: keyCode))
+        NSApp.sendEvent(event)
+    }
+
+    private var searchField: MacArticleSearchField.Field? {
+        window.toolbar?.visibleItems?.compactMap { item in
+            item.view.flatMap { views(in: $0).compactMap { $0 as? MacArticleSearchField.Field }.first }
+        }.first
     }
 
     private func itemFrame(_ label: String) -> NSRect? {
+        if label == searchLabel {
+            guard let field = searchField, field.window === window, !field.isHiddenOrHasHiddenAncestor else { return nil }
+            return field.convert(field.bounds, to: nil)
+        }
         // SwiftUI places the accessory view inside the AppKit toolbar item's rendered view.
         guard let item = window.toolbar?.visibleItems?.first(where: { $0.label == label }),
               let view = item.view?.superview, view.window === window, !view.isHiddenOrHasHiddenAncestor else { return nil }
@@ -205,14 +234,13 @@ private final class ToolbarWindow {
     }
 
     func measure(_ state: String, hasChat: Bool) async throws -> ToolbarLayout {
-        let detailLabels = detailActions + (hasChat ? readerActions : [])
+        let detailLabels = [searchLabel] + detailActions + (hasChat ? readerActions : [])
         let labels = listActions + detailLabels
         try await wait("visible toolbar items for \(state)") {
             (self.window.toolbar?.items.contains { $0.label == "问 AI" } == true) == hasChat &&
                 labels.allSatisfy { self.itemFrame($0) != nil }
         }
         #expect(window.toolbar?.items.contains { $0.label == "同步文章" } != true)
-        #expect(window.toolbar?.items.contains { $0.label == "搜索文章" } != true)
         #expect(!window.isVisible && !window.isKeyWindow && !window.isMainWindow)
         #expect(window.frame.width == 1200)
         let split = try #require(split)
@@ -240,6 +268,12 @@ private final class ToolbarWindow {
             let trailingListItem = try #require(listActions.last.flatMap { frames[$0] })
             #expect(dividerX - trailingListItem.maxX <= 24, "List actions should align with the trailing divider")
         }
+        let unread = try #require(frames["仅未读"])
+        let search = try #require(frames[searchLabel])
+        let settings = try #require(frames["设置"])
+        #expect(search.minX > unread.maxX && search.maxX < settings.minX)
+        #expect((150...170).contains(search.width))
+        #expect(abs(search.midY - unread.midY) <= 1 && abs(search.midY - settings.midY) <= 1)
         var nextX = dividerX
         for label in detailLabels {
             let frame = try #require(frames[label])
