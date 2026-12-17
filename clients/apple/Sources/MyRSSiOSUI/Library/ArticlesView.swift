@@ -7,6 +7,7 @@ struct ArticleListView: View {
     let library: LibraryModel
     let scope: ArticleScope
     let isCurrentScope: () -> Bool
+    let beginSearch: () -> Void
     @Binding var selection: String?
     @Environment(ConnectionModel.self) private var connection
     @State private var coverPrefetchPosition: ArticleCoverPrefetchPosition?
@@ -18,6 +19,7 @@ struct ArticleListView: View {
         let coverStart = coverPrefetchPosition?.startIndex(for: filter, firstID: rows.first?.id) ?? 0
         let listSelection: Binding<String?>? = nil
         return List(selection: listSelection) {
+            MobileArticleSearchRow(begin: beginSearch)
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, article in
                 row(article)
                     .onAppear {

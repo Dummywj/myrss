@@ -3,214 +3,172 @@ import MyRSSSharedUI
 import SwiftUI
 import UIKit
 
+struct MobileArticleSearchRow: View {
+    let begin: () -> Void
+
+    var body: some View {
+        Section {
+            Button(action: begin) {
+                Label(MobileSearchField.prompt, systemImage: "magnifyingglass")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("articleSearchTrigger")
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+        }
+        .listSectionSeparator(.hidden)
+    }
+}
+
 struct MobileArticleSearch: ViewModifier {
     let model: ArticleSearchModel
     let library: LibraryModel
     let selectedID: String?
-    let readerIsPushed: Bool
-    let pushesReader: Bool
-    let active: Bool
+    let editor: MobileSearchEditor?
+    let offersShortcut: Bool
+    let begin: () -> Void
+    let end: () -> Void
     let select: (String) -> Void
 
-    @State private var presented = false
-    @State private var showingResults = false
-    @State private var openingReader = false
-    @State private var editor = MobileSearchEditor()
-
     func body(content: Content) -> some View {
-        ZStack {
-            content
-                .opacity(showingResults ? 0 : 1)
-                .allowsHitTesting(!showingResults)
-                .accessibilityHidden(showingResults)
-            if showingResults {
-                ArticleSearchResults(model: model, library: library, selectedID: selectedID,
-                                     select: openArticle, rerun: rerun)
-            }
-        }
-        .background {
-            MobileSearchEditorAnchor(editor: editor)
-                .frame(width: 0, height: 0)
-        }
-        .searchable(text: text, isPresented: $presented, placement: .navigationBarDrawer(displayMode: .always),
-                    prompt: MobileSearchEditor.prompt)
-        .onSubmit(of: .search) {
-            model.submit()
-            editor.dismissKeyboard()
-        }
-        .onAppear { editor.observeComposition { model.updateQuery(model.query, inputReady: committed) } }
-        .onDisappear { editor.stopObservingComposition() }
-        .onChange(of: presented) { _, isPresented in
-            guard active else { return }
-            if isPresented {
-                beginIfNeeded()
-            } else if showingResults && !openingReader {
-                showingResults = false
-                model.end()
-            }
-        }
-        .onChange(of: active) { _, isActive in
-            if !isActive, showingResults, !openingReader {
-                showingResults = false
-                model.end()
-            }
-        }
-        .onChange(of: readerIsPushed) { _, pushed in
-            if !pushed {
-                if openingReader {
-                    openingReader = false
-                    presented = true
-                } else if !presented && showingResults {
-                    showingResults = false
-                    model.end()
+        content
+            .opacity(editor == nil ? 1 : 0)
+            .allowsHitTesting(editor == nil)
+            .accessibilityHidden(editor != nil)
+            .overlay {
+                if let editor {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 12) {
+                            MobileSearchInput(model: model, editor: editor)
+                                .frame(minHeight: 44)
+                            Button("取消", action: end)
+                                .padding(.vertical, 10)
+                                .fixedSize()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                        Divider()
+                        ArticleSearchResults(model: model, library: library, selectedID: selectedID) { id in
+                            editor.dismissKeyboard()
+                            select(id)
+                        } rerun: { query in
+                            editor.dismissKeyboard()
+                            model.rerun(query)
+                        }
+                    }
+                    .background(Color(uiColor: .systemBackground))
+                    .scrollDismissesKeyboard(.interactively)
                 }
             }
-        }
-        .onChange(of: model.articles.client.requests.isAuthorized) { _, authorized in
-            if !authorized, showingResults {
-                presented = false
-                openingReader = false
-                showingResults = false
-                model.end()
-            }
-        }
-        .background {
-            if UIDevice.current.userInterfaceIdiom == .pad {
-                Button("搜索文章") {
-                    beginIfNeeded()
-                    presented = true
+            .toolbar(editor == nil ? .automatic : .hidden, for: .navigationBar)
+            .background {
+                if offersShortcut {
+                    Button(MobileSearchField.prompt, action: begin)
+                        .keyboardShortcut("k", modifiers: .command)
+                        .opacity(0)
+                        .frame(width: 0, height: 0)
+                        .accessibilityHidden(true)
                 }
-                .keyboardShortcut("k", modifiers: .command)
-                .opacity(0)
-                .frame(width: 0, height: 0)
-                .accessibilityHidden(true)
             }
-        }
     }
-
-    private var text: Binding<String> {
-        Binding(get: { showingResults ? model.query : "" }, set: { value in
-            guard active, presented || showingResults, !openingReader else { return }
-            beginIfNeeded()
-            model.updateQuery(value, inputReady: committed)
-        })
-    }
-
-    private func beginIfNeeded() {
-        guard active, !showingResults else { return }
-        model.begin()
-        showingResults = true
-    }
-
-    private func committed() -> Bool { editor.hasUnmarkedText }
-
-    private func rerun(_ query: String) {
-        if !presented { presented = true }
-        model.rerun(query)
-        editor.dismissKeyboard()
-    }
-
-    private func openArticle(_ id: String) {
-        openingReader = pushesReader
-        editor.dismissKeyboard()
-        select(id)
-    }
-
-
 }
 
-/// SwiftUI owns the search controller and field delegate. Inspect its actual
-/// UITextInput without replacing either, including at the debounce deadline.
 @MainActor
 final class MobileSearchEditor {
-    static let prompt = "搜索文章"
-    weak var anchor: UIViewController?
-    weak var retainedField: UISearchTextField?
-    private var compositionObserver: NSObjectProtocol?
-    private var compositionCommitted: (() -> Void)?
+    weak var field: MobileSearchField?
+    private var wantsFocus = true
 
-    var hasUnmarkedText: Bool {
-        guard let field, field.isFirstResponder, field.attributedPlaceholder?.string == Self.prompt else { return true }
-        return field.markedTextRange == nil
+    func requestFocus() {
+        wantsFocus = true
+        focusIfNeeded()
     }
 
-    func observeComposition(_ committed: @escaping () -> Void) {
-        compositionCommitted = committed
-        guard compositionObserver == nil else { return }
-        compositionObserver = NotificationCenter.default.addObserver(
-            forName: UITextField.textDidChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.field?.isFirstResponder == true, self.hasUnmarkedText else { return }
-                self.compositionCommitted?()
-            }
-        }
-    }
-
-    func stopObservingComposition() {
-        if let compositionObserver { NotificationCenter.default.removeObserver(compositionObserver) }
-        compositionObserver = nil
-        compositionCommitted = nil
+    func focusIfNeeded() {
+        guard wantsFocus, let field, field.window != nil else { return }
+        if field.becomeFirstResponder() { wantsFocus = false }
     }
 
     func dismissKeyboard() {
+        wantsFocus = false
         field?.resignFirstResponder()
     }
-
-    var field: UISearchTextField? {
-        guard let anchor, let window = anchor.viewIfLoaded?.window else { return nil }
-        if let retainedField, retainedField.window === window, !retainedField.isHidden,
-           retainedField.attributedPlaceholder?.string == Self.prompt {
-            return retainedField
-        }
-        let visibleController = anchor.navigationController?.topViewController
-        var controller: UIViewController? = anchor
-        while let current = controller {
-            if let field = current.navigationItem.searchController?.searchBar.searchTextField,
-               field.window === window, field.attributedPlaceholder?.string == Self.prompt {
-                retainedField = field
-                return field
-            }
-            if current === anchor.navigationController { break }
-            controller = current.parent
-        }
-        if let field = visibleController?.navigationItem.searchController?.searchBar.searchTextField,
-           field.window === window, field.attributedPlaceholder?.string == Self.prompt {
-            retainedField = field
-            return field
-        }
-        // Search placement can move the field to the navigation toolbar.
-        guard let field = Self.searchField(in: window, prompt: Self.prompt) else { return nil }
-        retainedField = field
-        return field
-    }
-
-    static func focusedSearchField(in view: UIView) -> UISearchTextField? {
-        guard let field = searchField(in: view, prompt: Self.prompt), field.isFirstResponder else { return nil }
-        return field
-    }
-
-    static func searchField(in view: UIView, prompt: String) -> UISearchTextField? {
-        if let field = view as? UISearchTextField, field.attributedPlaceholder?.string == prompt { return field }
-        for subview in view.subviews {
-            if let field = searchField(in: subview, prompt: prompt) { return field }
-        }
-        return nil
-    }
-
-
 }
 
-private struct MobileSearchEditorAnchor: UIViewControllerRepresentable {
+private struct MobileSearchInput: UIViewRepresentable {
+    let model: ArticleSearchModel
     let editor: MobileSearchEditor
 
-    func makeUIViewController(context: Context) -> UIViewController {
-        let controller = UIViewController()
-        editor.anchor = controller
-        return controller
+    func makeUIView(context: Context) -> MobileSearchField {
+        let field = MobileSearchField(model: model, editor: editor)
+        editor.field = field
+        return field
     }
 
-    func updateUIViewController(_ controller: UIViewController, context: Context) {
-        editor.anchor = controller
+    func updateUIView(_ field: MobileSearchField, context: Context) {
+        if field.markedTextRange == nil, field.text != model.query {
+            field.text = model.query
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: MobileSearchField, context: Context) -> CGSize? {
+        guard let width = proposal.width else { return nil }
+        return CGSize(width: width, height: max(36, uiView.intrinsicContentSize.height))
+    }
+}
+
+final class MobileSearchField: UISearchTextField, UITextFieldDelegate {
+    static let prompt = "搜索文章"
+
+    private let model: ArticleSearchModel
+    private weak var editor: MobileSearchEditor?
+
+    init(model: ArticleSearchModel, editor: MobileSearchEditor) {
+        self.model = model
+        self.editor = editor
+        super.init(frame: .zero)
+        placeholder = Self.prompt
+        accessibilityLabel = Self.prompt
+        accessibilityIdentifier = "articleSearchInput"
+        clearButtonMode = .always
+        returnKeyType = .search
+        font = .preferredFont(forTextStyle: .body)
+        adjustsFontForContentSizeCategory = true
+        delegate = self
+        addTarget(self, action: #selector(queryChanged), for: .editingChanged)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else { return }
+        Task { @MainActor [weak self] in self?.editor?.focusIfNeeded() }
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        // Committing a candidate can keep the same text without sending editingChanged.
+        queryChanged()
+    }
+
+    @objc private func queryChanged() {
+        guard markedTextRange == nil else { return }
+        model.updateQuery(text ?? "") { [weak self] in self?.markedTextRange == nil }
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        guard markedTextRange == nil else { return false }
+        queryChanged()
+        model.submit()
+        editor?.dismissKeyboard()
+        return false
     }
 }
