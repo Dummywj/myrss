@@ -41,7 +41,7 @@ struct MacToolbarLayoutTests {
             try await host.wait("fixture article and sidebar rows") {
                 host.table(1)?.numberOfRows == 1 && host.table(0)?.numberOfRows == 5
             }
-            let initial = try await host.measure("all / empty", hasChat: false)
+            let initial = try await host.measure("all / empty", hasChat: false, listTitle: "全部订阅")
             #expect(host.searchField == nil)
 
             let articleList = try #require(host.table(1))
@@ -71,9 +71,6 @@ struct MacToolbarLayoutTests {
                 }
                 let afterScopeChange = try await host.measure("\(scope.name) / reset", hasChat: false)
                 afterScopeChange.expectSamePositions(as: initial)
-                if case .group = selection {
-                    try await host.verifyNarrowLayout()
-                }
 
                 host.navigation.goBack()
                 _ = try await host.measure("\(scope.name) / back", hasChat: true)
@@ -86,6 +83,8 @@ struct MacToolbarLayoutTests {
             }
 
             try await host.verifyExpandableSearch()
+            try await host.verifyNarrowLayout(scopes: [(.subscription(subscription.id), subscription.displayTitle),
+                                                       (.group(group.id), group.name)])
         }
     }
 }
@@ -267,16 +266,23 @@ private final class ToolbarWindow {
         try #require(action(button, selector))
     }
 
-    func verifyNarrowLayout() async throws {
+    func verifyNarrowLayout(scopes: [(LibrarySelection, String)]) async throws {
         let split = try #require(split)
-        let divider = split.arrangedSubviews[2].frame.minX - split.dividerThickness
         let sidebarEnd = split.arrangedSubviews[0].frame.maxX
-        defer { split.setPosition(divider, ofDividerAt: 1) }
         split.setPosition(sidebarEnd + 320, ofDividerAt: 1)
         try await wait("middle column is at its minimum width") {
-            abs(split.arrangedSubviews[2].frame.minX - split.arrangedSubviews[0].frame.maxX - 320) <= 2
+            // The middle subview extends underneath the sidebar. Measure between the dividers.
+            let left = split.arrangedSubviews[0].frame.maxX
+            let right = split.arrangedSubviews[2].frame.minX - split.dividerThickness
+            return abs(right - left - 320) < 0.5
         }
-        _ = try await measure("narrow column / long group title", hasChat: false)
+        for (selection, title) in scopes {
+            navigation.selectScope(selection)
+            let layout = try await measure("narrow column / \(selection)", hasChat: false, listTitle: title)
+            let search = try #require(layout.frames[searchLabel])
+            #expect(search.maxX <= layout.dividerX - split.dividerThickness,
+                    "All four actions should fit before the trailing divider at 320 pt in \(selection)")
+        }
     }
 
     private func sendKey(_ key: String, modifiers: NSEvent.ModifierFlags = [], keyCode: UInt16) throws {
@@ -299,11 +305,25 @@ private final class ToolbarWindow {
         return frame.isEmpty ? nil : frame
     }
 
-    func measure(_ state: String, hasChat: Bool) async throws -> ToolbarLayout {
+    private func titleFrame(_ title: String) -> NSRect? {
+        // The heading's accessibility frame tracks the text inside the padded toolbar item.
+        let item = window.toolbar?.visibleItems?.first { $0.itemIdentifier.rawValue == "article-list-title" }
+        guard let item,
+              let view = item.view, view.window === window, !view.isHiddenOrHasHiddenAncestor,
+              let heading = accessibilityNodes(in: view).first(where: {
+                  accessibilityValue("accessibilityRole", of: $0) as? String == "AXHeading"
+                      && accessibilityValue("accessibilityLabel", of: $0) as? String == title
+              }), let screenFrame = accessibilityValue("accessibilityFrame", of: heading) as? NSRect,
+              !screenFrame.isEmpty else { return nil }
+        return window.convertFromScreen(screenFrame)
+    }
+
+    func measure(_ state: String, hasChat: Bool, listTitle: String? = nil) async throws -> ToolbarLayout {
         let detailLabels = detailActions + (hasChat ? readerActions : [])
         let labels = listActions + detailLabels
         try await wait("visible toolbar items for \(state)") {
-            (self.window.toolbar?.items.contains { $0.label == "问 AI" } == true) == hasChat &&
+            if #available(macOS 26.0, *), let listTitle, self.titleFrame(listTitle) == nil { return false }
+            return (self.window.toolbar?.items.contains { $0.label == "问 AI" } == true) == hasChat &&
                 labels.allSatisfy { self.itemFrame($0) != nil }
         }
         #expect(window.toolbar?.items.contains { $0.label == "同步文章" } != true)
@@ -320,7 +340,8 @@ private final class ToolbarWindow {
         let dividerX = detailFrame.minX
         for label in listActions {
             let frame = try #require(frames[label])
-            #expect(frame.minX >= sidebarEnd && frame.maxX <= dividerX, "List item outside middle column: \(label)")
+            #expect(frame.minX >= sidebarEnd && frame.maxX <= dividerX,
+                    "\(label) at \(frame) outside middle column \(sidebarEnd)...\(dividerX) in \(state)")
             #expect(window.toolbar?.items.filter { $0.label == label }.count == 1)
         }
         for (left, right) in zip(listActions, listActions.dropFirst()) {
@@ -331,6 +352,13 @@ private final class ToolbarWindow {
         if #available(macOS 26.0, *) {
             let trailingListItem = try #require(listActions.last.flatMap { frames[$0] })
             #expect(dividerX - trailingListItem.maxX <= 24, "List actions should align with the trailing divider")
+            if let listTitle {
+                let title = try #require(titleFrame(listTitle))
+                let firstAction = try #require(frames["后退"])
+                let leadingOffset = title.minX - sidebarEnd
+                #expect((16...20).contains(leadingOffset), "Title inset from the sidebar divider in \(state)")
+                #expect(firstAction.minX - title.maxX >= 8, "Title should leave space before the first action in \(state)")
+            }
         }
         var nextX = dividerX
         for label in detailLabels {

@@ -4,13 +4,15 @@ import SwiftUI
 import AppKit
 
 struct ArticleListView: View {
+    private static let titleLeadingInset: CGFloat = 14
+
     let model: ArticlesModel
     let library: LibraryModel
     let scope: ArticleScope
     @Binding var selection: String?
     @Environment(ConnectionModel.self) private var connection
     @State private var coverPrefetch = CoverPrefetch()
-    @State private var titleWidth: CGFloat = 120
+    @State private var titleItemWidth: CGFloat = 120
     var showsDetailBesideList = false
     var macNavigationActions: MacNavigationActions?
     var searchExpanded: Binding<Bool>?
@@ -66,10 +68,10 @@ struct ArticleListView: View {
         }
         .background(ArticleListMouseDown())
         .onGeometryChange(for: CGFloat.self, of: { geometry in
-            // Reserve space for all four native toolbar controls and the toolbar insets.
+            // Budget the whole title item, including its padding, after reserving space for the controls.
             min(220, max(120, geometry.size.width - 200))
         }) { width in
-            titleWidth = width
+            titleItemWidth = width
         }
         .navigationTitle(title)
         .toolbar(removing: windowToolbarTitle)
@@ -80,9 +82,10 @@ struct ArticleListView: View {
                         .font(.headline)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .frame(maxWidth: titleWidth, alignment: .leading)
+                        .frame(maxWidth: titleItemWidth - Self.titleLeadingInset, alignment: .leading)
                         .help(title)
                         .accessibilityAddTraits(.isHeader)
+                        .padding(.leading, Self.titleLeadingInset)
                 }
                 .sharedBackgroundVisibility(.hidden)
                 ToolbarSpacer(.flexible)
