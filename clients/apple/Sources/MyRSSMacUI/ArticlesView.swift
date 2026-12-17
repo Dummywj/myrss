@@ -10,8 +10,10 @@ struct ArticleListView: View {
     @Binding var selection: String?
     @Environment(ConnectionModel.self) private var connection
     @State private var coverPrefetch = CoverPrefetch()
+    @State private var titleWidth: CGFloat = 120
     var showsDetailBesideList = false
     var macNavigationActions: MacNavigationActions?
+    var searchExpanded: Binding<Bool>?
 
     var body: some View {
         let filter = model.filter
@@ -63,6 +65,12 @@ struct ArticleListView: View {
             }
         }
         .background(ArticleListMouseDown())
+        .onGeometryChange(for: CGFloat.self, of: { geometry in
+            // Reserve space for all four native toolbar controls and the toolbar insets.
+            min(220, max(120, geometry.size.width - 200))
+        }) { width in
+            titleWidth = width
+        }
         .navigationTitle(title)
         .toolbar(removing: windowToolbarTitle)
         .toolbar {
@@ -71,8 +79,8 @@ struct ArticleListView: View {
                     Text(title)
                         .font(.headline)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .frame(maxWidth: 220, alignment: .leading)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: titleWidth, alignment: .leading)
                         .help(title)
                         .accessibilityAddTraits(.isHeader)
                 }
@@ -99,6 +107,16 @@ struct ArticleListView: View {
                 })) { MainToolbarLabel("仅未读", systemImage: model.filter.unreadOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
                 .toggleStyle(.button)
                 .accessibilityLabel("仅显示未读文章")
+            }
+            if let searchExpanded {
+                ToolbarItem {
+                    Toggle(isOn: searchExpanded) {
+                        MainToolbarLabel("搜索文章", systemImage: "magnifyingglass")
+                    }
+                    .toggleStyle(.button)
+                    .help("搜索文章 (⌘K)")
+                    .accessibilityLabel("搜索文章")
+                }
             }
         }
         .refreshable { await model.reload() }

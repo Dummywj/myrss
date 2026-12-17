@@ -32,7 +32,7 @@ struct MacToolbarLayoutTests {
             let store = OfflineStore(directory: directory)
             let subscription = try JSONCoding.decoder().decode(Subscription.self, from: Data(
                 subscriptionJSON(title: "一份关于技术与设计的长标题订阅", group: nil).utf8))
-            let group = FeedGroup(id: "group-1", name: "技术", parentId: nil)
+            let group = FeedGroup(id: "group-1", name: String(repeating: "技术与设计", count: 12), parentId: nil)
             await store.saveLibrarySnapshot(LibrarySnapshot(groups: [group], subscriptions: [subscription]))
             let client = APIClient(endpoint: testEndpoint, token: "test-token", session: fixture.session,
                                    maxNetworkRetries: 0, offlineStore: store)
@@ -42,7 +42,7 @@ struct MacToolbarLayoutTests {
                 host.table(1)?.numberOfRows == 1 && host.table(0)?.numberOfRows == 5
             }
             let initial = try await host.measure("all / empty", hasChat: false)
-            try await host.verifyPermanentSearch()
+            #expect(host.searchField == nil)
 
             let articleList = try #require(host.table(1))
             articleList.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
@@ -71,6 +71,9 @@ struct MacToolbarLayoutTests {
                 }
                 let afterScopeChange = try await host.measure("\(scope.name) / reset", hasChat: false)
                 afterScopeChange.expectSamePositions(as: initial)
+                if case .group = selection {
+                    try await host.verifyNarrowLayout()
+                }
 
                 host.navigation.goBack()
                 _ = try await host.measure("\(scope.name) / back", hasChat: true)
@@ -81,12 +84,14 @@ struct MacToolbarLayoutTests {
                     host.table(1)?.numberOfRows == 1 && host.table(1)?.selectedRow == -1
                 }
             }
+
+            try await host.verifyExpandableSearch()
         }
     }
 }
 
-private let listActions = ["后退", "前进", "仅未读"]
 private let searchLabel = "搜索文章"
+private let listActions = ["后退", "前进", "仅未读", searchLabel]
 private let detailActions = ["设置", "同步", "任务（0）", "添加与导入"]
 private let readerActions = ["查找", "问 AI", "分享图片"]
 
@@ -96,7 +101,7 @@ private struct ToolbarLayout {
 
     func expectSamePositions(as initial: ToolbarLayout) {
         #expect(abs(dividerX - initial.dividerX) <= 1)
-        for label in listActions + [searchLabel] + detailActions {
+        for label in listActions + detailActions {
             if let frame = frames[label], let reference = initial.frames[label] {
                 #expect(abs(frame.minX - reference.minX) <= 1, "Toolbar item moved: \(label)")
             }
@@ -120,6 +125,8 @@ private final class ToolbarWindow {
 
     init(client: APIClient) {
         _ = NSApplication.shared
+        // Enable SwiftUI's virtual accessibility nodes in the offscreen test runner.
+        NSApp.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
         let connection = ConnectionModel(tokenStore: InMemoryTokenStore())
         let suiteName = "app.myrss.mac-toolbar.\(UUID().uuidString)"
         defaultsSuiteName = suiteName
@@ -156,56 +163,120 @@ private final class ToolbarWindow {
         return views(in: split.arrangedSubviews[column]).compactMap { $0 as? NSTableView }.first
     }
 
-    func verifyPermanentSearch() async throws {
+    func verifyExpandableSearch() async throws {
         let middle = try #require(split?.arrangedSubviews[1])
-        let field = try #require(searchField)
-        #expect(!views(in: middle).contains { $0 is MacArticleSearchField.Field })
         let regular = try #require(table(1))
         let rowFrame = regular.convert(regular.rect(ofRow: 0), to: nil)
         let gap = window.contentLayoutRect.maxY - rowFrame.maxY
-        print("Mac toolbar to first article row: \(gap) pt")
         #expect((0...16).contains(gap), "Expected the first article immediately below the toolbar")
-        let fieldFrame = field.convert(field.bounds, to: nil)
-        #expect(field.currentEditor() == nil)
+        #expect(searchField == nil)
 
-        try sendKey("k", modifiers: .command, keyCode: 40)
+        func tables() -> [NSTableView] {
+            views(in: middle).compactMap { $0 as? NSTableView }
+        }
+        func focusedSearch() async throws -> MacArticleSearchField.Field {
+            try await wait("expanded search field exists") { self.searchField != nil }
+            let field = try #require(searchField)
+            try await wait("expanded search has keyboard focus") { field.currentEditor() != nil }
+            #expect(tables() == [regular])
+            let frame = field.convert(field.bounds, to: nil)
+            let expandedRow = regular.convert(regular.rect(ofRow: 0), to: nil)
+            #expect(field.inputText.isEmpty)
+            #expect(frame.maxY <= window.contentLayoutRect.maxY && frame.minY >= expandedRow.maxY)
+            return field
+        }
+        func showResults(_ field: MacArticleSearchField.Field) async throws {
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            editor.insertText("fixture", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            try await wait("two search results displayed") { tables().contains { $0.numberOfRows == 2 } }
+        }
+        func expectCollapsed(_ field: MacArticleSearchField.Field) async throws {
+            try await wait("search collapsed and regular list restored") {
+                self.searchField == nil && tables() == [regular] && field.currentEditor() == nil
+            }
+        }
+
+        try pressToolbarSearch()
+        let field = try await focusedSearch()
         let editor = try #require(field.currentEditor() as? NSTextView)
-        editor.insertText("fixture", replacementRange: NSRange(location: 0, length: 0))
-        try await wait("search results displayed") {
-            self.views(in: middle).contains { ($0 as? NSTableView)?.numberOfRows == 2 }
+        editor.insertText(" ", replacementRange: NSRange(location: 0, length: 0))
+        try await wait("whitespace leaves the regular list onscreen") {
+            field.inputText == " " && tables() == [regular]
         }
-        #expect(field.convert(field.bounds, to: nil) == fieldFrame)
-
-        editor.insertText(" ", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
-        try await wait("regular articles displayed for whitespace") {
-            self.views(in: middle).compactMap { $0 as? NSTableView } == [regular]
-        }
-        #expect(field.currentEditor() === editor)
-        editor.insertText("fixture", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
-        try await wait("search results before Escape") {
-            self.views(in: middle).contains { ($0 as? NSTableView)?.numberOfRows == 2 }
-        }
-        try sendKey("\u{1b}", keyCode: 53)
-        try await wait("regular articles after Escape") {
-            self.views(in: middle).compactMap { $0 as? NSTableView } == [regular]
-        }
-        #expect(field.currentEditor() == nil && field.stringValue.isEmpty)
-        #expect(field.convert(field.bounds, to: nil) == fieldFrame)
-
-        try sendKey("F", modifiers: [.command, .shift], keyCode: 3)
-        let refocusedEditor = try #require(field.currentEditor() as? NSTextView)
-        refocusedEditor.insertText("fixture", replacementRange: NSRange(location: 0, length: 0))
-        try await wait("search results after refocusing") {
-            self.views(in: middle).contains { ($0 as? NSTableView)?.numberOfRows == 2 }
-        }
+        try await showResults(field)
         let cell = try #require(field.cell as? NSSearchFieldCell)
         let clearButton = try #require(cell.cancelButtonCell)
         #expect(field.bounds.insetBy(dx: 0, dy: -1).contains(field.cancelButtonBounds) && !field.cancelButtonBounds.isEmpty)
         clearButton.performClick(field)
-        try await wait("regular articles after clearing") {
-            self.views(in: middle).compactMap { $0 as? NSTableView } == [regular]
+        try await wait("clearing restores regular articles and keeps search focused") {
+            self.searchField === field && field.currentEditor() != nil && field.inputText.isEmpty && tables() == [regular]
         }
-        #expect(field.currentEditor() == nil && field.stringValue.isEmpty)
+        try await showResults(field)
+        try sendKey("\u{1b}", keyCode: 53)
+        try await expectCollapsed(field)
+
+        try sendKey("k", modifiers: .command, keyCode: 40)
+        let reopened = try await focusedSearch()
+        try await showResults(reopened)
+        try pressToolbarSearch()
+        try await expectCollapsed(reopened)
+
+        try sendKey("F", modifiers: [.command, .shift], keyCode: 3)
+        let refocused = try await focusedSearch()
+        try await showResults(refocused)
+        let starredRow = try #require(table(0)?.rowView(atRow: 1, makeIfNecessary: false))
+        let starred = try #require(views(in: starredRow).lazy.flatMap(accessibilityNodes(in:)).first {
+            accessibilityValue("accessibilityRole", of: $0) as? String == "AXButton"
+                && accessibilityValue("accessibilityLabel", of: $0) as? String == "收藏"
+        })
+        try press(starred)
+        try await expectCollapsed(refocused)
+        #expect(navigation.current.selection == .starred)
+        try sendKey("k", modifiers: .command, keyCode: 40)
+        let inNewScope = try await focusedSearch()
+        #expect(window.makeFirstResponder(regular))
+        try sendKey("\u{1b}", keyCode: 53)
+        try await expectCollapsed(inNewScope)
+    }
+
+    private func pressToolbarSearch() throws {
+        let item = try #require(window.toolbar?.visibleItems?.first { $0.label == searchLabel })
+        let view = try #require(item.view)
+        let toggle = try #require(accessibilityNodes(in: view).first {
+            accessibilityValue("accessibilityLabel", of: $0) as? String == searchLabel
+        })
+        try press(toggle)
+    }
+
+    private func accessibilityValue(_ property: String, of object: NSObject) -> Any? {
+        guard object.responds(to: NSSelectorFromString(property)) else { return nil }
+        return object.value(forKey: property)
+    }
+
+    private func accessibilityNodes(in object: NSObject) -> [NSObject] {
+        let children = accessibilityValue("accessibilityChildren", of: object) as? [NSObject] ?? []
+        return [object] + children.flatMap(accessibilityNodes(in:))
+    }
+
+    private func press(_ button: NSObject) throws {
+        // SwiftUI's accessibility nodes expose the selector without protocol conformance.
+        let selector = NSSelectorFromString("accessibilityPerformPress")
+        try #require(button.responds(to: selector))
+        typealias Action = @convention(c) (AnyObject, Selector) -> Bool
+        let action = unsafeBitCast(button.method(for: selector), to: Action.self)
+        try #require(action(button, selector))
+    }
+
+    func verifyNarrowLayout() async throws {
+        let split = try #require(split)
+        let divider = split.arrangedSubviews[2].frame.minX - split.dividerThickness
+        let sidebarEnd = split.arrangedSubviews[0].frame.maxX
+        defer { split.setPosition(divider, ofDividerAt: 1) }
+        split.setPosition(sidebarEnd + 320, ofDividerAt: 1)
+        try await wait("middle column is at its minimum width") {
+            abs(split.arrangedSubviews[2].frame.minX - split.arrangedSubviews[0].frame.maxX - 320) <= 2
+        }
+        _ = try await measure("narrow column / long group title", hasChat: false)
     }
 
     private func sendKey(_ key: String, modifiers: NSEvent.ModifierFlags = [], keyCode: UInt16) throws {
@@ -215,17 +286,12 @@ private final class ToolbarWindow {
         NSApp.sendEvent(event)
     }
 
-    private var searchField: MacArticleSearchField.Field? {
-        window.toolbar?.visibleItems?.compactMap { item in
-            item.view.flatMap { views(in: $0).compactMap { $0 as? MacArticleSearchField.Field }.first }
-        }.first
+    var searchField: MacArticleSearchField.Field? {
+        guard let middle = split?.arrangedSubviews[1] else { return nil }
+        return views(in: middle).compactMap { $0 as? MacArticleSearchField.Field }.first
     }
 
     private func itemFrame(_ label: String) -> NSRect? {
-        if label == searchLabel {
-            guard let field = searchField, field.window === window, !field.isHiddenOrHasHiddenAncestor else { return nil }
-            return field.convert(field.bounds, to: nil)
-        }
         // SwiftUI places the accessory view inside the AppKit toolbar item's rendered view.
         guard let item = window.toolbar?.visibleItems?.first(where: { $0.label == label }),
               let view = item.view?.superview, view.window === window, !view.isHiddenOrHasHiddenAncestor else { return nil }
@@ -234,7 +300,7 @@ private final class ToolbarWindow {
     }
 
     func measure(_ state: String, hasChat: Bool) async throws -> ToolbarLayout {
-        let detailLabels = [searchLabel] + detailActions + (hasChat ? readerActions : [])
+        let detailLabels = detailActions + (hasChat ? readerActions : [])
         let labels = listActions + detailLabels
         try await wait("visible toolbar items for \(state)") {
             (self.window.toolbar?.items.contains { $0.label == "问 AI" } == true) == hasChat &&
@@ -252,8 +318,6 @@ private final class ToolbarWindow {
             (label, try #require(itemFrame(label)))
         })
         let dividerX = detailFrame.minX
-        let positions = labels.compactMap { label in frames[label].map { "\(label)=\($0.minX)" } }
-        print("Mac toolbar \(state) (detail starts at \(dividerX)): \(positions.joined(separator: ", "))")
         for label in listActions {
             let frame = try #require(frames[label])
             #expect(frame.minX >= sidebarEnd && frame.maxX <= dividerX, "List item outside middle column: \(label)")
@@ -268,12 +332,6 @@ private final class ToolbarWindow {
             let trailingListItem = try #require(listActions.last.flatMap { frames[$0] })
             #expect(dividerX - trailingListItem.maxX <= 24, "List actions should align with the trailing divider")
         }
-        let unread = try #require(frames["仅未读"])
-        let search = try #require(frames[searchLabel])
-        let settings = try #require(frames["设置"])
-        #expect(search.minX > unread.maxX && search.maxX < settings.minX)
-        #expect((150...170).contains(search.width))
-        #expect(abs(search.midY - unread.midY) <= 1 && abs(search.midY - settings.midY) <= 1)
         var nextX = dividerX
         for label in detailLabels {
             let frame = try #require(frames[label])
