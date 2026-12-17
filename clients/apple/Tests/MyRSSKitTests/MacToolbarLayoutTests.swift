@@ -16,6 +16,12 @@ struct MacToolbarLayoutTests {
             let fixture = ArticleHTTPFixture { request in
                 switch request.url?.path {
                 case "/api/v1/articles": return json(200, articlePage([articleJSON(read: true, starred: true)]))
+                case "/api/v1/articles/search":
+                    return json(200, """
+                    {"query":"fixture","mode":"lexical","total":2,"has_more":false,"items":[
+                    {"article":\(articleJSON(id: "hit-1")),"snippet":"fixture","match_source":"title","highlights":[],"score":2},
+                    {"article":\(articleJSON(id: "hit-2")),"snippet":"fixture","match_source":"title","highlights":[],"score":1}]}
+                    """)
                 case "/api/v1/articles/a1": return json(200, articleDetailJSON(read: true))
                 default: return json(404, "{}")
                 }
@@ -35,6 +41,7 @@ struct MacToolbarLayoutTests {
                 host.table(1)?.numberOfRows == 1 && host.table(0)?.numberOfRows == 5
             }
             let initial = try await host.measure("all / empty", hasChat: false)
+            try await host.verifyPermanentSearch()
 
             let articleList = try #require(host.table(1))
             articleList.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
@@ -79,7 +86,7 @@ struct MacToolbarLayoutTests {
 
 private let listActions = ["后退", "前进", "仅未读"]
 private let detailActions = ["设置", "同步", "任务（0）", "添加与导入"]
-private let readerActions = ["查找", "问 AI"]
+private let readerActions = ["查找", "问 AI", "分享图片"]
 
 private struct ToolbarLayout {
     let dividerX: CGFloat
@@ -147,6 +154,48 @@ private final class ToolbarWindow {
         return views(in: split.arrangedSubviews[column]).compactMap { $0 as? NSTableView }.first
     }
 
+    func verifyPermanentSearch() async throws {
+        let middle = try #require(split?.arrangedSubviews[1])
+        let field = try #require(views(in: middle).compactMap { $0 as? MacArticleSearchField.Field }.first)
+        let fieldFrame = field.convert(field.bounds, to: nil)
+        let columnFrame = middle.convert(middle.bounds, to: nil)
+        let toolbar = try #require(itemFrame("仅未读"))
+        #expect(fieldFrame.minX > columnFrame.minX && fieldFrame.maxX < columnFrame.maxX)
+        #expect(fieldFrame.maxY <= toolbar.minY)
+        let regular = try #require(table(1))
+        let rowFrame = regular.convert(regular.rect(ofRow: 0), to: nil)
+        #expect(rowFrame.maxY < fieldFrame.minY)
+        #expect(field.currentEditor() == nil)
+
+        field.requestFocus(1)
+        try await wait("search field focused") { field.currentEditor() != nil }
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.insertText("fixture", replacementRange: NSRange(location: 0, length: 0))
+        try await wait("search results displayed") {
+            self.views(in: middle).contains { ($0 as? NSTableView)?.numberOfRows == 2 }
+        }
+        #expect(field.convert(field.bounds, to: nil) == fieldFrame)
+
+        editor.insertText(" ", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        try await wait("regular articles displayed for whitespace") {
+            self.views(in: middle).compactMap { $0 as? NSTableView } == [regular]
+        }
+        #expect(field.currentEditor() === editor)
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        #expect(field.currentEditor() == nil && field.stringValue.isEmpty)
+        #expect(field.convert(field.bounds, to: nil) == fieldFrame)
+
+        for (key, modifiers, keyCode) in [("k", NSEvent.ModifierFlags.command, UInt16(40)),
+                                          ("F", [.command, .shift], UInt16(3))] {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: key,
+                charactersIgnoringModifiers: key, isARepeat: false, keyCode: keyCode))
+            #expect(field.handleShortcut(event))
+            #expect(field.currentEditor() != nil)
+            window.makeFirstResponder(nil)
+        }
+    }
+
     private func itemFrame(_ label: String) -> NSRect? {
         // SwiftUI places the accessory view inside the AppKit toolbar item's rendered view.
         guard let item = window.toolbar?.visibleItems?.first(where: { $0.label == label }),
@@ -163,6 +212,7 @@ private final class ToolbarWindow {
                 labels.allSatisfy { self.itemFrame($0) != nil }
         }
         #expect(window.toolbar?.items.contains { $0.label == "同步文章" } != true)
+        #expect(window.toolbar?.items.contains { $0.label == "搜索文章" } != true)
         #expect(!window.isVisible && !window.isKeyWindow && !window.isMainWindow)
         #expect(window.frame.width == 1200)
         let split = try #require(split)

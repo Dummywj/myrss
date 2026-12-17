@@ -6,7 +6,6 @@ import UIKit
 struct MobileArticleSearch: ViewModifier {
     let model: ArticleSearchModel
     let library: LibraryModel
-    let scope: ArticleScope
     let selectedID: String?
     let readerIsPushed: Bool
     let pushesReader: Bool
@@ -99,7 +98,7 @@ struct MobileArticleSearch: ViewModifier {
 
     private func beginIfNeeded() {
         guard active, !showingResults else { return }
-        model.begin(currentScope: scope)
+        model.begin()
         showingResults = true
     }
 

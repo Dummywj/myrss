@@ -41,7 +41,6 @@ struct MainView: View {
     @State private var jobs: JobsModel
     @State private var articles: ArticlesModel
     @State private var search: ArticleSearchModel
-    @State private var isSearching = false
     @State private var searchFocus = 0
     @State private var recovery: RecoveryModel
     @State private var preferences: ClientPreferences
@@ -81,7 +80,7 @@ struct MainView: View {
         if let offlineCache { connection.registerOfflineCache(offlineCache) }
         let jobs = JobsModel(client: client, library: library, message: message)
         _articles = State(initialValue: articles)
-        _search = State(initialValue: ArticleSearchModel(articles: articles, library: library))
+        _search = State(initialValue: ArticleSearchModel(articles: articles))
         _jobs = State(initialValue: jobs)
         _macNavigation = State(initialValue: MacNavigationState(selection: initialSelection))
         _recovery = State(initialValue: RecoveryModel(connection: connection, library: library, articles: articles, jobs: jobs, offlineCache: offlineCache))
@@ -152,7 +151,6 @@ struct MainView: View {
             .onChange(of: scenePhase) { _, phase in recovery.setActive(phase == .active) }
             .onChange(of: selection) { _, value in
                 preferences.lastScope = value.articleScope
-                if isSearching { search.updateCurrentScope(value.articleScope) }
             }
             .onChange(of: library.isLoading) { wasLoading, isLoading in
                 if isLoading && connection.requests.isOnline { onlineLibraryLoadStarted = true }
@@ -163,7 +161,7 @@ struct MainView: View {
             }
             .onChange(of: connection.state) { _, state in
                 if state == .unauthorized {
-                    closeSearch()
+                    search.end()
                     ReaderWebHost.shared.onPositionSaved = nil
                     ReaderWebHost.shared.onPositionFlush = nil
                     recovery.suspend()
@@ -178,7 +176,7 @@ struct MainView: View {
                 ReaderWebHost.shared.onPositionFlush = nil
             }
             .focusedSceneValue(\.macNavigationActions, macNavigationActions)
-            .focusedSceneValue(\.macArticleSearch, openSearch)
+            .focusedSceneValue(\.macArticleSearch, focusSearch)
     }
 
     @ViewBuilder private var navigation: some View {
@@ -186,24 +184,27 @@ struct MainView: View {
             libraryList()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 360)
         } content: {
+            let hasQuery = !search.trimmedQuery.isEmpty
             ZStack {
                 scope(selection, showsDetailBesideList: true)
-                    .opacity(isSearching ? 0 : 1)
-                    .allowsHitTesting(!isSearching)
-                    .accessibilityHidden(isSearching)
-                if isSearching {
-                    VStack(spacing: 0) {
-                        MacArticleSearchField(model: search, focusRequest: searchFocus, close: closeSearch)
-                            .frame(height: 24)
-                            .padding(.horizontal, 12)
-                            .padding(.top, 8)
-                        ArticleSearchResults(model: search, library: library,
-                                             selectedID: macNavigation.current.articleId,
-                                             select: { id in macNavigation.selectArticle(id, in: selection) },
-                                             rerun: search.rerun)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .opacity(hasQuery ? 0 : 1)
+                    .allowsHitTesting(!hasQuery)
+                    .accessibilityHidden(hasQuery)
+                if hasQuery {
+                    ArticleSearchResults(model: search, library: library,
+                                         selectedID: macNavigation.current.articleId,
+                                         select: { id in macNavigation.selectArticle(id, in: selection) })
                 }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    MacArticleSearchField(model: search, focusRequest: searchFocus)
+                        .frame(height: 24)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                    Divider()
+                }
+                .background(.background)
             }
             .navigationSplitViewColumnWidth(min: 320, ideal: 400, max: 640)
         } detail: {
@@ -463,33 +464,22 @@ struct MainView: View {
         preferences.lastScope = .all
     }
 
-    private func openSearch() {
-        if !isSearching {
-            search.begin(currentScope: selection.articleScope)
-            isSearching = true
-        }
+    private func focusSearch() {
         searchFocus += 1
-    }
-
-    private func closeSearch() {
-        isSearching = false
-        search.end()
     }
 
     @ToolbarContentBuilder private var mainToolbar: some ToolbarContent {
         ToolbarItemGroup {
-            Button(action: openSearch) { Label("搜索文章", systemImage: "magnifyingglass") }
-                .help("搜索文章 (⌘K)")
-            Button { openWindow(id: "myrss-settings") } label: { Label("设置", systemImage: "gearshape") }
-            Button { Task { await sync() } } label: { Label("同步", systemImage: "arrow.clockwise") }
+            Button { openWindow(id: "myrss-settings") } label: { MainToolbarLabel("设置", systemImage: "gearshape") }
+            Button { Task { await sync() } } label: { MainToolbarLabel("同步", systemImage: "arrow.clockwise") }
                 .keyboardShortcut("r", modifiers: .command)
-            Button { showJobs = true } label: { Label("任务（\(jobs.activeCount)）", systemImage: "list.bullet.rectangle") }
+            Button { showJobs = true } label: { MainToolbarLabel("任务（\(jobs.activeCount)）", systemImage: "list.bullet.rectangle") }
             Menu {
                 Button("新增订阅", systemImage: "plus") { editor = .newSubscription }
                 Button("新建分组", systemImage: "folder.badge.plus") { editor = .newGroup() }
                     .disabled(!connection.requests.isOnline)
                 Button("导入 OPML", systemImage: "square.and.arrow.down") { fileMessage = nil; showImport = true }
-            } label: { Label("添加与导入", systemImage: "plus") }
+            } label: { MainToolbarLabel("添加与导入", systemImage: "plus") }
             .disabled(library.isMutating || jobs.isSubmitting)
         }
     }

@@ -125,12 +125,12 @@ struct ArticleReaderView: View {
                 Button {
                     if findPresented { closeFind() } else { openFind() }
                 } label: {
-                    Label("查找", systemImage: "magnifyingglass")
+                    MainToolbarLabel("查找", systemImage: "magnifyingglass")
                 }
                 .disabled(!canFind)
             }
             ToolbarItem {
-                Button { chatPresented.toggle() } label: { Label("问 AI", systemImage: "bubble.left.and.text.bubble.right") }
+                Button { chatPresented.toggle() } label: { MainToolbarLabel("问 AI", systemImage: "bubble.left.and.text.bubble.right") }
             }
             ToolbarItem { shareMenu }
         }
@@ -409,7 +409,7 @@ struct ArticleReaderView: View {
             Button { exportArticle(.save) } label: { Label("存储长图…", systemImage: "square.and.arrow.down") }
             Button { exportArticle(.share) } label: { Label("系统分享…", systemImage: "square.and.arrow.up") }
         } label: {
-            Label("分享图片", systemImage: "square.and.arrow.up")
+            MainToolbarLabel("分享图片", systemImage: "square.and.arrow.up")
         }
         .disabled(shareTask != nil || !hasContent)
     }

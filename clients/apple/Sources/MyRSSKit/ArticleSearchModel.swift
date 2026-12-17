@@ -6,17 +6,10 @@ import Observation
 public final class ArticleSearchModel {
     struct Request: Sendable, Equatable {
         let query: String
-        let scope: ArticleScope
-        let state: ArticleSearchStateFilter
-        let sort: ArticleSearchSort
         let offset: Int
     }
 
     public private(set) var query = ""
-    public private(set) var scope: ArticleScope = .all
-    public private(set) var currentScope: ArticleScope?
-    public private(set) var state: ArticleSearchStateFilter = .all
-    public private(set) var sort: ArticleSearchSort = .relevance
     public private(set) var isLoading = false
     public private(set) var isOffline = false
     public private(set) var hasMore = false
@@ -26,7 +19,6 @@ public final class ArticleSearchModel {
 
     private var results: [ArticleSearchHit] = []
     @ObservationIgnored public let articles: ArticlesModel
-    @ObservationIgnored private let library: LibraryModel?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let historyKey: String
     @ObservationIgnored private let fetch: (Request) async throws -> ArticleSearchResponse
@@ -38,23 +30,15 @@ public final class ArticleSearchModel {
     @ObservationIgnored private var inputReady: () -> Bool = { true }
     @ObservationIgnored private var suppressedQuery: String?
 
-    public convenience init(articles: ArticlesModel, library: LibraryModel, defaults: UserDefaults = .standard) {
-        self.init(articles: articles, library: library, defaults: defaults) { request in
-            let subscriptionID: String?
-            let groupID: String?
-            if case .subscription(let id) = request.scope { subscriptionID = id } else { subscriptionID = nil }
-            if case .group(let id) = request.scope { groupID = id } else { groupID = nil }
-            let isRead: Bool? = request.state == .read ? true : (request.state == .unread ? false : nil)
-            return try await articles.client.searchArticles(
-                query: request.query, offset: request.offset, subscriptionID: subscriptionID, groupID: groupID,
-                isRead: isRead, isStarred: request.state == .starred ? true : nil, sort: request.sort)
+    public convenience init(articles: ArticlesModel, defaults: UserDefaults = .standard) {
+        self.init(articles: articles, defaults: defaults) { request in
+            try await articles.client.searchArticles(query: request.query, offset: request.offset)
         }
     }
 
-    init(articles: ArticlesModel, library: LibraryModel? = nil, defaults: UserDefaults,
+    init(articles: ArticlesModel, defaults: UserDefaults,
          debounce: Duration = .milliseconds(400), fetch: @escaping (Request) async throws -> ArticleSearchResponse) {
         self.articles = articles
-        self.library = library
         self.defaults = defaults
         self.debounce = debounce
         self.fetch = fetch
@@ -65,59 +49,22 @@ public final class ArticleSearchModel {
     public var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     public var hits: [ArticleSearchHit] {
-        results.compactMap { hit in
+        results.map { hit in
             var hit = hit
             hit.article = articles.knownArticles[hit.id] ?? hit.article
-            return state.matches(hit.article) ? hit : nil
+            return hit
         }
     }
 
-    public func begin(currentScope: ArticleScope?) {
+    public func begin() {
         end()
-        updateCurrentScope(currentScope)
         recentQueries = defaults.stringArray(forKey: historyKey) ?? []
     }
 
     public func end() {
-        cancel()
         query = ""
-        resetResults()
-        scope = .all
-        currentScope = nil
-        state = .all
-        sort = .relevance
         inputReady = { true }
-        articles.releaseSearchArticles(retainedIDs)
-        retainedIDs.removeAll()
-    }
-
-    public func updateCurrentScope(_ value: ArticleScope?) {
-        let next: ArticleScope?
-        switch value {
-        case .subscription, .group: next = value
-        default: next = nil
-        }
-        guard next != currentScope else { return }
-        currentScope = next
-        if scope != .all { setScope(.all) }
-    }
-
-    public func setScope(_ value: ArticleScope) {
-        guard value != scope, value == .all || value == currentScope else { return }
-        scope = value
-        restart(immediate: true)
-    }
-
-    public func setState(_ value: ArticleSearchStateFilter) {
-        guard value != state else { return }
-        state = value
-        restart(immediate: true)
-    }
-
-    public func setSort(_ value: ArticleSearchSort) {
-        guard value != sort else { return }
-        sort = value
-        restart(immediate: true)
+        restart(immediate: false)
     }
 
     /// The native editor is queried again at dispatch, including when marked text
@@ -184,7 +131,11 @@ public final class ArticleSearchModel {
         suppressedQuery = nil
         resetResults()
         let query = trimmedQuery
-        guard !query.isEmpty else { return }
+        guard !query.isEmpty else {
+            articles.releaseSearchArticles(retainedIDs)
+            retainedIDs.removeAll()
+            return
+        }
         guard query.unicodeScalars.count <= 200 else {
             message = "搜索词须为 1 至 200 个字符"
             return
@@ -210,14 +161,14 @@ public final class ArticleSearchModel {
 
     private func dispatch(offset: Int, delay: Duration) {
         let generation = self.generation
-        let request = Request(query: trimmedQuery, scope: scope, state: state, sort: sort, offset: offset)
+        let request = Request(query: trimmedQuery, offset: offset)
         isLoading = true
         task = Task { [weak self] in
             do {
                 if delay > .zero { try await Task.sleep(for: delay) }
                 guard let self, self.generation == generation else { return }
                 guard self.inputReady() else {
-                    self.suppressedQuery = request.query
+                    self.suppressedQuery = self.query
                     self.isLoading = false
                     self.task = nil
                     return
@@ -288,15 +239,9 @@ public final class ArticleSearchModel {
     }
 
     private func offlineHits(for request: Request) async throws -> [ArticleSearchHit] {
-        let subscriptions: Set<String>?
-        switch request.scope {
-        case .subscription(let id): subscriptions = [id]
-        case .group(let id): subscriptions = Set((library?.subscriptions(in: id, includingDescendants: true) ?? []).map(\.id))
-        default: subscriptions = nil
-        }
-        return try await OfflineArticleSearch.search(
+        try await OfflineArticleSearch.search(
             query: request.query, articles: articles.knownArticles, details: articles.cachedSearchDetails(),
-            disk: articles.client.articleCache, subscriptionIDs: subscriptions, state: request.state, sort: request.sort)
+            disk: articles.client.articleCache)
     }
 
     private func remember(_ query: String) {

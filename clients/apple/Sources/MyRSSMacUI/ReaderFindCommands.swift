@@ -120,6 +120,7 @@ struct MacReaderFindField: NSViewRepresentable {
             guard let window, event.window === window else { return false }
             let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
             if modifiers.isEmpty, event.keyCode == 53,
+               !((window.firstResponder as? NSTextView)?.delegate is MacArticleSearchField.Field),
                (currentEditor() as? NSTextView)?.hasMarkedText() != true, let close {
                 close()
                 return true

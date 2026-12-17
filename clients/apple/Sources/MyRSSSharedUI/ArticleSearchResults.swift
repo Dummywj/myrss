@@ -6,10 +6,10 @@ package struct ArticleSearchResults: View {
     let library: LibraryModel
     let selectedID: String?
     let select: (String) -> Void
-    let rerun: (String) -> Void
+    let rerun: ((String) -> Void)?
 
     package init(model: ArticleSearchModel, library: LibraryModel, selectedID: String?,
-                 select: @escaping (String) -> Void, rerun: @escaping (String) -> Void) {
+                 select: @escaping (String) -> Void, rerun: ((String) -> Void)? = nil) {
         self.model = model
         self.library = library
         self.selectedID = selectedID
@@ -19,7 +19,6 @@ package struct ArticleSearchResults: View {
 
     package var body: some View {
         VStack(spacing: 0) {
-            filters
             if model.isOffline {
                 Label("离线模式：仅搜索本地已缓存文章", systemImage: "wifi.slash")
                     .font(.footnote)
@@ -28,8 +27,8 @@ package struct ArticleSearchResults: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
             }
-            if model.trimmedQuery.isEmpty {
-                history
+            if model.trimmedQuery.isEmpty, let rerun {
+                history(rerun: rerun)
             } else {
                 results
             }
@@ -37,42 +36,7 @@ package struct ArticleSearchResults: View {
         .onChange(of: model.articles.client.requests.isOnline) { _, _ in model.connectivityChanged() }
     }
 
-    private var filters: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 6) {
-                if let scope = model.currentScope {
-                    pill("全部", selected: model.scope == .all) { model.setScope(.all) }
-                    pill(scopeLabel(scope), selected: model.scope == scope) { model.setScope(scope) }
-                    Divider().frame(height: 14)
-                }
-                ForEach(ArticleSearchStateFilter.allCases, id: \.self) { state in
-                    pill(stateLabel(state), selected: model.state == state) { model.setState(state) }
-                }
-                Divider().frame(height: 14)
-                ForEach(ArticleSearchSort.allCases, id: \.self) { sort in
-                    pill(sort == .relevance ? "相关度" : "最新优先", selected: model.sort == sort) { model.setSort(sort) }
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-        }
-        .scrollIndicators(.hidden)
-    }
-
-    private func pill(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.footnote.weight(selected ? .semibold : .medium))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .background(selected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.10), in: Capsule())
-                .fixedSize()
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    @ViewBuilder private var history: some View {
+    @ViewBuilder private func history(rerun: @escaping (String) -> Void) -> some View {
         if model.recentQueries.isEmpty {
             ContentUnavailableView("搜索文章", systemImage: "magnifyingglass")
                 .frame(maxHeight: .infinity)
@@ -142,19 +106,6 @@ package struct ArticleSearchResults: View {
         #endif
     }
 
-    private func scopeLabel(_ scope: ArticleScope) -> String {
-        if case .group = scope { return "当前分组" }
-        return "当前订阅"
-    }
-
-    private func stateLabel(_ state: ArticleSearchStateFilter) -> String {
-        switch state {
-        case .all: "全部"
-        case .read: "已读"
-        case .unread: "未读"
-        case .starred: "已收藏"
-        }
-    }
 }
 
 private struct SearchResultRow: View {

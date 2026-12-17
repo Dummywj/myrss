@@ -145,8 +145,10 @@ struct ReaderFindTests {
                               styleMask: [.titled], backing: .buffered, defer: false)
         let field = MacReaderFindField.Field(frame: .init(x: 0, y: 0, width: 220, height: 28))
         let otherResponder = NSTextField(frame: .init(x: 0, y: 30, width: 220, height: 28))
+        let librarySearch = MacArticleSearchField.Field(frame: .init(x: 0, y: 60, width: 220, height: 28))
         window.contentView?.addSubview(field)
         window.contentView?.addSubview(otherResponder)
+        window.contentView?.addSubview(librarySearch)
         defer {
             field.stopMonitoring()
             window.contentView = nil
@@ -171,7 +173,12 @@ struct ReaderFindTests {
         #expect(direction == 1)
         #expect(field.handleShortcut(try event(key: "G", modifiers: [.command, .shift], keyCode: 5)))
         #expect(direction == -1)
-        #expect(field.handleShortcut(try event(key: "\u{1b}", keyCode: 53)))
+        let escape = try event(key: "\u{1b}", keyCode: 53)
+        #expect(window.makeFirstResponder(librarySearch))
+        #expect(!field.handleShortcut(escape))
+        #expect(!didClose)
+        #expect(window.makeFirstResponder(field))
+        #expect(field.handleShortcut(escape))
         #expect(didClose)
     }
     #endif

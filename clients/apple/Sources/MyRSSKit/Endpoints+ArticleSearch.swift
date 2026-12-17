@@ -12,19 +12,6 @@ public enum ArticleSearchMatchSource: String, Codable, Sendable {
     case title, summary, body
 }
 
-public enum ArticleSearchStateFilter: String, Codable, CaseIterable, Sendable {
-    case all, read, unread, starred
-
-    public func matches(_ article: Article) -> Bool {
-        switch self {
-        case .all: true
-        case .read: article.isRead
-        case .unread: !article.isRead
-        case .starred: article.isStarred
-        }
-    }
-}
-
 public struct ArticleSearchHit: Codable, Equatable, Identifiable, Sendable {
     public var article: Article
     public let snippet: String
