@@ -13,8 +13,10 @@ struct MobileArticleSearchRow: View {
                     .font(.body)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 10)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
                     .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                    .padding(.vertical, 3)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -23,6 +25,7 @@ struct MobileArticleSearchRow: View {
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
         }
+        .listSectionSpacing(3)
         .listSectionSeparator(.hidden)
     }
 }
