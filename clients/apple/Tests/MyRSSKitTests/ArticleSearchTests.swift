@@ -134,41 +134,43 @@ struct ArticleSearchTests {
         await waitForArticleRequest { requested == ["history query"] }
 
         input.marked = true
-        model.updateQuery("same text") { !input.marked }
+        model.updateQuery(" same text ") { !input.marked }
         try await Task.sleep(for: .milliseconds(500))
         #expect(requested == ["history query"])
 
         input.marked = false
-        model.updateQuery("same text") { !input.marked }
+        model.updateQuery(" same text ") { !input.marked }
         await waitForArticleRequest { requested.count == 2 }
         #expect(requested == ["history query", "same text"])
     }
 
-    @Test func scopeStateAndSortRestartAtFirstPage() async throws {
+    @Test func clearingQueryCancelsPaginationAndReleasesSearchArticles() async throws {
+        let first = hit(try article(id: "first"))
+        let late = hit(try article(id: "late"))
+        let gate = ArticleRequestGate()
         var requested: [ArticleSearchModel.Request] = []
         let model = model { request in
             requested.append(request)
-            return self.page(request.query)
+            if request.offset == 0 { return self.page(request.query, [first], total: 2, more: true) }
+            await gate.wait()
+            return self.page(request.query, [late], total: 2)
         }
-        model.begin(currentScope: .subscription("s1"))
-        #expect(model.scope == .all)
         model.rerun("term")
-        await waitForArticleRequest { requested.count == 1 }
-        model.setScope(.group("invalid"))
-        #expect(model.scope == .all)
-        model.setScope(.subscription("s1"))
+        await waitForArticleRequest { !model.isLoading }
+        #expect(model.articles.knownArticles[first.id] != nil)
+        model.loadMore()
         await waitForArticleRequest { requested.count == 2 }
-        model.setState(.starred)
-        await waitForArticleRequest { requested.count == 3 }
-        model.setSort(.latest)
-        await waitForArticleRequest { requested.count == 4 }
-        #expect(requested.last == .init(query: "term", scope: .subscription("s1"), state: .starred, sort: .latest, offset: 0))
-        model.updateCurrentScope(.group("g2"))
-        await waitForArticleRequest { requested.count == 5 }
-        #expect(model.scope == .all && model.currentScope == .group("g2"))
-        model.end()
-        model.begin(currentScope: .starred)
-        #expect(model.scope == .all && model.currentScope == nil && model.state == .all && model.sort == .relevance)
+        model.updateQuery(" \n") { true }
+        #expect(model.trimmedQuery.isEmpty && model.hits.isEmpty)
+        #expect(!model.isLoading && !model.hasMore && model.total == 0)
+        #expect(model.articles.knownArticles[first.id] == nil)
+        await gate.release()
+        model.rerun("next")
+        await waitForArticleRequest { !model.isLoading }
+        #expect(requested == [.init(query: "term", offset: 0), .init(query: "term", offset: 1),
+                              .init(query: "next", offset: 0)])
+        #expect(model.hits.map(\.id) == [first.id])
+        #expect(model.articles.knownArticles[late.id] == nil)
     }
 
     @Test func historyKeepsEightUniqueQueriesAndClearPersists() async {
@@ -186,11 +188,11 @@ struct ArticleSearchTests {
         let reopened = self.model(defaults: defaults) { request in self.page(request.query) }
         #expect(reopened.recentQueries == model.recentQueries)
         reopened.clearHistory()
-        model.begin(currentScope: nil)
+        model.begin()
         #expect(model.recentQueries.isEmpty)
     }
 
-    @Test func fallbackCombinesDiskAndMemoryAndHonorsStateScopeAndSort() async throws {
+    @Test func fallbackCombinesDiskAndMemoryInRelevanceOrder() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let cache = ArticleDiskCache(directory: directory)
@@ -209,7 +211,6 @@ struct ArticleSearchTests {
             attempts += 1
             throw APIError.transport("fixture")
         }
-        model.begin(currentScope: nil)
         model.rerun("SWIFT cAcHe")
         await waitForArticleRequest { !model.isLoading }
         #expect(model.isOffline)
@@ -220,16 +221,9 @@ struct ArticleSearchTests {
         #expect(diskHit.highlights == ["SWIFT cAcHe", "SWIFT", "cAcHe"])
 
         articles.client.requests.isOnline = false
-        model.setSort(.latest)
+        model.connectivityChanged()
         await waitForArticleRequest { !model.isLoading }
-        #expect(model.hits.map(\.id) == ["disk", "memory"])
-        model.setState(.unread)
-        await waitForArticleRequest { !model.isLoading }
-        #expect(model.hits.map(\.id) == ["disk"])
-        model.setScope(.subscription("s2"))
-        model.setState(.read)
-        await waitForArticleRequest { !model.isLoading }
-        #expect(model.hits.isEmpty)
+        #expect(model.hits.map(\.id) == ["memory", "disk"])
         #expect(attempts == 1)
     }
 
@@ -291,21 +285,32 @@ struct ArticleSearchTests {
     }
 
     #if os(macOS)
-    @Test func appKitFieldEditorReportsNativeMarkedText() async throws {
+    @Test func appKitEscapeRespectsMarkedTextAndClearsCommittedQuery() async throws {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 220, height: 48),
                               styleMask: [.titled], backing: .buffered, defer: false)
         defer { window.close() }
+        window.isReleasedWhenClosed = false
         let field = MacArticleSearchField.Field(frame: NSRect(x: 10, y: 10, width: 200, height: 24))
+        let model = model { request in self.page(request.query) }
+        field.model = model
         field.delegate = field
         window.contentView?.addSubview(field)
         #expect(window.makeFirstResponder(field))
         let editor = try #require(field.currentEditor() as? NSTextView)
+        let escape = #selector(NSResponder.cancelOperation(_:))
         editor.setMarkedText("中文", selectedRange: NSRange(location: 2, length: 0),
                              replacementRange: NSRange(location: NSNotFound, length: 0))
         #expect(field.hasMarkedText)
+        #expect(!field.control(field, textView: editor, doCommandBy: escape))
+        #expect(field.currentEditor() === editor)
         editor.unmarkText()
         #expect(!field.hasMarkedText)
+        field.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        #expect(model.query == "中文")
+        editor.doCommand(by: escape)
+        #expect(model.query.isEmpty && !model.isLoading)
+        #expect(field.stringValue.isEmpty && field.currentEditor() == nil)
     }
     #endif
 

@@ -46,7 +46,7 @@ struct MainView: View {
         if let offlineCache { connection.registerOfflineCache(offlineCache) }
         let jobs = JobsModel(client: client, library: library, message: message)
         _articles = State(initialValue: articles)
-        _search = State(initialValue: ArticleSearchModel(articles: articles, library: library))
+        _search = State(initialValue: ArticleSearchModel(articles: articles))
         _jobs = State(initialValue: jobs)
         _recovery = State(initialValue: RecoveryModel(connection: connection, library: library, articles: articles, jobs: jobs, offlineCache: offlineCache))
     }
@@ -230,7 +230,7 @@ struct MainView: View {
             }
             libraryStatus
         }
-        .modifier(articleSearch(in: .all, showsDetailBesideList: landscape, active: !landscape || activeScope == nil))
+        .modifier(articleSearch(showsDetailBesideList: landscape, active: !landscape || activeScope == nil))
         .navigationTitle("myrss")
         .refreshable { await sync() }
     }
@@ -263,13 +263,13 @@ struct MainView: View {
         return ArticleListView(model: articles, library: library, scope: selected.articleScope,
                                isCurrentScope: { activeScope == selected },
                                selection: $mobileNavigation.articleSelection, showsDetailBesideList: showsDetailBesideList)
-            .modifier(articleSearch(in: selected.articleScope, showsDetailBesideList: showsDetailBesideList,
-                                   active: activeScope == selected))
+            .modifier(articleSearch(showsDetailBesideList: showsDetailBesideList,
+                                    active: activeScope == selected))
             .toolbar { mainToolbar }
     }
 
-    private func articleSearch(in scope: ArticleScope, showsDetailBesideList: Bool, active: Bool) -> MobileArticleSearch {
-        MobileArticleSearch(model: search, library: library, scope: scope,
+    private func articleSearch(showsDetailBesideList: Bool, active: Bool) -> MobileArticleSearch {
+        MobileArticleSearch(model: search, library: library,
                             selectedID: mobileNavigation.articleSelection,
                             readerIsPushed: mobileNavigation.portraitPath.last.map {
                                 if case .article = $0 { return true }

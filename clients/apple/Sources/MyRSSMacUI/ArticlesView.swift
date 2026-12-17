@@ -70,13 +70,13 @@ struct ArticleListView: View {
             }
             if let actions = macNavigationActions {
                 ToolbarItem {
-                    Button(action: actions.back) { Label("后退", systemImage: "chevron.left") }
+                    Button(action: actions.back) { MainToolbarLabel("后退", systemImage: "chevron.left") }
                         .disabled(!actions.canGoBack)
                         .help("后退 (⌘[)")
                         .accessibilityLabel("后退")
                 }
                 ToolbarItem {
-                    Button(action: actions.forward) { Label("前进", systemImage: "chevron.right") }
+                    Button(action: actions.forward) { MainToolbarLabel("前进", systemImage: "chevron.right") }
                         .disabled(!actions.canGoForward)
                         .help("前进 (⌘])")
                         .accessibilityLabel("前进")
@@ -85,7 +85,7 @@ struct ArticleListView: View {
             ToolbarItem {
                 Toggle(isOn: Binding(get: { model.filter.unreadOnly }, set: { unread in
                     Task { await model.setFilter(ArticleFilter(scope: scope, unreadOnly: unread)) }
-                })) { Label("仅未读", systemImage: model.filter.unreadOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
+                })) { MainToolbarLabel("仅未读", systemImage: model.filter.unreadOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
                 .toggleStyle(.button)
                 .accessibilityLabel("仅显示未读文章")
             }

@@ -5,7 +5,6 @@ import SwiftUI
 struct MacArticleSearchField: NSViewRepresentable {
     let model: ArticleSearchModel
     let focusRequest: Int
-    let close: () -> Void
 
     func makeNSView(context: Context) -> Field {
         let field = Field()
@@ -20,7 +19,6 @@ struct MacArticleSearchField: NSViewRepresentable {
 
     func updateNSView(_ field: Field, context: Context) {
         field.model = model
-        field.close = close
         if !field.hasMarkedText, field.inputText != model.query {
             field.stringValue = model.query
             (field.currentEditor() as? NSTextView)?.string = model.query
@@ -30,9 +28,9 @@ struct MacArticleSearchField: NSViewRepresentable {
 
     final class Field: NSSearchField, NSSearchFieldDelegate {
         weak var model: ArticleSearchModel?
-        var close: (() -> Void)?
-        private var focusRequest: Int?
-        private var monitor: Any?
+        private var focusRequest = 0
+        private var handledFocusRequest = 0
+        private var shortcutMonitor: Any?
 
         var hasMarkedText: Bool { (currentEditor() as? NSTextView)?.hasMarkedText() == true }
         private var editor: NSTextView? { currentEditor() as? NSTextView }
@@ -43,49 +41,69 @@ struct MacArticleSearchField: NSViewRepresentable {
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
-            guard command == #selector(NSResponder.insertNewline(_:)), !hasMarkedText else { return false }
-            submit()
-            return true
+            guard !hasMarkedText else { return false }
+            switch command {
+            case #selector(NSResponder.insertNewline(_:)):
+                submit()
+                return true
+            case #selector(NSResponder.cancelOperation(_:)):
+                model?.end()
+                stringValue = ""
+                textView.string = ""
+                window?.makeFirstResponder(nil)
+                return true
+            default:
+                return false
+            }
         }
 
         @objc func submit() {
             guard !hasMarkedText else { return }
             updateQuery()
-            model?.submit()
+            if model?.trimmedQuery.isEmpty == false { model?.submit() }
         }
 
         private func updateQuery() {
-            guard let model else { return }
-            if inputText.isEmpty, !model.query.isEmpty, !hasMarkedText {
-                close?()
-            } else {
-                model.updateQuery(inputText) { [weak self] in
-                    guard let self else { return false }
-                    return !self.hasMarkedText
-                }
+            model?.updateQuery(inputText) { [weak self] in
+                self?.hasMarkedText == false
             }
         }
 
         func requestFocus(_ request: Int) {
-            guard window != nil, request != focusRequest else { return }
             focusRequest = request
+            focusIfRequested()
+        }
+
+        private func focusIfRequested() {
+            guard window != nil, focusRequest != handledFocusRequest else { return }
+            let request = focusRequest
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.focusRequest == request else { return }
-                self.window?.makeFirstResponder(self)
+                guard let self, let window = self.window,
+                      self.focusRequest == request, self.handledFocusRequest != request else { return }
+                if window.makeFirstResponder(self) { self.handledFocusRequest = request }
             }
         }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil
+            if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
+            shortcutMonitor = nil
             guard window != nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, let window = self.window, event.window === window, event.keyCode == 53,
-                      event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-                      !self.hasMarkedText else { return event }
-                self.close?()
-                return nil
+            focusIfRequested()
+            // The native first responder can consume these before the SwiftUI menu action.
+            shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                self?.handleShortcut(event) == true ? nil : event
+            }
+        }
+
+        func handleShortcut(_ event: NSEvent) -> Bool {
+            guard let window, event.window === window else { return false }
+            let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            switch (event.charactersIgnoringModifiers?.lowercased(), modifiers) {
+            case ("k", .command), ("f", [.command, .shift]):
+                return editor != nil || window.makeFirstResponder(self)
+            default:
+                return false
             }
         }
     }
