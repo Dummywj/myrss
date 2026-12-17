@@ -60,19 +60,14 @@ public struct PadAdaptiveLayoutProbe: View {
             if verifiesSearch {
                 HStack {
                     Button("Mark search text") {
-                        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-                            .flatMap(\.windows)
-                        guard let field = windows.lazy.compactMap({ MobileSearchEditor.searchField(in: $0, prompt: MobileSearchEditor.prompt) }).first else { return }
+                        guard let field = searchField else { return }
                         field.becomeFirstResponder()
                         field.insertText("Fixture")
                         field.setMarkedText("中文", selectedRange: NSRange(location: 2, length: 0))
                         markedTextFound = field.markedTextRange != nil
                     }
                     Button("Commit search text") {
-                        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-                            .flatMap(\.windows)
-                        guard let field = windows.lazy.compactMap({ MobileSearchEditor.searchField(in: $0, prompt: MobileSearchEditor.prompt) }).first else { return }
-                        field.insertText("中文")
+                        searchField?.unmarkText()
                     }
                     Text("\(markedTextFound ? "marked" : "unmarked") \(searchRequests)")
                         .accessibilityIdentifier("searchProbeCount")
@@ -107,6 +102,15 @@ public struct PadAdaptiveLayoutProbe: View {
                 setupError = "Fixture subscriptions failed: \(error.localizedDescription)"
             }
         }
+    }
+
+    private var searchField: MobileSearchField? {
+        func find(in view: UIView) -> MobileSearchField? {
+            if let field = view as? MobileSearchField, field.isFirstResponder { return field }
+            return view.subviews.lazy.compactMap { find(in: $0) }.first
+        }
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        return windows.lazy.compactMap { find(in: $0) }.first
     }
 }
 
@@ -170,7 +174,8 @@ private final class PadFixtureProtocol: URLProtocol, @unchecked Sendable {
         case "/api/v1/me": return (200, ["id": "pad-layout-fixture"])
         case "/api/v1/groups": return (200, ["items": []])
         case "/api/v1/subscriptions":
-            return (200, ["items": (1...2).map { index in
+            let count = ProcessInfo.processInfo.environment["MYRSS_ARTICLE_SEARCH_PROBE"] == "1" ? 25 : 2
+            return (200, ["items": (1...count).map { index in
                 let id = "pad-fixture-feed-\(index)"
                 return ["id": id, "feed_id": id, "feed_url": "https://pad-layout-fixture.invalid/feed/\(index)",
                         "display_title": "Fixture Feed \(index)", "paused": false, "unread_count": 0,

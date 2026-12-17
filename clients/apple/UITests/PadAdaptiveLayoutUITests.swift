@@ -6,14 +6,26 @@ final class PadAdaptiveLayoutUITests: XCTestCase {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
         let app = XCUIApplication()
         app.launchEnvironment["MYRSS_PAD_LAYOUT_PROBE"] = "1"
         app.launchEnvironment["MYRSS_ARTICLE_SEARCH_PROBE"] = "1"
         app.launch()
 
-        let searchField = app.searchFields.firstMatch
-        XCTAssertTrue(searchField.waitForExistence(timeout: 15), app.debugDescription)
-        searchField.tap()
+        let trigger = app.buttons["articleSearchTrigger"]
+        let searchField = app.descendants(matching: .any)["articleSearchInput"].firstMatch
+        let cancel = app.buttons["取消"]
+        XCTAssertTrue(trigger.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
+        app.swipeUp()
+        XCTAssertFalse(trigger.isHittable)
+        app.typeKey("k", modifierFlags: .command)
+        XCTAssertTrue(searchField.waitForExistence(timeout: 5), app.debugDescription)
+        cancel.tap()
+        XCTAssertFalse(trigger.isHittable)
+        for _ in 0..<3 where !trigger.isHittable { app.swipeDown() }
+        XCTAssertTrue(trigger.isHittable, app.debugDescription)
+        trigger.tap()
+        XCTAssertTrue(searchField.waitForExistence(timeout: 5), app.debugDescription)
         app.buttons["Mark search text"].tap()
         let counter = app.staticTexts["searchProbeCount"]
         XCTAssertTrue(counter.wait(for: \.label, toEqual: "marked 0", timeout: 5), app.debugDescription)
@@ -28,6 +40,33 @@ final class PadAdaptiveLayoutUITests: XCTestCase {
         XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(row.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(searchField.isHittable)
+        XCTAssertTrue(cancel.isHittable)
+        cancel.tap()
+
+        trigger.tap()
+        let history = app.buttons["Fixture中文"]
+        XCTAssertTrue(history.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+        history.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5), app.debugDescription)
+        cancel.tap()
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let articleListBar = app.navigationBars["Fixture Feed 1"]
+        XCTAssertTrue(articleListBar.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(trigger.isHittable)
+        trigger.tap()
+        XCTAssertTrue(searchField.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "articleSearchInput").count, 1)
+        XCTAssertLessThan(searchField.frame.maxX, app.frame.midX)
+        cancel.tap()
+        articleListBar.buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["myrss"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(trigger.isHittable)
+        trigger.tap()
+        XCTAssertTrue(searchField.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "articleSearchInput").count, 1)
+        cancel.tap()
     }
 
     @MainActor func testReaderAndScopeSurviveRoundTripRotation() throws {

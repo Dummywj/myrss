@@ -14,6 +14,7 @@ struct MainView: View {
     @State private var jobs: JobsModel
     @State private var articles: ArticlesModel
     @State private var search: ArticleSearchModel
+    @State private var searchSession: SearchSession?
     @State private var recovery: RecoveryModel
     @State private var preferences: ClientPreferences
     @State private var mobileNavigation: PadNavigationState
@@ -121,6 +122,12 @@ struct MainView: View {
             .onChange(of: library.completeLoadRevision) {
                 validateSelectionAfterLibraryLoad()
             }
+            .onChange(of: searchLocation) { _, location in
+                if let searchSession, searchSession.location != location { endSearch() }
+            }
+            .onChange(of: connection.requests.isAuthorized) { _, authorized in
+                if !authorized { endSearch() }
+            }
             .onChange(of: connection.state) { _, state in
                 if state == .unauthorized {
                     ReaderWebHost.shared.onPositionSaved = nil
@@ -142,6 +149,20 @@ struct MainView: View {
         if mobileNavigation.isLandscape { return mobileNavigation.landscapeScopePath.last }
         if case .scope(let scope) = mobileNavigation.portraitPath.first { return scope }
         return nil
+    }
+
+    private enum SearchLocation: Equatable {
+        case library
+        case scope(LibrarySelection)
+    }
+
+    private struct SearchSession {
+        let location: SearchLocation
+        let editor = MobileSearchEditor()
+    }
+
+    private var searchLocation: SearchLocation {
+        activeScope.map(SearchLocation.scope) ?? .library
     }
 
     @ViewBuilder private var navigation: some View {
@@ -210,6 +231,7 @@ struct MainView: View {
 
     private func libraryList(landscape: Bool = false) -> some View {
         List {
+            MobileArticleSearchRow { beginSearch(at: .library) }
             LibraryScopeLink(selection: .all, landscape: landscape) {
                 Label { HStack { Text("全部订阅"); Spacer(); UnreadCount(count: library.unreadCount) } }
                     icon: { Image(systemName: "tray.full") }
@@ -230,7 +252,7 @@ struct MainView: View {
             }
             libraryStatus
         }
-        .modifier(articleSearch(showsDetailBesideList: landscape, active: !landscape || activeScope == nil))
+        .modifier(articleSearch(at: .library, showsDetailBesideList: landscape))
         .navigationTitle("myrss")
         .refreshable { await sync() }
     }
@@ -262,20 +284,40 @@ struct MainView: View {
     private func scope(_ selected: LibrarySelection, showsDetailBesideList: Bool) -> some View {
         return ArticleListView(model: articles, library: library, scope: selected.articleScope,
                                isCurrentScope: { activeScope == selected },
+                               beginSearch: { beginSearch(at: .scope(selected)) },
                                selection: $mobileNavigation.articleSelection, showsDetailBesideList: showsDetailBesideList)
-            .modifier(articleSearch(showsDetailBesideList: showsDetailBesideList,
-                                    active: activeScope == selected))
+            .modifier(articleSearch(at: .scope(selected), showsDetailBesideList: showsDetailBesideList))
             .toolbar { mainToolbar }
     }
 
-    private func articleSearch(showsDetailBesideList: Bool, active: Bool) -> MobileArticleSearch {
-        MobileArticleSearch(model: search, library: library,
-                            selectedID: mobileNavigation.articleSelection,
-                            readerIsPushed: mobileNavigation.portraitPath.last.map {
-                                if case .article = $0 { return true }
-                                return false
-                            } ?? false,
-                            pushesReader: !showsDetailBesideList, active: active) { id in
+    private var readerIsPushed: Bool {
+        if !mobileNavigation.isLandscape, case .article = mobileNavigation.portraitPath.last { return true }
+        return false
+    }
+
+    private func beginSearch(at location: SearchLocation) {
+        guard searchLocation == location, !readerIsPushed, connection.requests.isAuthorized else { return }
+        if let searchSession {
+            searchSession.editor.requestFocus()
+            return
+        }
+        search.begin()
+        searchSession = SearchSession(location: location)
+    }
+
+    private func endSearch() {
+        guard let searchSession else { return }
+        searchSession.editor.dismissKeyboard()
+        search.end()
+        self.searchSession = nil
+    }
+
+    private func articleSearch(at location: SearchLocation, showsDetailBesideList: Bool) -> MobileArticleSearch {
+        let editor = searchSession?.location == location ? searchSession?.editor : nil
+        let offersShortcut = UIDevice.current.userInterfaceIdiom == .pad && searchLocation == location && !readerIsPushed
+        return MobileArticleSearch(model: search, library: library, selectedID: mobileNavigation.articleSelection,
+                                   editor: editor, offersShortcut: offersShortcut,
+                                   begin: { beginSearch(at: location) }, end: endSearch) { id in
             if showsDetailBesideList {
                 mobileNavigation.articleSelection = id
             } else {
