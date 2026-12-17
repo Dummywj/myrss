@@ -196,16 +196,6 @@ struct MainView: View {
                                          select: { id in macNavigation.selectArticle(id, in: selection) })
                 }
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    MacArticleSearchField(model: search, focusRequest: searchFocus)
-                        .frame(height: 24)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                    Divider()
-                }
-                .background(.background)
-            }
             .navigationSplitViewColumnWidth(min: 320, ideal: 400, max: 640)
         } detail: {
             // The native split controller otherwise measures the loaded reader's
@@ -469,6 +459,18 @@ struct MainView: View {
     }
 
     @ToolbarContentBuilder private var mainToolbar: some ToolbarContent {
+        if #available(macOS 26.1, *) {
+            ToolbarItem { toolbarSearchField }
+                .visibilityPriority(.high)
+        } else if #available(macOS 26.0, *) {
+            ToolbarItem { toolbarSearchField }
+        } else {
+            ToolbarItem { toolbarSearchField.padding(.trailing, 8) }
+        }
+        if #available(macOS 26.0, *) {
+            // Give the native search field its own glass capsule.
+            ToolbarSpacer(.fixed)
+        }
         ToolbarItemGroup {
             Button { openWindow(id: "myrss-settings") } label: { MainToolbarLabel("设置", systemImage: "gearshape") }
             Button { Task { await sync() } } label: { MainToolbarLabel("同步", systemImage: "arrow.clockwise") }
@@ -482,6 +484,12 @@ struct MainView: View {
             } label: { MainToolbarLabel("添加与导入", systemImage: "plus") }
             .disabled(library.isMutating || jobs.isSubmitting)
         }
+    }
+
+    private var toolbarSearchField: some View {
+        MacArticleSearchField(model: search, focusRequest: searchFocus)
+            .frame(width: 160)
+            .accessibilityLabel("搜索文章")
     }
 
     private var isSyncingPendingChanges: Bool {
