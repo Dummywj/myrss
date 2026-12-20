@@ -43,7 +43,6 @@ struct ArticleReaderView: View {
     @State private var model: ArticleDetailModel
     let library: LibraryModel
     @Environment(ConnectionModel.self) private var connection
-    @ScaledMetric(relativeTo: .body) private var shareFontSize = 17.0
     @State private var shareTask: Task<Void, Never>?
     @State private var shareFeedback: String?
     @State private var shareAnchor = NSView()
@@ -53,7 +52,11 @@ struct ArticleReaderView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
 
-    @ScaledMetric(relativeTo: .title2) private var titleSize = 24.0
+    @ScaledMetric(relativeTo: .title2) private var baseTitleSize = 24.0
+    private let preferences: ClientPreferences
+    @State private var appearancePresented = false
+    private var theme: ReaderTheme { preferences.effectiveTheme(systemDark: colorScheme == .dark) }
+    private var titleSize: Double { ReaderLayout.titleSize(fontSize: preferences.readerFontSize, base: baseTitleSize) }
     @State private var translationOverride: (id: String, show: Bool)?
     @State private var chatPresented = false
     @State private var chrome = ReaderChromeState()
@@ -91,7 +94,8 @@ struct ArticleReaderView: View {
         return title.isEmpty ? "无标题" : title
     }
 
-    init(id: String, articles: ArticlesModel, library: LibraryModel) {
+    init(id: String, articles: ArticlesModel, library: LibraryModel, preferences: ClientPreferences = ClientPreferences()) {
+        self.preferences = preferences
         self.id = id
         _model = State(initialValue: ArticleDetailModel(id: id, articles: articles))
         self.library = library
@@ -100,7 +104,7 @@ struct ArticleReaderView: View {
     var body: some View {
         Group {
             HStack(spacing: 0) {
-                reader.frame(maxWidth: .infinity)
+                reader.readerAppearance(theme, size: preferences.readerFontSize).frame(maxWidth: .infinity)
                 if chatPresented {
                     Divider()
                     chatPanel.frame(width: 360)
@@ -116,11 +120,20 @@ struct ArticleReaderView: View {
             if !Task.isCancelled { shareFeedback = nil }
         }
         .focusedSceneValue(\.readerFindActions, canFind ? ReaderFindActions(
+            resize: preferences.changeReaderSize,
             open: openFind,
             next: canMoveFind ? { moveFind(1) } : nil,
             previous: canMoveFind ? { moveFind(-1) } : nil
         ) : nil)
         .toolbar {
+            ToolbarItem {
+                Button { appearancePresented.toggle() } label: {
+                    MainToolbarLabel("显示设置", systemImage: "textformat.size")
+                }
+                .popover(isPresented: $appearancePresented) {
+                    ReaderAppearanceControls(preferences, systemDark: colorScheme == .dark).frame(width: 360)
+                }
+            }
             ToolbarItem {
                 Button {
                     if findPresented { closeFind() } else { openFind() }
@@ -210,11 +223,11 @@ struct ArticleReaderView: View {
             if model.article?.publishedAt != nil {
                 publicationDate
                     .padding(.horizontal, Theme.readerInset).padding(.vertical, 8)
-                    .background(Theme.readerBackground(colorScheme))
+                    .background(Color(hex: theme.background))
                     .overlay(alignment: .top) { Divider().opacity(0.5) }
             }
         }
-        .background(Theme.readerBackground(colorScheme))
+        .background(Color(hex: theme.background))
         .navigationTitle("阅读")
         .onChange(of: scenePhase) { _, phase in
             ReaderWebHost.shared.sceneChanged(active: phase == .active, background: phase == .background)
@@ -323,19 +336,19 @@ struct ArticleReaderView: View {
                     Text(introduction.title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                     if !plainBody.isEmpty {
                         find.highlight(plainBody, section: 1, active: active)
-                            .font(.system(size: 16)).lineSpacing(5).textSelection(.enabled)
+                            .font(.system(size: preferences.readerFontSize)).lineSpacing(5).textSelection(.enabled)
                     } else if model.detail == nil, model.isLoading {
                         ProgressView("正在加载简介…")
                     }
                 } else if model.detail != nil {
                     if !plainLead.isEmpty {
                         find.highlight(plainLead, section: 0, active: active)
-                            .font(.callout).foregroundStyle(.secondary).lineSpacing(5).textSelection(.enabled)
+                            .font(.system(size: preferences.readerFontSize * 0.98)).foregroundStyle(.secondary).lineSpacing(5).textSelection(.enabled)
                         Divider()
                     }
                     if !plainBody.isEmpty {
                         find.highlight(plainBody, section: 1, active: active)
-                            .font(.body).lineSpacing(6).textSelection(.enabled)
+                            .font(.system(size: preferences.readerFontSize)).lineSpacing(6).textSelection(.enabled)
                     }
                     if !hasPlainText {
                         ContentUnavailableView("此文章没有正文", systemImage: "doc.text",
@@ -435,7 +448,7 @@ struct ArticleReaderView: View {
         guard shareTask == nil, let detail = model.detail, let article = model.article,
               let document = MacArticleShareDocument(detail: detail, showingTranslation: showingTranslation,
                   showingTranslatedTitle: showingTranslatedTitle, header: headerModel(article),
-                  fontSize: shareFontSize, titleSize: titleSize, dark: colorScheme == .dark, locale: locale)
+                  fontSize: preferences.readerFontSize, titleSize: titleSize, theme: theme, locale: locale)
         else { return }
         shareFeedback = nil
         let client = connection.client

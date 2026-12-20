@@ -15,7 +15,12 @@ struct ArticleReaderView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
 
-    @ScaledMetric(relativeTo: .title2) private var titleSize = 24.0
+    @ScaledMetric(relativeTo: .title2) private var baseTitleSize = 24.0
+    @Environment(\.horizontalSizeClass) private var widthClass
+    private let preferences: ClientPreferences
+    @State private var appearancePresented = false
+    private var theme: ReaderTheme { preferences.effectiveTheme(systemDark: colorScheme == .dark) }
+    private var titleSize: Double { ReaderLayout.titleSize(fontSize: preferences.readerFontSize, base: baseTitleSize) }
     @State private var translationOverride: (id: String, show: Bool)?
     @State private var chatPresented = false
     @State private var imageFeedback: ImageFeedbackToast.Message?
@@ -52,7 +57,8 @@ struct ArticleReaderView: View {
         return title.isEmpty ? "无标题" : title
     }
 
-    init(id: String, articles: ArticlesModel, library: LibraryModel) {
+    init(id: String, articles: ArticlesModel, library: LibraryModel, preferences: ClientPreferences = ClientPreferences()) {
+        self.preferences = preferences
         self.id = id
         _model = State(initialValue: ArticleDetailModel(id: id, articles: articles))
         self.library = library
@@ -60,7 +66,7 @@ struct ArticleReaderView: View {
 
     var body: some View {
         Group {
-            reader.sheet(isPresented: $chatPresented) {
+            reader.readerAppearance(theme, size: preferences.readerFontSize).sheet(isPresented: $chatPresented) {
                 chatPanel
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
@@ -69,6 +75,21 @@ struct ArticleReaderView: View {
         }
         .overlay(alignment: .top) { ImageFeedbackToast(message: $imageFeedback) }
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                let button = Button { appearancePresented.toggle() } label: {
+                    Label("显示设置", systemImage: "textformat.size")
+                }
+                let controls = ReaderAppearanceControls(preferences, systemDark: colorScheme == .dark)
+                if widthClass == .regular {
+                    button.popover(isPresented: $appearancePresented) { controls.frame(width: 360) }
+                } else {
+                    button.sheet(isPresented: $appearancePresented) {
+                        controls.presentationDetents([.height(290)])
+                            .presentationDragIndicator(.visible)
+                            .presentationBackgroundInteraction(.enabled)
+                    }
+                }
+            }
             ToolbarItem {
                 Button {
                     if findPresented { closeFind() } else { openFind() }
@@ -159,7 +180,7 @@ struct ArticleReaderView: View {
         .onChange(of: waitingForBody) { _, waiting in
             if !waiting && !showsWebBody { hasWebBody = false }
         }
-        .background(Theme.readerBackground(colorScheme))
+        .background(Color(hex: theme.background))
         .navigationTitle("阅读")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { if webMode { readerToolbar } }
@@ -269,19 +290,19 @@ struct ArticleReaderView: View {
                     Text(introduction.title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                     if !plainBody.isEmpty {
                         find.highlight(plainBody, section: 1, active: active)
-                            .font(.system(size: 16)).lineSpacing(5).textSelection(.enabled)
+                            .font(.system(size: preferences.readerFontSize)).lineSpacing(5).textSelection(.enabled)
                     } else if model.detail == nil, model.isLoading {
                         ProgressView("正在加载简介…")
                     }
                 } else if model.detail != nil {
                     if !plainLead.isEmpty {
                         find.highlight(plainLead, section: 0, active: active)
-                            .font(.callout).foregroundStyle(.secondary).lineSpacing(5).textSelection(.enabled)
+                            .font(.system(size: preferences.readerFontSize * 0.98)).foregroundStyle(.secondary).lineSpacing(5).textSelection(.enabled)
                         Divider()
                     }
                     if !plainBody.isEmpty {
                         find.highlight(plainBody, section: 1, active: active)
-                            .font(.body).lineSpacing(6).textSelection(.enabled)
+                            .font(.system(size: preferences.readerFontSize)).lineSpacing(6).textSelection(.enabled)
                     }
                     if !hasPlainText {
                         ContentUnavailableView("此文章没有正文", systemImage: "doc.text",

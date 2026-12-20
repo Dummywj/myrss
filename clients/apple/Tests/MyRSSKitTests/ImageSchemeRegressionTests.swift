@@ -29,7 +29,7 @@ struct ImageSchemeRegressionTests {
             host.client = APIClient(endpoint: try ServerEndpoint(parsing: "https://120.26.210.200" + prefix), token: "test-token", session: fixture.session)
             let first = prefix.isEmpty ? "abc123.png" : "abc-prefix.png"
             let html = "<p>x</p><img src='/api/v1/images/\(first)'><img src='\(prefix)/api/v1/images/def456.png'>"
-            host.apply(ReaderWebContent(id: "image-scheme", html: html, lead: nil, embed: nil, baseURL: URL(string: "https://article.test/post"), fontSize: 17, dark: false),
+            host.apply(ReaderWebContent(id: "image-scheme", html: html, lead: nil, embed: nil, baseURL: URL(string: "https://article.test/post"), fontSize: 17, theme: .original),
                        paneWidth: 700)
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 900), styleMask: [.borderless], backing: .buffered, defer: false)
             window.setFrameOrigin(NSPoint(x: -20000, y: -20000))

@@ -23,14 +23,14 @@ struct ArticleWebView<Header: View>: View {
     var onImage: (String) -> Void = { _ in }
     @ViewBuilder let header: (ReaderLayout) -> Header
     @Environment(ConnectionModel.self) private var connection
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.readerTheme) private var theme
     @Environment(\.openURL) private var openURL
-    @ScaledMetric(relativeTo: .body) private var fontSize = 17.0
+    @Environment(\.readerFontSize) private var fontSize
     var body: some View {
         let host = ReaderWebHost.shared
         HTMLWebView(host: host,
                     content: ReaderWebContent(id: id, html: html, lead: lead, embed: embed, baseURL: baseURL,
-                                              fontSize: fontSize, dark: colorScheme == .dark),
+                                              fontSize: fontSize, theme: theme),
                     onImage: onImage, findSession: findSession, findQuery: findQuery, onFindResult: onFindResult,
                     client: connection.client, open: { openURL($0) }, onScroll: onScroll, active: active)
             .frame(maxWidth: .infinity, maxHeight: .infinity)

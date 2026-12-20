@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Publish to the scene so the Edit menu can reach the reader from any responder in the window.
 struct ReaderFindActions {
+    let resize: (Int) -> Void
     let open: () -> Void
     let next: (() -> Void)?
     let previous: (() -> Void)?
@@ -17,7 +18,21 @@ public struct ReaderFindCommands: Commands {
 
     public init() {}
 
+    private func resize(_ step: Int) {
+        guard (NSApp.keyWindow?.firstResponder as? NSTextView)?.isEditable != true else { return }
+        actions?.resize(step)
+    }
+
     public var body: some Commands {
+        CommandGroup(after: .toolbar) {
+            Group {
+                Button("放大文章字号") { resize(1) }.keyboardShortcut("=")
+                Button("放大文章字号") { resize(1) }.keyboardShortcut("+").hidden()
+                Button("缩小文章字号") { resize(-1) }.keyboardShortcut("-")
+                Button("重置文章字号") { resize(0) }.keyboardShortcut("0")
+            }
+            .disabled(actions == nil)
+        }
         CommandGroup(after: .pasteboard) {
             Button("在文章中查找…") { actions?.open() }
                 .keyboardShortcut("f", modifiers: .command)
