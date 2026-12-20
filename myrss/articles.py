@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query
@@ -31,7 +31,7 @@ from myrss.schemas import (
     ReadingPositionPut,
     StateOut,
 )
-from myrss.service import cursor_decode, cursor_encode, lock_owner, owned
+from myrss.service import cursor_decode, cursor_encode, lock_owner
 
 router = APIRouter(prefix="/api/v1")
 ARTICLE_JSON_FIELDS = (
@@ -185,12 +185,11 @@ def visible_article(db, owner, ident):
 def filtered_article_query(
     db, owner, *, subscription_id, group_id, is_read, is_starred, include_unsubscribed_stars=False,
 ):
-    if subscription_id and group_id:
-        raise Problem(422, "conflicting_filters", "订阅与分组筛选不能同时使用")
     descendants = None
     if group_id:
-        owned(db, Group, group_id, owner)
         groups = list(db.scalars(select(Group).where(Group.owner_id == owner)))
+        if not any(g.id == group_id for g in groups):
+            raise Problem(404, "not_found", "资源不存在")
         descendants = {group_id}
         while True:
             expanded = descendants | {g.id for g in groups if g.parent_id in descendants}
@@ -208,8 +207,10 @@ def filtered_article_query(
             stmt = stmt.where(func.coalesce(ArticleState.is_starred, False).is_(False))
     if is_read is not None:
         stmt = stmt.where(func.coalesce(ArticleState.is_read, False) == is_read)
-    if subscription_id:
-        owned(db, Subscription, subscription_id, owner)
+    if subscription_id and not db.scalar(select(Subscription.id).where(
+        Subscription.owner_id == owner, Subscription.id == subscription_id
+    )):
+        raise Problem(404, "not_found", "资源不存在")
     return stmt
 
 
@@ -233,11 +234,17 @@ def articles(
     is_read: bool | None = None,
     is_starred: bool | None = None,
 ):
+    if subscription_id and group_id:
+        raise Problem(422, "conflicting_filters", "订阅与分组筛选不能同时使用")
     stmt = list_article_fields(filtered_article_query(
         db, owner, subscription_id=subscription_id, group_id=group_id,
         is_read=is_read, is_starred=is_starred,
     ))
     binding = [owner, "articles", subscription_id, group_id, is_read, is_starred]
+    return article_page(db, stmt, binding, limit, cursor)
+
+
+def article_page(db, stmt, binding, limit, cursor, *, since=None, days=None):
     upper = now()
     if cursor is not None:
         last = cursor_decode(cursor, binding)
@@ -261,6 +268,13 @@ def articles(
             else and_(Article.published_at.is_(None), Article.id > last["id"])
         )
         stmt = stmt.where(later_time)
+    if days:
+        try:
+            since = upper - timedelta(days=days)
+        except OverflowError:
+            raise Problem(400, "invalid_cursor", "分页游标无效") from None
+    if since:
+        stmt = stmt.where(func.coalesce(Article.published_at, Article.first_seen_at) >= since)
     stmt = (
         stmt.where(Article.first_seen_at <= upper)
         .order_by(Article.published_at.desc().nulls_last(), Article.id.asc())
@@ -295,12 +309,18 @@ def search_articles(
     is_starred: bool | None = None,
     sort: Literal["relevance", "latest"] = "relevance",
 ):
-    from myrss.search import rank_articles
-
+    if subscription_id and group_id:
+        raise Problem(422, "conflicting_filters", "订阅与分组筛选不能同时使用")
     candidates = filtered_article_query(
         db, owner, subscription_id=subscription_id, group_id=group_id,
         is_read=is_read, is_starred=is_starred, include_unsubscribed_stars=True,
     )
+    return search_page(db, candidates, q, limit, offset, sort)
+
+
+def search_page(db, candidates, q, limit, offset=0, sort="relevance"):
+    from myrss.search import rank_articles
+
     mode, total, hits = rank_articles(db, candidates, q, limit=limit, offset=offset, sort=sort)
     rows = list(db.execute(list_article_fields(candidates).where(
         Article.id.in_([hit.article_id for hit in hits])

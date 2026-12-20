@@ -41,7 +41,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings().allowed_origins,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "Accept",
+                   "MCP-Protocol-Version", "Mcp-Session-Id"],
 )
 log = logging.getLogger("myrss.api")
 
@@ -128,3 +129,7 @@ app.include_router(image_router)
 from myrss.chat import router as chat_router  # noqa: E402
 
 app.include_router(chat_router)
+
+from myrss.mcp import router as mcp_router  # noqa: E402
+
+app.include_router(mcp_router)

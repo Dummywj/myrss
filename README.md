@@ -6,6 +6,7 @@
 
 - [服务端功能与架构](docs/architecture.md)
 - [HTTP API 设计](docs/http-api.md)
+- [只读 MCP 接入与客户端配置](docs/mcp.md)
 - [运行与验证](docs/running.md)
 - [开发、分支与部署约定](docs/development.md)
 - [客户端 HTTP OpenAPI 快照](contracts/http-api.openapi.json)
