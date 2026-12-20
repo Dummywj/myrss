@@ -279,25 +279,95 @@ public enum ArticleHTML {
         """
     }
 
+    public static func fontSizeScript(_ size: Double) -> String {
+        """
+        (() => {
+          const root = document.documentElement;
+          const head = parseFloat(getComputedStyle(root).getPropertyValue('--head')) || 0;
+          const x = innerWidth / 2;
+          const element = scrollY > head && document.elementFromPoint(x, 16);
+          const caret = element && document.caretRangeFromPoint(x, 16);
+          const anchor = caret && caret.getBoundingClientRect().height ? caret : element;
+          const top = anchor && anchor.getBoundingClientRect().top;
+          root.style.setProperty('--fs', '\(ReaderLayout.clamp(size))px');
+          if (anchor) scrollBy(0, anchor.getBoundingClientRect().top - top);
+          return true;
+        })()
+        """
+    }
+
+    /// WebKit fills the leading above each selected line. Paint only the text fragments,
+    /// leaving the native range, handles, hit testing and article DOM untouched.
+    public static let selectionScript = """
+    (() => {
+      const root = document.documentElement;
+      let pending = false;
+      function paint() {
+        pending = false;
+        const selection = getSelection();
+        const layers = [];
+        if (selection.rangeCount && !selection.isCollapsed) {
+          const range = selection.getRangeAt(0);
+          const part = document.createRange();
+          const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+          walker.currentNode = range.startContainer;
+          let node = walker.currentNode.nodeType === Node.TEXT_NODE ? walker.currentNode : walker.nextNode();
+          for (; node; node = walker.nextNode()) {
+            if (!range.intersectsNode(node)) {
+              if (range.comparePoint(node, 0) > 0) break;
+              continue;
+            }
+            part.setStart(node, node === range.startContainer ? range.startOffset : 0);
+            part.setEnd(node, node === range.endContainer ? range.endOffset : node.length);
+            const clip = node.parentElement.closest('pre,table')?.getBoundingClientRect();
+            for (const r of part.getClientRects()) {
+              const left = Math.max(r.left, clip?.left ?? 0);
+              const right = Math.min(r.right, clip?.right ?? innerWidth);
+              if (right <= left || r.bottom < 0 || r.top > innerHeight) continue;
+              layers.push(`linear-gradient(var(--selection) 0 0) ${left}px ${r.top}px / ${right-left}px ${r.height}px no-repeat`);
+            }
+          }
+        }
+        root.style.setProperty('--reader-rects', layers.join(','));
+        root.toggleAttribute('data-reader-selection', layers.length > 0);
+      }
+      function schedule() {
+        if (!pending) requestAnimationFrame(paint);
+        pending = true;
+      }
+      document.addEventListener('selectionchange', paint);
+      document.addEventListener('scroll', () => {
+        if (root.hasAttribute('data-reader-selection') || !getSelection().isCollapsed) schedule();
+      }, true);
+      new ResizeObserver(schedule).observe(document.body);
+      window.addEventListener('resize', schedule);
+    })();
+    """
+
     /// Paint-only appearance changes, including UIKit's background snapshot traits, never reload the article.
     public static func appearanceScript(dark: Bool) -> String {
-        let properties = themeProperties(dark: dark)
+        appearanceScript(theme: dark ? .charcoal : .original)
+    }
+
+    public static func appearanceScript(theme: ReaderTheme) -> String {
+        let dark = theme.isDark
+        let properties = theme.colors
         let setters = properties.sorted(by: { $0.key < $1.key }).map {
             "r.style.setProperty('--\($0.key)',\(jsonString($0.value)));"
         }.joined()
         return "(function(){var r=document.documentElement;\(setters)r.style.colorScheme='\(dark ? "dark" : "light")';return true;})()"
     }
 
-    private static func themeProperties(dark: Bool) -> [String: String] {
+    static func baseColors(dark: Bool) -> [String: String] {
         if dark {
-            return ["ink": "#dcdee3", "ink-strong": "#f0f2f6", "muted": "#989ea8",
+            return ["selection-blend": "screen", "ink": "#dcdee3", "ink-strong": "#f0f2f6", "muted": "#989ea8",
                     "accent": "#82b2ff", "accent-soft": "#82b2ff1a", "accent-border": "#82b2ff40",
                     "surface": "#23262d", "surface-subtle": "#202329", "hairline": "#ffffff1f", "tint": "#ffffff0d",
                     "background": readerBackground(dark: true), "code-bg": "#82b2ff16", "code-ink": "#a6c8ff",
                     "quote-bg": "#212733", "quote-line": "#82b2ff", "link-line": "#82b2ff66", "mark": "#82b2ff33",
                     "find-mark": "#765820", "find-active": "#ffbd64", "find-ink": "#fff4da", "find-active-ink": "#2a1600"]
         }
-        return ["ink": "#25282e", "ink-strong": "#15181e", "muted": "#666c77",
+        return ["selection-blend": "multiply", "ink": "#25282e", "ink-strong": "#15181e", "muted": "#666c77",
                 "accent": "#2563c9", "accent-soft": "#2563c914", "accent-border": "#2563c938",
                 "surface": "#f3f0e8", "surface-subtle": "#f7f5ef", "hairline": "#00000018", "tint": "#0000000a",
                 "background": readerBackground(dark: false), "code-bg": "#2563c910", "code-ink": "#1d4f9f",
@@ -361,11 +431,19 @@ public enum ArticleHTML {
                                 embed: VideoEmbed? = nil, topInset: Double = 0,
                                 imageMaxWidthPercent: Int = Self.defaultImageMaxWidthPercent,
                                 fillsPane: Bool = false) -> String {
+        document(body: body, fontSize: fontSize, theme: dark ? .charcoal : .original, lead: lead,
+                 embed: embed, topInset: topInset, imageMaxWidthPercent: imageMaxWidthPercent, fillsPane: fillsPane)
+    }
+
+    public static func document(body: String, fontSize: Double, theme: ReaderTheme, lead: String? = nil,
+                                embed: VideoEmbed? = nil, topInset: Double = 0,
+                                imageMaxWidthPercent: Int = Self.defaultImageMaxWidthPercent,
+                                fillsPane: Bool = false) -> String {
         let imageWidth = min(100, max(1, imageMaxWidthPercent))
         let inset = topInset.isFinite ? min(2000, max(0, topInset)) : 0
         let size = fontSize.isFinite ? min(72, max(12, fontSize)) : 17
-        let theme = themeProperties(dark: dark)
-        let tokens = theme.sorted(by: { $0.key < $1.key }).map { "--\($0.key): \($0.value);" }.joined(separator: " ")
+        let dark = theme.isDark
+        let tokens = theme.colors.sorted(by: { $0.key < $1.key }).map { "--\($0.key): \($0.value);" }.joined(separator: " ")
         let column = fillsPane ? "width: 100%; margin: 0;" : """
         width: 100%; max-width: calc(38em + 2 * var(--pad));
         margin: 0 0 0 max(0px, calc((100vw - 38em - 2 * var(--pad)) / 2));
@@ -380,6 +458,12 @@ public enum ArticleHTML {
         @media (min-width: 600px) { :root { --pad: 32px; } }
         @media (min-width: 1000px) { :root { --pad: 40px; } }
         *, *::before, *::after { box-sizing: border-box; }
+        ::selection { background: var(--selection); }
+        html[data-reader-selection] ::selection { background: transparent; }
+        html[data-reader-selection] body::after {
+          content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 2147483647;
+          background: var(--reader-rects); mix-blend-mode: var(--selection-blend);
+        }
         html { background: var(--background); -webkit-text-size-adjust: 100%; overflow-x: hidden; }
         body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
           font-size: var(--fs); line-height: 1.75; letter-spacing: .015em; text-align: justify;

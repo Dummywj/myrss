@@ -1,3 +1,4 @@
+import MyRSSKit
 import SwiftUI
 
 package enum ReaderFindBarLayout {
@@ -10,7 +11,7 @@ package struct ReaderFindBar<Field: View>: View {
     let move: (Int) -> Void
     let close: () -> Void
     @ViewBuilder let field: () -> Field
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.readerTheme) private var theme
 
     package init(query: Binding<String>, result: ReaderFindResult?, move: @escaping (Int) -> Void,
                  close: @escaping () -> Void, @ViewBuilder field: @escaping () -> Field) {
@@ -50,7 +51,7 @@ package struct ReaderFindBar<Field: View>: View {
         .frame(maxWidth: 328)
         .frame(height: ReaderFindBarLayout.height)
         .background {
-            shape.fill(colorScheme == .dark ? Color(hex: "#2b2c31") : .white)
+            shape.fill(Color(hex: theme.surface))
                 .shadow(color: .black.opacity(0.12), radius: 10, x: 0, y: 4)
         }
         .overlay { shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 1).allowsHitTesting(false) }

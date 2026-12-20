@@ -18,7 +18,7 @@ struct MacArticleShareDocument {
     }
 
     init?(detail: ArticleDetail, showingTranslation: Bool, showingTranslatedTitle: Bool,
-          header: ReaderHeaderView.Model, fontSize: Double, titleSize: Double, dark: Bool, locale: Locale) {
+          header: ReaderHeaderView.Model, fontSize: Double, titleSize: Double, theme: ReaderTheme, locale: Locale) {
         let article = detail.article
         let summary = Self.summary(for: article, showingTranslatedTitle: showingTranslatedTitle)
         let body: String
@@ -39,7 +39,7 @@ struct MacArticleShareDocument {
         let date = article.publishedAt?.formatted(ArticleDate.fullFormat.locale(locale))
         let meta = [header.meta, header.badge, date]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-        let document = ArticleHTML.document(body: body, fontSize: fontSize, dark: dark, lead: lead)
+        let document = ArticleHTML.document(body: body, fontSize: fontSize, theme: theme, lead: lead)
         let markup = """
         <style>
         ::-webkit-scrollbar { display: none; }
@@ -55,7 +55,7 @@ struct MacArticleShareDocument {
         </style></head><body>
         <header class="share-header"><h1>\(ArticleHTML.escape(title))</h1>\(
             meta.isEmpty ? "" : "<p class=\"share-meta\">\(ArticleHTML.escape(meta))</p>"
-        )\(Self.actionRow(header, dark: dark))</header>
+        )\(Self.actionRow(header, dark: theme.isDark))</header>
         """
         html = document.replacingOccurrences(of: "</style></head><body>", with: "</style>" + markup,
                                              range: document.range(of: "</style></head><body>"))

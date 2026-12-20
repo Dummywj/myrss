@@ -14,7 +14,7 @@ struct ReadingPositionRestoreTests {
     static func content(_ id: String, images: Bool = false) -> ReaderWebContent {
         let image = images ? #"<img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="600" height="300" data-w="600" data-h="300">"# : ""
         let body = (1...120).map { "<p>\(id) 第\($0)段：用来占满页面并确认阅读位置可以恢复。国家电网和南方电网的提前批在今年有了明显变化。</p>" + ($0 % 20 == 0 ? image : "") }.joined()
-        return ReaderWebContent(id: id, html: body, lead: nil, embed: nil, baseURL: nil, fontSize: 17, dark: false)
+        return ReaderWebContent(id: id, html: body, lead: nil, embed: nil, baseURL: nil, fontSize: 17, theme: .original)
     }
 
     static func eval(_ host: ReaderWebHost, _ script: String) async -> Double {
@@ -141,6 +141,49 @@ struct ReadingPositionRestoreTests {
         }
     }
 
+    @Test func liveAppearancePreservesCaretAndSelection() async throws {
+        try await withSharedHost {
+            let host = ReaderWebHost.isolatedForTests()
+            let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 850, height: 650),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            host.web.frame = window.contentView!.bounds
+            window.contentView!.addSubview(host.web)
+            defer { host.web.removeFromSuperview() }
+            var content = Self.content("resize")
+            host.setHeadHeight(150)
+            host.apply(content, paneWidth: 850)
+            try await Self.waitFor(host, "resize 第120段")
+            try await Task.sleep(for: .milliseconds(500))
+            host.readerBeganScrolling()
+            let mutations = host.documentMutationCount
+            let y = await Self.eval(host, """
+                window.scrollTo(0,2200);
+                window.anchor = document.caretRangeFromPoint(innerWidth / 2,16);
+                const text = anchor.startContainer;
+                getSelection().setBaseAndExtent(text, 0, text, text.length);
+                window.selectedText = getSelection().toString();
+                anchor.getBoundingClientRect().top
+                """)
+            content.fontSize = 24
+            content.theme = .black
+            host.apply(content, paneWidth: 850)
+            host.setHeadHeight(225)
+            let after = await Self.eval(host, "anchor.getBoundingClientRect().top")
+            #expect(abs(after - y) <= 1.5)
+            #expect(await Self.eval(host, "window.scrollY") > 2000)
+            #expect(await Self.eval(host, "Number(selectedText.length > 0 && getSelection().toString() === selectedText)") == 1)
+            let painted = "Number(document.documentElement.hasAttribute('data-reader-selection'))"
+            for _ in 0..<40 {
+                if await Self.eval(host, painted) == 1 { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(await Self.eval(host, painted) == 1)
+            #expect(await Self.eval(host, "parseFloat(getComputedStyle(document.body).fontSize)") > 24)
+            #expect(await Self.eval(host, "Number(getComputedStyle(document.body).backgroundColor === 'rgb(0, 0, 0)')") == 1)
+            #expect(host.documentMutationCount == mutations)
+        }
+    }
+
     @Test func sceneTransitionsPreserveLiveDocumentAndHeaderResizePreservesContent() async throws {
         try await withSharedHost {
             let host = ReaderWebHost.isolatedForTests()
@@ -157,7 +200,7 @@ struct ReadingPositionRestoreTests {
             _ = try await host.web.evaluateJavaScript("window.scrollTo(0,2000);true")
             let mutations = host.documentMutationCount
             var darkContent = Self.content("resume")
-            darkContent.dark = true
+            darkContent.theme = .charcoal
             host.apply(darkContent, paneWidth: 700)
             host.apply(Self.content("resume"), paneWidth: 700)
             let restores = host.restoreApplyCount
@@ -236,7 +279,7 @@ struct ReadingPositionRestoreTests {
             let host = ReaderWebHost.shared
             host.client = nil
             host.positions = store
-            let content = ReaderWebContent(id: "empty-body", html: "", lead: nil, embed: nil, baseURL: nil, fontSize: 17, dark: false)
+            let content = ReaderWebContent(id: "empty-body", html: "", lead: nil, embed: nil, baseURL: nil, fontSize: 17, theme: .original)
             let saved = ReadingPosition(fraction: 0.6, blockIndex: 4, blockOffset: 0, blockCount: 8,
                                          contentLength: 1200, savedAt: Date())
             await store.save(saved, for: content.id)

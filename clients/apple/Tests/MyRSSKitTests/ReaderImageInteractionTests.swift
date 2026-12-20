@@ -31,7 +31,7 @@ struct ReaderImageInteractionTests {
                 let marker = "image-body-\(index)"
                 host.apply(.init(id: marker,
                     html: "<p>\(marker)</p><a href=\"https://example.com/article\"><img src=\"/api/v1/images/\(index).png\"></a>",
-                    baseURL: nil, fontSize: 17, dark: dark), paneWidth: 700)
+                    baseURL: nil, fontSize: 17, theme: dark ? .charcoal : .original), paneWidth: 700)
                 try await wait { (try? await evaluate(host, "document.body.textContent.includes('\(marker)') && window.myrssImageClickInstalled === true")) as? Bool == true }
                 let cancelled = try await evaluate(host, "!document.querySelector('#content img').dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true}))") as? Bool
                 #expect(cancelled == true)
@@ -61,7 +61,7 @@ struct ReaderImageInteractionTests {
             let window = mount(host)
             defer { host.web.removeFromSuperview(); _ = window }
             host.apply(.init(id: "text-interactions", html: "<p>中文正文😀</p><section><h2>Haiku 总结</h2><p>总结内容</p></section><a href=\"https://example.com/source\">来源链接</a>",
-                             baseURL: nil, fontSize: 17, dark: false), paneWidth: 700)
+                             baseURL: nil, fontSize: 17, theme: .original), paneWidth: 700)
             try await wait { (try? await evaluate(host, "window.myrssImageClickInstalled === true")) as? Bool == true }
             let selected = try await evaluate(host, """
                 const text = document.querySelector('#content p');
@@ -90,7 +90,7 @@ struct ReaderImageInteractionTests {
                 <a href='https://example.com/image'><img id='linked' src='/api/v1/images/linked.webp'></a>
                 <a href='https://example.com/mixed'><img id='mixed' src='/api/v1/images/mixed.webp'> Caption text</a>
                 <a id='ordinary' href='https://example.com/source'>Source link</a>
-                """, baseURL: nil, fontSize: 17, dark: false), paneWidth: 700)
+                """, baseURL: nil, fontSize: 17, theme: .original), paneWidth: 700)
             try await wait { (try? await evaluate(host, "typeof window.__myrssGetActiveImage === 'function'")) as? Bool == true }
             #expect(try await evaluate(host, "document.querySelector('a[href=\"https://example.com/mixed\"]')?.textContent.trim()") as? String == "Caption text")
             #expect(try await evaluate(host, "document.querySelector('a[href=\"https://example.com/mixed\"] img#mixed') != null") as? Bool == true)

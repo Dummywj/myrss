@@ -19,7 +19,7 @@ package enum Theme {
 }
 
 extension Color {
-    init(hex: String) {
+    package init(hex: String) {
         let digits = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
         let value = UInt64(digits, radix: 16) ?? 0
         self.init(.sRGB, red: Double((value >> 16) & 0xff) / 255, green: Double((value >> 8) & 0xff) / 255,

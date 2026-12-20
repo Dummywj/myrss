@@ -27,9 +27,9 @@ struct ArticleWebView<Header: View>: View {
     var onImageFeedback: (String) -> Void = { _ in }
     @ViewBuilder let header: (ReaderLayout) -> Header
     @Environment(ConnectionModel.self) private var connection
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.readerTheme) private var theme
     @Environment(\.openURL) private var openURL
-    @ScaledMetric(relativeTo: .body) private var fontSize = 17.0
+    @Environment(\.readerFontSize) private var fontSize
     @Environment(\.readerFindBarFrame) private var findBarFrame
     @State private var actionFrames: [CGRect] = []
 
@@ -42,7 +42,7 @@ struct ArticleWebView<Header: View>: View {
             ZStack(alignment: .topLeading) {
                 HTMLWebView(host: host,
                             content: ReaderWebContent(id: id, html: html, lead: lead, embed: embed, baseURL: baseURL,
-                                                      fontSize: fontSize, dark: colorScheme == .dark),
+                                                      fontSize: fontSize, theme: theme),
                             onImageFeedback: onImageFeedback,
                             findSession: findSession, findQuery: findQuery, onFindResult: onFindResult,
                             paneWidth: layout.width, client: connection.client, open: { openURL($0) },

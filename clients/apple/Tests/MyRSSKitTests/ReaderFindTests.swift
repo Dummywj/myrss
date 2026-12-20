@@ -191,7 +191,7 @@ struct ReaderFindTests {
     }
 
     private func content(id: String, html: String, lead: String? = nil) -> ReaderWebContent {
-        ReaderWebContent(id: id, html: html, lead: lead, fontSize: 17, dark: false)
+        ReaderWebContent(id: id, html: html, lead: lead, fontSize: 17, theme: .original)
     }
 
     private func evaluate(_ script: String, _ host: ReaderWebHost) async throws -> Any? {

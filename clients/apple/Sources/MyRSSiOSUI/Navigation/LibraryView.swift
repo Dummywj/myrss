@@ -200,7 +200,7 @@ struct MainView: View {
                 .navigationDestination(for: MobileRoute.self) { route in
                     switch route {
                     case .scope(let selection): scope(selection, showsDetailBesideList: false)
-                    case .article(let id): ArticleReaderView(id: id, articles: articles, library: library)
+                    case .article(let id): ArticleReaderView(id: id, articles: articles, library: library, preferences: preferences)
                     }
                 }
         }
@@ -220,7 +220,7 @@ struct MainView: View {
             Divider()
             NavigationStack {
                 if let articleSelection = mobileNavigation.articleSelection {
-                    ArticleReaderView(id: articleSelection, articles: articles, library: library)
+                    ArticleReaderView(id: articleSelection, articles: articles, library: library, preferences: preferences)
                 } else {
                     ContentUnavailableView("选择一篇文章", systemImage: "doc.text", description: Text("从文章列表中选择文章开始阅读。"))
                 }

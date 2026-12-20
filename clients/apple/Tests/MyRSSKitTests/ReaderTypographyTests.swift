@@ -53,7 +53,7 @@ struct ReaderTypographyTests {
         #expect(Set(initial.keys) == ["--accent", "--accent-border", "--accent-soft", "--background", "--code-bg",
                                      "--code-ink", "--find-active", "--find-active-ink", "--find-ink", "--find-mark",
                                      "--hairline", "--ink", "--ink-strong", "--link-line", "--mark",
-                                     "--muted", "--quote-bg", "--quote-line", "--surface", "--surface-subtle", "--tint"])
+                                     "--selection-blend", "--selection", "--muted", "--quote-bg", "--quote-line", "--surface", "--surface-subtle", "--tint"])
         #expect(initial == live)
         #expect(declarations.count == initial.count)
         #expect(setters.count == live.count)

@@ -92,7 +92,7 @@ struct MacToolbarLayoutTests {
 private let searchLabel = "搜索文章"
 private let listActions = ["后退", "前进", "仅未读", searchLabel]
 private let detailActions = ["设置", "同步", "任务（0）", "添加与导入"]
-private let readerActions = ["查找", "问 AI", "分享图片"]
+private let readerActions = ["显示设置", "查找", "问 AI", "分享图片"]
 
 private struct ToolbarLayout {
     let dividerX: CGFloat

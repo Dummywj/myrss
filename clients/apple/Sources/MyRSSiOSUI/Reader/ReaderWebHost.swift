@@ -10,7 +10,7 @@ struct ReaderWebContent: Equatable {
     var embed: VideoEmbed?
     var baseURL: URL?
     var fontSize: Double
-    var dark: Bool
+    var theme: ReaderTheme
 }
 
 /// Serves `myrss-image://proxy?url=<source>` through the authenticated client.
@@ -90,7 +90,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var documentLoadDeadline: Task<Void, Never>?
     private var presentation: ObjectIdentifier?
     private var sceneActive = true
-    private var appearanceDark: Bool?
+    private var appliedTheme: ReaderTheme?
+    private var appliedSize: Double?
     private var lastContent: ReaderWebContent?
     private var lastPaneWidth = 0.0
     private var queuedContent: (ReaderWebContent, Double)?
@@ -111,6 +112,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(imageHandler, forURLScheme: "myrss-image")
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        configuration.userContentController.addUserScript(WKUserScript(source: ArticleHTML.selectionScript,
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.userContentController.addUserScript(WKUserScript(source: ReaderFindScript.install,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.websiteDataStore = .nonPersistent()
@@ -140,8 +143,9 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     func warmUp(dark: Bool, fontSize: Double = 17) {
         if let positions { Task(priority: .utility) { await positions.warmUp() } }
         guard loadedTemplate == nil else { return }
-        appearanceDark = dark
-        load(template: template(fontSize: fontSize, dark: dark, embed: nil),
+        appliedTheme = dark ? .charcoal : .original
+        appliedSize = fontSize
+        load(template: template(embed: nil),
              document: ArticleHTML.document(body: "", fontSize: fontSize, dark: dark, topInset: headHeight))
     }
 
@@ -191,7 +195,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     }
 
     func apply(_ content: ReaderWebContent, paneWidth: Double) {
-        if lastContent?.dark != content.dark { trace("appearance-request-\(content.dark ? "dark" : "light")") }
+        if lastContent?.theme != content.theme { trace("appearance-request-\(content.theme.isDark ? "dark" : "light")") }
         if lastContent != content { recovery.reset() }
         lastContent = content
         if let findRequest, findRequest.articleID != content.id {
@@ -209,11 +213,14 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         }
         embedding = content.embed != nil
         let key = [content.id, String(content.html.count), String(content.html.hashValue),
-                   content.lead ?? "", content.embed?.url.absoluteString ?? "", content.baseURL?.absoluteString ?? "",
-                   String(content.fontSize)].joined(separator: "|")
-        if sceneActive, templateReady, appearanceDark != content.dark {
-            run(ArticleHTML.appearanceScript(dark: content.dark))
-            appearanceDark = content.dark
+                   content.lead ?? "", content.embed?.url.absoluteString ?? "", content.baseURL?.absoluteString ?? ""].joined(separator: "|")
+        if templateReady, appliedSize != content.fontSize {
+            run(ArticleHTML.fontSizeScript(content.fontSize))
+            appliedSize = content.fontSize
+        }
+        if sceneActive, templateReady, appliedTheme != content.theme {
+            run(ArticleHTML.appearanceScript(theme: content.theme))
+            appliedTheme = content.theme
         }
         guard key != documentKey else { return }
         trace("apply-before")
@@ -237,7 +244,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         let final = ImageVariants.finalWidth(paneWidth: paneWidth)
         let body = ArticleHTML.proxyImages(in: ArticleHTML.readerBody(html: content.html), baseURL: content.baseURL,
                                            placeholderWidth: ImageVariants.placeholderWidth, finalWidth: final)
-        let wanted = template(fontSize: content.fontSize, dark: content.dark, embed: content.embed)
+        let wanted = template(embed: content.embed)
         let saved = refresh ? .known(nil) : savedPosition(for: content.id)
         let canSwap = templateReady && loadedTemplate == wanted && content.embed == nil
         if !refresh { web.isHidden = true }
@@ -270,8 +277,9 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             }
         } else {
             pendingSaved = saved
-            appearanceDark = content.dark
-            load(template: wanted, document: ArticleHTML.document(body: body, fontSize: content.fontSize, dark: content.dark,
+            appliedTheme = content.theme
+            appliedSize = content.fontSize
+            load(template: wanted, document: ArticleHTML.document(body: body, fontSize: content.fontSize, theme: content.theme,
                                                                     lead: content.lead, embed: content.embed, topInset: headHeight))
         }
     }
@@ -300,8 +308,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     }
     private var pendingSaved: SavedPosition?
 
-    private func template(fontSize: Double, dark: Bool, embed: VideoEmbed?) -> String {
-        "\(fontSize)|\(embed?.url.absoluteString ?? "")"
+    private func template(embed: VideoEmbed?) -> String {
+        embed?.url.absoluteString ?? ""
     }
 
     private func load(template: String, document: String) {
@@ -747,9 +755,9 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         trace(active ? "scene-active" : background ? "scene-background" : "scene-inactive")
         if background { flushPosition() }
         if active { recoverDocumentIfPossible() }
-        if active, let content = lastContent, templateReady, appearanceDark != content.dark {
-            run(ArticleHTML.appearanceScript(dark: content.dark))
-            appearanceDark = content.dark
+        if active, let content = lastContent, templateReady, appliedTheme != content.theme {
+            run(ArticleHTML.appearanceScript(theme: content.theme))
+            appliedTheme = content.theme
         }
     }
 

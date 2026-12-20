@@ -20,7 +20,7 @@ struct MacArticleShareImageTests {
             window.contentView = host.web
             defer { window.contentView = nil }
             host.apply(ReaderWebContent(id: "share-live-\(dark)", html: String(repeating: "<p>Live reader position</p>", count: 80),
-                                        fontSize: 17, dark: dark), paneWidth: 760)
+                                        fontSize: 17, theme: dark ? .charcoal : .original), paneWidth: 760)
             for _ in 0..<100 {
                 let y = try? await host.web.evaluateJavaScript("window.scrollTo(0, 480); window.scrollY") as? Int
                 if y == 480, host.scroll.offset == 480 { break }
@@ -38,7 +38,7 @@ struct MacArticleShareImageTests {
             }
             defer { fixture.close() }
 
-            let document = try #require(makeDocument(tallDetail(), translated: true, dark: dark))
+            let document = try #require(makeDocument(tallDetail(), translated: true, theme: dark ? .charcoal : .original))
             #expect(document.html.contains("测试长图标题"))
             #expect(document.html.contains("张三 · 知乎 · 回答 · 2 Dec 2026"))
             #expect(document.html.contains(#"<p class="lead">中文导语"#))
@@ -90,7 +90,7 @@ struct MacArticleShareImageTests {
             badge: nil, isRead: dark, isStarred: dark, canOpen: !dark, translationLabel: dark ? nil : "查看原文")
         let document = try #require(MacArticleShareDocument(
             detail: detail, showingTranslation: !dark, showingTranslatedTitle: !dark, header: header,
-            fontSize: 17, titleSize: 24, dark: dark, locale: Locale(identifier: "en_GB")))
+            fontSize: 17, titleSize: 24, theme: dark ? .charcoal : .original, locale: Locale(identifier: "en_GB")))
         let rendered = try await MacArticleShareImage.render(document, client: nil)
         if let path = ProcessInfo.processInfo.environment["MYRSS_SHARE_SNAPSHOTS"] {
             let name = dark ? "share-actions-dark.png" : "share-actions-light.png"
@@ -200,7 +200,15 @@ struct MacArticleShareImageTests {
         #expect(longName == String(repeating: "篇", count: 80) + ".png")
     }
 
-    private func makeDocument(_ detail: ArticleDetail, translated: Bool, dark: Bool = false) -> MacArticleShareDocument? {
+    @Test func exportsCustomPaperAndSize() throws {
+        let document = try #require(makeDocument(tallDetail(), translated: true, theme: .sepia, size: 22))
+        #expect(document.html.contains("--background: #f5efe2"))
+        #expect(document.html.contains("--fs: 22.0px"))
+        #expect(document.html.contains("font-size: \(ReaderLayout.titleSize(fontSize: 22) * 1.04)px"))
+    }
+
+    private func makeDocument(_ detail: ArticleDetail, translated: Bool, theme: ReaderTheme = .original,
+                              size: Double = 17) -> MacArticleShareDocument? {
         let article = detail.article
         let header = ReaderHeaderView.Model(
             title: ArticlePresentation.displayTitle(for: article, showTranslation: translated),
@@ -209,7 +217,7 @@ struct MacArticleShareImageTests {
             translationLabel: ArticlePresentation.hasDistinctTranslation(detail: detail)
                 ? (translated ? "查看原文" : "查看译文") : nil)
         return MacArticleShareDocument(detail: detail, showingTranslation: translated, showingTranslatedTitle: translated,
-                                       header: header, fontSize: 17, titleSize: 24, dark: dark,
+                                       header: header, fontSize: size, titleSize: ReaderLayout.titleSize(fontSize: size), theme: theme,
                                        locale: Locale(identifier: "en_GB"))
     }
 

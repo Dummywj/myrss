@@ -218,7 +218,7 @@ struct MainView: View {
             GeometryReader { viewport in
                 SwiftUI.Group {
                     if let articleSelection = macNavigation.current.articleId {
-                        ArticleReaderView(id: articleSelection, articles: articles, library: library)
+                        ArticleReaderView(id: articleSelection, articles: articles, library: library, preferences: preferences)
                     } else {
                         ContentUnavailableView("选择一篇文章", systemImage: "doc.text", description: Text("从文章列表中选择文章开始阅读。"))
                     }

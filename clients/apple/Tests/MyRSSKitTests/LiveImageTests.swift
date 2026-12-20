@@ -114,7 +114,7 @@ struct LiveWebKitImageTests {
         for id in ids {
             let detail = try await client.article(id: id)
             let html = detail.availableChineseHTML ?? detail.contentHtml ?? ""
-            host.apply(ReaderWebContent(id: id, html: html, lead: nil, embed: nil, baseURL: URL(string: detail.article.url ?? ""), fontSize: 17, dark: false), paneWidth: 700)
+            host.apply(ReaderWebContent(id: id, html: html, lead: nil, embed: nil, baseURL: URL(string: detail.article.url ?? ""), fontSize: 17, theme: .original), paneWidth: 700)
             var count = 0, loaded = 0
             for _ in 0..<600 {
                 _ = try? await host.web.evaluateJavaScript("document.querySelectorAll('img').forEach(i => i.loading = 'eager'); true")

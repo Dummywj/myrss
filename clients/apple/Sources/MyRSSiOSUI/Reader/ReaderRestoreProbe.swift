@@ -22,7 +22,7 @@ public struct ReaderRestoreProbe: UIViewRepresentable {
                     return
                 }
                 let body = (0..<140).map { "<p>Paragraph \($0) " + String(repeating: "Reading text with stable blocks. ", count: 8) + "</p>" }.joined()
-                let content = ReaderWebContent(id: "probe", html: body, fontSize: 17, dark: false)
+                let content = ReaderWebContent(id: "probe", html: body, fontSize: 17, theme: .original)
                 var warm = content; warm.id = "warm"
                 host.apply(warm, paneWidth: 390)
                 try await Task.sleep(for: .milliseconds(700))
@@ -88,8 +88,8 @@ public struct ReaderRestoreProbe: UIViewRepresentable {
             return [(s[5] as! NSNumber).doubleValue, (s[6] as! NSNumber).doubleValue]
         }
         let directory = FileManager.default.temporaryDirectory
-        let a = ReaderWebContent(id: "switch-a", html: try String(contentsOf: directory.appendingPathComponent("switch-a.html"), encoding: .utf8), fontSize: 17, dark: false)
-        let b = ReaderWebContent(id: "switch-b", html: try String(contentsOf: directory.appendingPathComponent("switch-b.html"), encoding: .utf8), fontSize: 17, dark: false)
+        let a = ReaderWebContent(id: "switch-a", html: try String(contentsOf: directory.appendingPathComponent("switch-a.html"), encoding: .utf8), fontSize: 17, theme: .original)
+        let b = ReaderWebContent(id: "switch-b", html: try String(contentsOf: directory.appendingPathComponent("switch-b.html"), encoding: .utf8), fontSize: 17, theme: .original)
         host.apply(a, paneWidth: 390)
         try await pause()
         try await setY(12000)
