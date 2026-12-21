@@ -5,12 +5,18 @@ import Testing
 @MainActor
 struct ReaderAppearanceTests {
     // The macOS package test runner cannot instantiate UIKit's WKWebView.
-    @Test func iosReaderUsesNativeSelectionAndManualIndicatorInsets() throws {
+    @Test func iosReaderUsesCustomFillWithNativeHandlesAndManualIndicatorInsets() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         let host = try String(contentsOf: sources.appendingPathComponent("MyRSSiOSUI/Reader/ReaderWebHost.swift"),
                               encoding: .utf8)
-        #expect(!host.contains("ArticleHTML.selectionScript"))
+        #expect(host.components(separatedBy: "WKUserScript(source: ArticleHTML.selectionScript").count == 2)
+        #expect(host.contains("UITextSelectionDisplayInteraction"))
+        #expect(host.contains("TransparentHighlight: UIView, UITextSelectionHighlightView"))
+        #expect(host.contains("highlight.backgroundColor = .clear"))
+        #expect(host.contains("display.highlightView = highlight"))
+        #expect(!host.contains("tintColor = .clear"))
+        #expect(!host.contains("display.handleViews ="))
         #expect(host.contains("scrollView.contentInsetAdjustmentBehavior = .never"))
         #expect(host.contains("scrollView.automaticallyAdjustsScrollIndicatorInsets = false"))
         #expect(host.contains("scrollView.contentInset = insets"))
