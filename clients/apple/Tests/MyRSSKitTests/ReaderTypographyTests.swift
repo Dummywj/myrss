@@ -11,6 +11,11 @@ struct ReaderTypographyTests {
         #expect(html.contains(#"colspan="2""#) && html.contains(#"data-block-index="3""#) && html.contains(#"src="https://a.test/i.png""#) && html.contains(#"alt="图""#))
     }
 
+    @Test func preservesOrderedListNumbering() {
+        let source = #"<ol start="2"><li>Two</li><li value="3">Three</li></ol>"#
+        #expect(ArticleHTML.normalizeSource(source) == source)
+    }
+
     @Test func removesEmptyBlocksAndBreakRuns() {
         let html = ArticleHTML.normalizeSource("<p>甲</p><p><br></p><p>&nbsp;</p><div><p> </p></div><p>乙<br><br><br><br>丙</p>")
         #expect(html == "<p>甲</p><p>乙<br><br>丙</p>")
