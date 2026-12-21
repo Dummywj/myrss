@@ -1,5 +1,7 @@
 """Scheduled article extraction over the collector's bounded public HTTP transport."""
 
+import re
+import secrets
 import threading
 import time
 from urllib.parse import urlsplit, urlunsplit
@@ -10,10 +12,11 @@ from readability import Document
 from readability.readability import Unparseable
 from sqlalchemy import and_, func, or_
 from trafilatura import extract
+from trafilatura.utils import load_html
 
 from myrss.aggregator import article_url, footer, hn_item, self_post_body, stub
 from myrss.collector import FetchError, fetch, plain
-from myrss.display import first_image, sanitize_html
+from myrss.display import first_image, keep_attribute, sanitize_html
 from myrss.models import COLUMN_LESSON_CONTENT_TYPE
 
 USER_AGENT = "myrss"
@@ -105,16 +108,49 @@ def complete_body(content, document):
     return fallback
 
 
+def _restore_recalled_lists(body, prefix, items):
+    marker = re.compile(prefix + r"([0-9]+)_")
+    result = lxml_html.fromstring(body)
+    for item in result.iter("li"):
+        match = marker.match((item.text or "").lstrip())
+        if not match or item.getparent().tag not in {"ul", "ol"}:
+            continue
+        original = items[int(match[1])]
+        parent = original.getparent()
+        item.getparent().tag = parent.tag
+        if keep_attribute(parent.tag, "start", parent.get("start")):
+            item.getparent().set("start", parent.get("start"))
+        if keep_attribute("li", "value", original.get("value")):
+            item.set("value", original.get("value"))
+    # Also remove markers if extraction flattened an item into ordinary prose.
+    return marker.sub("", lxml_html.tostring(result, encoding="unicode"))
+
+
 def recall_body(content, url):
     """Recover sparse prose, restricting recall to main when explicitly supplied."""
-    root = lxml_html.fromstring(content)
+    root = load_html(content)
+    if root is None:
+        return ""
     main = root.xpath("//main")
     if len(main) == 1:
-        content = lxml_html.tostring(main[0], encoding="unicode")
-    return extract(
+        root = main[0]
+
+    # Trafilatura turns ol into ul, strips attributes and may deduplicate identical
+    # items. Carry identity through extraction without inferring numbers from text.
+    items = root.xpath(".//ol/li | .//ul/li[@value]")
+    if items:
+        prefix = f"rss{secrets.token_hex(6)}_"
+        for index, item in enumerate(items):
+            item.text = f"{prefix}{index}_" + (item.text or "")
+    if items or len(main) == 1:
+        content = lxml_html.tostring(root, encoding="unicode")
+    body = extract(
         content, url=url, favor_recall=True, output_format="html",
         include_links=True, include_images=True, include_comments=False,
     ) or ""
+    if body and items:
+        return _restore_recalled_lists(body, prefix, items)
+    return body
 
 
 class ArticleExtractor:

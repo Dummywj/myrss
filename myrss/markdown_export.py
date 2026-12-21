@@ -5,6 +5,8 @@ from textwrap import indent
 
 from lxml import etree, html
 
+from myrss.display import list_number
+
 
 def _code(text, block):
     ticks = max((len(run) for run in re.findall(r"`+", text)), default=0)
@@ -15,8 +17,14 @@ def _code(text, block):
 
 def _list(node):
     lines = []
-    for index, item in enumerate(node.findall("li"), 1):
+    index = list_number(node.get("start"))
+    if index is None:
+        index = 1
+    for item in node.findall("li"):
+        if (value := list_number(item.get("value"))) is not None:
+            index = value
         marker = f"{index}. " if node.tag == "ol" else "- "
+        index += 1
         body = _children(item).strip()
         if body:
             lines.append(marker + indent(body, " " * len(marker)).lstrip())
