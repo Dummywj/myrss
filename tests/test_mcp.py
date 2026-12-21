@@ -87,6 +87,11 @@ def test_rpc_errors(client, auth, monkeypatch):
     for name, args in (
         ("write", {}),
         ("get_article", {}),
+        ("mark_articles_read", {"article_ids": []}),
+        ("mark_articles_read", {"article_ids": [" "]}),
+        ("mark_articles_read", {"article_ids": ["id"] * 51}),
+        ("mark_articles_read", {"article_ids": ["id"], "is_read": "false"}),
+        ("mark_articles_read", {"article_ids": ["id"], "is_starred": False}),
         ("search_articles", {"query": " "}),
         ("list_articles", {"limit": 51}),
         ("list_articles", {"since": "yesterday"}),
@@ -111,10 +116,14 @@ def test_tools(client, auth):
         "list_articles",
         "search_articles",
         "get_article",
+        "mark_articles_read",
     }
     for tool in tools:
         assert tool["annotations"] == dict(
-            readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+            readOnlyHint=tool["name"] != "mark_articles_read",
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
         )
         schema = tool["inputSchema"]
         assert schema["type"] == "object" and schema["additionalProperties"] is False
@@ -175,6 +184,61 @@ def test_catalog(client, auth, library):
         items = call(client, auth, "list_subscriptions", **filters)["items"]
         assert len(items) == 1 and items[0]["id"] == sub.id and items[0]["unread_count"] == 1
     assert not call(client, auth, "list_subscriptions", paused=True)["items"]
+
+
+def test_mark_articles_read(client, auth, library):
+    _, _, recent, old, _ = library
+
+    def check_unread(*ids):
+        for name in ("list_groups", "list_subscriptions"):
+            assert call(client, auth, name)["items"][0]["unread_count"] == len(ids)
+        page = call(client, auth, "list_articles", is_read=False)
+        assert [item["id"] for item in page["items"]] == list(ids)
+
+    check_unread(recent.id)
+    result = call(client, auth, "mark_articles_read", article_ids=[recent.id])
+    assert result["updated_count"] == 1 and result["is_read"] is True
+    (item,) = result["items"]
+    assert item["article_id"] == recent.id and item["updated_at"]
+    assert item["is_read"] is True and item["is_starred"] is False
+    check_unread()
+
+    for read in (False, False, True, True):
+        result = call(
+            client,
+            auth,
+            "mark_articles_read",
+            article_ids=[old.id, recent.id, old.id],
+            is_read=read,
+        )
+        assert result["updated_count"] == 2 and result["is_read"] is read
+        items = result["items"]
+        assert [item["article_id"] for item in items] == [old.id, recent.id]
+        assert [item["is_starred"] for item in items] == [True, False]
+        assert all(item["is_read"] is read and item["updated_at"] for item in items)
+        check_unread(*([] if read else [recent.id, old.id]))
+
+
+def test_mark_articles_read_atomicity(client, auth, db, library):
+    _, _, recent, old, hidden = library
+    other = db.scalar(select(User).where(User.name == "second"))
+    db.add(ArticleState(owner_id=other.id, article_id=recent.id, is_starred=True))
+    db.commit()
+    second = {"Authorization": "Bearer second"}
+    for headers, invalid in ((auth, "missing"), (auth, hidden.id), (second, old.id)):
+        result = rpc(
+            client,
+            headers,
+            "tools/call",
+            name="mark_articles_read",
+            arguments={"article_ids": [recent.id, invalid]},
+        )["result"]
+        assert result["isError"] and result["structuredContent"]["error"] == "not_found"
+        assert not call(client, headers, "get_article", article_id=recent.id)["is_read"]
+
+    call(client, second, "mark_articles_read", article_ids=[recent.id])
+    assert call(client, second, "get_article", article_id=recent.id)["is_read"]
+    assert not call(client, auth, "get_article", article_id=recent.id)["is_read"]
 
 
 def test_articles(client, auth, library):

@@ -1,16 +1,18 @@
-"""Validated read-only tools. The same models supply MCP input schemas."""
+"""Validated tools. The same models supply MCP input schemas."""
 
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy import func, select
 
 from myrss.articles import (
+    StatePatch,
     article_json,
     article_page,
     filtered_article_query,
     list_article_fields,
+    patch_article_states,
     search_page,
     visible_article,
 )
@@ -61,6 +63,7 @@ def subscriptions(db, owner):
 
 class Tool(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    read_only: ClassVar[bool] = True
 
 
 class ListGroups(Tool):
@@ -259,10 +262,23 @@ class GetArticle(Tool):
         }
 
 
+class MarkArticlesRead(Tool):
+    """Mark visible articles read (or unread with is_read=false), preserving stars atomically."""
+
+    read_only = False
+    article_ids: Annotated[list[Name], Field(min_length=1, max_length=50)]
+    is_read: bool = True
+
+    def run(self, db, owner):
+        items = patch_article_states(db, owner, self.article_ids, StatePatch(is_read=self.is_read))
+        return {"updated_count": len(items), "is_read": self.is_read, "items": items}
+
+
 TOOLS = {
     "list_groups": ListGroups,
     "list_subscriptions": ListSubscriptions,
     "list_articles": ListArticles,
     "search_articles": SearchArticles,
     "get_article": GetArticle,
+    "mark_articles_read": MarkArticlesRead,
 }

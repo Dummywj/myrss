@@ -14,12 +14,6 @@ from myrss.errors import Problem
 from myrss.mcp_tools import TOOLS
 
 VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
-ANNOTATIONS = {
-    "readOnlyHint": True,
-    "destructiveHint": False,
-    "idempotentHint": True,
-    "openWorldHint": False,
-}
 
 
 def validate_transport(request: Request):
@@ -86,7 +80,12 @@ def dispatch(db, owner, message):
                     "name": name,
                     "description": tool.__doc__,
                     "inputSchema": tool.model_json_schema(),
-                    "annotations": ANNOTATIONS,
+                    "annotations": {
+                        "readOnlyHint": tool.read_only,
+                        "destructiveHint": False,
+                        "idempotentHint": True,
+                        "openWorldHint": False,
+                    },
                 }
                 for name, tool in TOOLS.items()
             ]

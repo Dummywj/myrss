@@ -6,7 +6,7 @@
 
 - [服务端功能与架构](docs/architecture.md)
 - [HTTP API 设计](docs/http-api.md)
-- [只读 MCP 接入与客户端配置](docs/mcp.md)
+- [MCP 接入与客户端配置](docs/mcp.md)｜5 个只读工具和 `mark_articles_read`。单篇传 `{"article_ids":["a"]}`，批量传 `{"article_ids":["a","b"]}`。默认 `is_read=true`，设为 `false` 可标为未读。重复调用幂等，保留星标，不修改订阅或订阅源，也不删除数据。
 - [运行与验证](docs/running.md)
 - [开发、分支与部署约定](docs/development.md)
 - [客户端 HTTP OpenAPI 快照](contracts/http-api.openapi.json)
