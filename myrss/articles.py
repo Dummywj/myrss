@@ -384,29 +384,36 @@ def put_reading_position(
     return position
 
 
-@router.patch("/articles/{article_id}/state", response_model=StateOut)
-def patch_state(article_id: str, body: StatePatch, db: DB, owner: Owner):
+def patch_article_states(db, owner, article_ids: list[str], body: StatePatch):
     lock_owner(db, owner)
-    visible_article(db, owner, article_id)
+    ids = list(dict.fromkeys(article_ids))
+    for article_id in ids:
+        visible_article(db, owner, article_id)
+
     values = body.model_dump(exclude_unset=True)
     stamp = now()
-    stmt = insert(ArticleState).values(
-        id=uid(), owner_id=owner, article_id=article_id, updated_at=stamp, **values
-    )
-    db.execute(
-        stmt.on_conflict_do_update(
+    stmt = (
+        insert(ArticleState)
+        .values([
+            dict(id=uid(), owner_id=owner, article_id=ident, updated_at=stamp, **values)
+            for ident in ids
+        ])
+        .on_conflict_do_update(
             index_elements=["owner_id", "article_id"], set_={**values, "updated_at": stamp}
         )
-    )
-    db.commit()
-    state = db.scalar(
-        select(ArticleState).where(
-            ArticleState.owner_id == owner, ArticleState.article_id == article_id
+        .returning(
+            ArticleState.article_id,
+            ArticleState.is_read,
+            ArticleState.is_starred,
+            ArticleState.updated_at,
         )
     )
-    return {
-        "article_id": article_id,
-        "is_read": state.is_read,
-        "is_starred": state.is_starred,
-        "updated_at": state.updated_at,
-    }
+    states = {row["article_id"]: dict(row) for row in db.execute(stmt).mappings()}
+    items = [states[ident] for ident in ids]
+    db.commit()
+    return items
+
+
+@router.patch("/articles/{article_id}/state", response_model=StateOut)
+def patch_state(article_id: str, body: StatePatch, db: DB, owner: Owner):
+    return patch_article_states(db, owner, [article_id], body)[0]
