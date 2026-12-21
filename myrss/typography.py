@@ -2,10 +2,10 @@
 
 from lxml import html
 
+from myrss.display import keep_attribute
 from myrss.translation_dom import serialize
 from myrss.zh_spacing import space_zh_html
 
-KEEP_ATTRIBUTES = {"a": {"href", "title"}, "img": {"src", "alt", "title"}}
 UNWRAP = {"font", "center", "u"}
 # Elements that carry no content when they hold no text and no media.
 PRUNABLE = {
@@ -32,9 +32,8 @@ def strip_attributes(root):
     for element in root.iter():
         if not isinstance(element.tag, str):
             continue
-        allowed = KEEP_ATTRIBUTES.get(element.tag, set())
         for name in list(element.attrib):
-            if name not in allowed:
+            if not keep_attribute(element.tag, name, element.attrib[name]):
                 del element.attrib[name]
 
 

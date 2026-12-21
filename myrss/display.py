@@ -125,6 +125,23 @@ class HTMLImages(HTMLParser):
         self.parts.append(escape(data))
 
 
+def list_number(value):
+    if value is None or not re.fullmatch(r"[+-]?[0-9]+", value.strip()):
+        return None
+    try:
+        return int(value)
+    except ValueError:  # Python limits conversion of excessively long digit strings.
+        return None
+
+
+def keep_attribute(tag, name, value):
+    if tag == "a":
+        return name in {"href", "title"}
+    if tag == "img":
+        return name in {"src", "alt", "title"}
+    return (tag, name) in {("ol", "start"), ("li", "value")} and list_number(value) is not None
+
+
 def sanitize_html(value, base, *, strip_promotional_links=True):
     if not value:
         return None
@@ -169,7 +186,7 @@ def sanitize_html(value, base, *, strip_promotional_links=True):
             "section",
             "hr",
         },
-        attributes={"a": ["href", "title"], "img": ["src", "alt", "title"], "ol": ["start"]},
+        attributes=keep_attribute,
         protocols={"http", "https", "mailto"},
         strip=True,
     )
