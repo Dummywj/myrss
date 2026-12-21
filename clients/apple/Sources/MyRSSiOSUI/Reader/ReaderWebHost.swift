@@ -112,8 +112,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(imageHandler, forURLScheme: "myrss-image")
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
-        configuration.userContentController.addUserScript(WKUserScript(source: ArticleHTML.selectionScript,
-            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        // UIKit paints touch selection even with transparent ::selection. Leave the overlay to macOS.
         configuration.userContentController.addUserScript(WKUserScript(source: ReaderFindScript.install,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.websiteDataStore = .nonPersistent()
@@ -860,6 +859,8 @@ final class ReaderWebView: WKWebView {
     override init(frame: CGRect, configuration: WKWebViewConfiguration) {
         super.init(frame: frame, configuration: configuration)
         scrollView.contentInsetAdjustmentBehavior = .never
+        // updateScrollInsets already includes the window safe area at both ends.
+        scrollView.automaticallyAdjustsScrollIndicatorInsets = false
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 

@@ -4,6 +4,19 @@ import Testing
 
 @MainActor
 struct ReaderAppearanceTests {
+    // The macOS package test runner cannot instantiate UIKit's WKWebView.
+    @Test func iosReaderUsesNativeSelectionAndManualIndicatorInsets() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
+        let host = try String(contentsOf: sources.appendingPathComponent("MyRSSiOSUI/Reader/ReaderWebHost.swift"),
+                              encoding: .utf8)
+        #expect(!host.contains("ArticleHTML.selectionScript"))
+        #expect(host.contains("scrollView.contentInsetAdjustmentBehavior = .never"))
+        #expect(host.contains("scrollView.automaticallyAdjustsScrollIndicatorInsets = false"))
+        #expect(host.contains("scrollView.contentInset = insets"))
+        #expect(host.contains("scrollView.verticalScrollIndicatorInsets = insets"))
+    }
+
     @Test(arguments: ReaderTheme.allCases)
     func selectionAndPersistence(theme: ReaderTheme) throws {
         let name = UUID().uuidString

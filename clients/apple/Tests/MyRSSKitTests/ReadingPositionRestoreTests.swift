@@ -144,6 +144,8 @@ struct ReadingPositionRestoreTests {
     @Test func liveAppearancePreservesCaretAndSelection() async throws {
         try await withSharedHost {
             let host = ReaderWebHost.isolatedForTests()
+            let scripts = host.web.configuration.userContentController.userScripts
+            #expect(scripts.filter { $0.source == ArticleHTML.selectionScript }.count == 1)
             let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 850, height: 650),
                                   styleMask: [.borderless], backing: .buffered, defer: false)
             host.web.frame = window.contentView!.bounds
