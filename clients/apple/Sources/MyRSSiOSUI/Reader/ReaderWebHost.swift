@@ -112,7 +112,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(imageHandler, forURLScheme: "myrss-image")
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
-        // UIKit paints touch selection even with transparent ::selection. Leave the overlay to macOS.
+        configuration.userContentController.addUserScript(WKUserScript(source: ArticleHTML.selectionScript,
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.userContentController.addUserScript(WKUserScript(source: ReaderFindScript.install,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.websiteDataStore = .nonPersistent()
@@ -853,6 +854,10 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 /// shifts the content offset, or feeds back into the direction the chrome tracker sees.
 /// A bottom content inset lets the last lines scroll clear of the home indicator.
 final class ReaderWebView: WKWebView {
+    private final class TransparentHighlight: UIView, UITextSelectionHighlightView {
+        var selectionRects: [UITextSelectionRect] = []
+    }
+
     private var appliedTopInset = 0.0
     var onInsetChange: ((Double) -> Void)?
 
@@ -877,6 +882,18 @@ final class ReaderWebView: WKWebView {
     override func layoutSubviews() {
         super.layoutSubviews()
         updateScrollInsets()
+        // WebKit hosts selection on its scroll content. Keep UIKit's geometry,
+        // handles and edit interaction intact while the article paints the fill.
+        for view in scrollView.subviews {
+            for case let display as UITextSelectionDisplayInteraction in view.interactions {
+                if !(display.highlightView is TransparentHighlight) {
+                    let highlight = TransparentHighlight()
+                    highlight.backgroundColor = .clear
+                    highlight.isUserInteractionEnabled = false
+                    display.highlightView = highlight
+                }
+            }
+        }
     }
 
     private var navigationBarHeight: CGFloat {
