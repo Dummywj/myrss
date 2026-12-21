@@ -35,7 +35,7 @@ def test_chat_resume_recovery_clear(client, db, auth, translated_article, provid
     assert provider[0][1]["timeout"] == 120
     args = provider[0][0]
     prompt = args[args.index("--system-prompt") + 1]
-    assert '"chinese": "中文正文Haiku 总结中文总结。"' in prompt
+    assert '"chinese": "中文正文AI 总结中文总结。"' in prompt
     assert '"original": "Original"' in prompt
     assert client.post(path, headers=auth, json={"question": "再解释"}).status_code == 200
     assert "--resume" in provider[1][0]
