@@ -114,6 +114,13 @@ def main():
     article_import.add_argument("--published-at")
     commands.add_parser("pipeline-report", help="Admin: article counts by group and stage")
     commands.add_parser("pipeline-run", help="Admin: advance every due article, then exit")
+    pipeline_retry = commands.add_parser(
+        "pipeline-retry", help="Admin: requeue failed_permanent/failed_retryable articles for processing"
+    )
+    pipeline_retry.add_argument("--article-id", action="append")
+    pipeline_retry.add_argument("--error-code", help="Match only failures with this stage_error code")
+    pipeline_retry.add_argument("--dry-run", action="store_true")
+    pipeline_retry.add_argument("--run", action="store_true", help="Advance matched articles immediately")
     anthropic_import = commands.add_parser(
         "anthropic-initial-import", help="Admin: preview or import the exact Anthropic source manifest"
     )
@@ -145,6 +152,8 @@ def main():
     retranslate = commands.add_parser("translation-redo", help="Admin: discard and redo translation of given articles")
     retranslate.add_argument("articles", nargs="+")
     retranslate.add_argument("--backup-dir", required=True)
+    retranslate.add_argument("--redo-title", action="store_true", help="Also clear and re-translate article titles")
+    retranslate.add_argument("--redo-summary", action="store_true", help="Also clear and re-translate article summaries")
     ai_summary = commands.add_parser("ai-summary", help="Generate AI summaries for chosen articles")
     ai_summary.add_argument("--article", action="append", required=True)
     ai_summary.add_argument("--force", action="store_true")
@@ -251,6 +260,18 @@ def main():
             pipeline.drain()
         print(json.dumps(pipeline.report(), ensure_ascii=False, default=str))
         return
+    if args.command == "pipeline-retry":
+        from myrss import pipeline
+
+        logging.basicConfig(level=logging.INFO)
+        try:
+            result = pipeline.requeue_failed(
+                args.article_id, error_code=args.error_code, dry_run=args.dry_run, run=args.run,
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=False, default=str))
+        return
     if args.command == "anthropic-initial-import":
         from myrss.anthropic_sources import import_sources
 
@@ -305,7 +326,10 @@ def main():
     if args.command == "translation-redo":
         from myrss.translation import redo
 
-        print(json.dumps(redo(args.articles, args.backup_dir)))
+        print(json.dumps(redo(
+            args.articles, args.backup_dir,
+            redo_title=args.redo_title, redo_summary=args.redo_summary,
+        )))
         return
     if args.command == "fulltext-backfill":
         from myrss.fulltext_backfill import backfill

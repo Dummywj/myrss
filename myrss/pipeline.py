@@ -587,6 +587,47 @@ def drain(limit=1000, timeout=3600):
         runner.shutdown()
 
 
+def requeue_failed(article_ids=None, *, error_code=None, dry_run=False, run=False):
+    """Reset matching failed pipeline articles so the worker or --run can finish and publish them."""
+    ids = list(dict.fromkeys(article_ids or []))
+    if not ids and not error_code:
+        raise ValueError("provide at least one --article-id or --error-code")
+    with Session(engine()) as db:
+        query = select(Article).where(Article.stage.in_(("failed_permanent", "failed_retryable")))
+        if ids:
+            query = query.where(Article.id.in_(ids))
+        rows = list(db.scalars(query.order_by(Article.first_seen_at.desc(), Article.id)))
+        matched = [
+            article for article in rows
+            if not error_code or (isinstance(article.stage_error, dict)
+                                  and article.stage_error.get("code") == error_code)
+        ]
+        matched_ids = [article.id for article in matched]
+        if not dry_run:
+            for article in matched:
+                article.stage = "discovered"
+                article.first_failed_at = None
+                article.stage_attempts = 0
+                article.stage_error = None
+                article.next_attempt_at = None
+                article.stage_lease_until = None
+            db.commit()
+    result = {
+        "dry_run": dry_run,
+        "matched": matched_ids,
+        "requeued": [] if dry_run else matched_ids,
+    }
+    if run and not dry_run and matched_ids:
+        for ident in matched_ids:
+            advance(ident)
+        with Session(engine()) as db:
+            result["stages"] = {
+                ident: (article.stage if (article := db.get(Article, ident)) else None)
+                for ident in matched_ids
+            }
+    return result
+
+
 def report():
     """Counts by group and stage, failure reasons, image totals and translation spend."""
     from sqlalchemy import func

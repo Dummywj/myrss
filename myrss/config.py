@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     translation_prepass_enabled: bool = True
     translation_prepass_min_chars: int = Field(default=1200, ge=0)
     translation_reflect_mode: Literal["off", "long", "always"] = "long"
+    # In "long" mode, reflection also runs whenever a document spans multiple translation batches.
     translation_reflect_min_chars: int = Field(default=8000, ge=0)
     translation_thinking_effort: Literal["none", "low", "medium"] = "none"
     translation_batch_thinking_effort: Literal["none", "low", "medium"] = "none"
