@@ -28,13 +28,15 @@ struct ArticleWebView<Header: View>: View {
     @ViewBuilder let header: (ReaderLayout) -> Header
     @Environment(ConnectionModel.self) private var connection
     @Environment(\.readerTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @Environment(\.readerFontSize) private var fontSize
     @Environment(\.readerFindBarFrame) private var findBarFrame
-    @State private var actionFrames: [CGRect] = []
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let host = ReaderWebHost.shared
+        let showsRetry = active && host.showsDocumentRetry(for: id)
         GeometryReader { viewport in
             let layout = ReaderLayout(viewportWidth: viewport.size.width, fontSize: fontSize)
             let origin = viewport.frame(in: .global).origin
@@ -46,63 +48,27 @@ struct ArticleWebView<Header: View>: View {
                             onImageFeedback: onImageFeedback,
                             findSession: findSession, findQuery: findQuery, onFindResult: onFindResult,
                             paneWidth: layout.width, client: connection.client, open: { openURL($0) },
-                            onScroll: onScroll, active: active, actionFrames: actionFrames,
-                            findBarHitRegion: findBarHitRegion)
+                            onScroll: onScroll, active: active, findBarHitRegion: findBarHitRegion,
+                            showsDocumentRetry: showsRetry,
+                            headerView: AnyView(header(layout)
+                                .frame(width: viewport.size.width, alignment: .topLeading)
+                                .environment(\.readerTheme, theme)
+                                .environment(\.readerFontSize, fontSize)
+                                .environment(\.colorScheme, colorScheme)
+                                .environment(\.dynamicTypeSize, dynamicTypeSize)
+                                .foregroundStyle(Color(hex: theme.ink))))
                     .frame(width: viewport.size.width, height: viewport.size.height)
-                    .accessibilityLabel("文章正文")
-                HeaderOverlay(scroll: host.scroll, host: host, active: active) { header(layout) }
-                    .frame(width: viewport.size.width, alignment: .topLeading)
-                    .zIndex(1)
-                if active && host.showsDocumentRetry(for: id) {
+                if showsRetry {
                     ErrorBanner(message: "正文显示失败。", requiresConnection: false, retry: { host.retryDocument(for: id) })
                         .padding()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .zIndex(2)
                 }
             }
-            .onPreferenceChange(ReaderHeaderActionFrames.self) { actionFrames = $0 }
             .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
             .clipped()
         }
         .ignoresSafeArea(.container, edges: [.top, .bottom])
-    }
-}
-
-/// Observes the native header's placement only while it moves across the viewport.
-private struct HeaderOverlay<Content: View>: View {
-    let scroll: ReaderScrollState
-    let host: ReaderWebHost
-    let active: Bool
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        HeaderPlacement(y: scroll.headerY) { measuredHeader }
-    }
-
-    private var measuredHeader: some View {
-        content()
-            .coordinateSpace(name: ReaderHeaderActionFrames.coordinateSpace)
-            .onGeometryChange(for: Double?.self) { [active] geometry in
-                active ? geometry.size.height : nil
-            } action: { height in
-                if let height { host.setHeadHeight(height) }
-            }
-    }
-}
-
-/// Place the header in layout coordinates so the visible buttons stay in the overlay's hit-test bounds.
-private struct HeaderPlacement: Layout {
-    let y: Double
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let header = subviews.first else { return .zero }
-        let size = header.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-        return CGSize(width: size.width, height: max(0, size.height + y))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: CGPoint(x: bounds.minX, y: bounds.minY + y), anchor: .topLeading,
-                              proposal: ProposedViewSize(width: proposal.width, height: nil))
     }
 }
 
@@ -119,8 +85,9 @@ private struct HTMLWebView {
     let open: (URL) -> Void
     let onScroll: (Double, Double?) -> Void
     let active: Bool
-    let actionFrames: [CGRect]
     let findBarHitRegion: CGRect?
+    let showsDocumentRetry: Bool
+    let headerView: AnyView
 
     func update() {
         guard active else { return }
@@ -135,47 +102,131 @@ private struct HTMLWebView {
     }
 }
 
-extension HTMLWebView: UIViewRepresentable {
-    func makeUIView(context: Context) -> ReaderWebContainerView {
-        ReaderWebContainerView(host: host)
+extension HTMLWebView: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> ReaderWebViewController {
+        ReaderWebViewController(host: host)
     }
 
-    func updateUIView(_ view: ReaderWebContainerView, context: Context) {
+    func updateUIViewController(_ controller: ReaderWebViewController, context: Context) {
+        let view = controller.containerView
         view.updateContent = active ? { update() } : nil
-        view.actionFrames = active ? actionFrames : []
         view.findBarHitRegion = active ? findBarHitRegion : nil
+        view.showsDocumentRetry = showsDocumentRetry
+        controller.updateHeader(headerView, active: active)
         if active { view.presentIfActive() } else { view.endPresentation() }
     }
 
-    static func dismantleUIView(_ view: ReaderWebContainerView, coordinator: ()) {
+    static func dismantleUIViewController(_ controller: ReaderWebViewController, coordinator: ()) {
         // Keep the old hierarchy untouched. Another container may own the web view already.
+        let view = controller.containerView
         view.updateContent = nil
-        view.actionFrames = []
         view.findBarHitRegion = nil
+        view.showsDocumentRetry = false
         view.endPresentation()
     }
 }
 
-private final class ReaderWebContainerView: UIView {
-    private let host: ReaderWebHost
-    private var lastViewportSize: CGSize?
-    private var hasPresentedInWindow = false
-    var updateContent: (() -> Void)?
-    var actionFrames: [CGRect] = []
-    var findBarHitRegion: CGRect?
+@MainActor
+final class ReaderWebViewController: UIViewController {
+    let containerView: ReaderWebContainerView
+    let headerHost: UIHostingController<AnyView>
 
     init(host: ReaderWebHost) {
-        self.host = host
-        super.init(frame: .zero)
+        containerView = ReaderWebContainerView(host: host)
+        headerHost = UIHostingController(rootView: AnyView(EmptyView()))
+        super.init(nibName: nil, bundle: nil)
+        headerHost.view.backgroundColor = .clear
+        headerHost.view.isOpaque = false
+        headerHost.safeAreaRegions = []
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    override func loadView() {
+        view = containerView
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        addChild(headerHost)
+        containerView.installHeaderView(headerHost.view) { [weak self] width in
+            guard let self, width > 0 else { return 0 }
+            let size = self.headerHost.sizeThatFits(in: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude))
+            return size.height.isFinite ? max(0, size.height) : 0
+        }
+        headerHost.didMove(toParent: self)
+    }
+
+    func updateHeader(_ rootView: AnyView, active: Bool) {
+        headerHost.rootView = AnyView(
+            rootView
+                .onGeometryChange(for: Double.self) { $0.size.height } action: { [weak containerView] height in
+                    containerView?.noteMeasuredHeaderHeight(height)
+                }
+        )
+        containerView.setHeaderActive(active)
+    }
+}
+
+@MainActor
+final class ReaderWebContainerView: UIView, UIGestureRecognizerDelegate {
+    private let host: ReaderWebHost
+    private var lastViewportSize: CGSize?
+    private var hasPresentedInWindow = false
+    private weak var headerView: UIView?
+    private var measureHeaderHeight: ((CGFloat) -> CGFloat)?
+    private var headerActive = false
+    private var headerHeight: CGFloat = 0
+    private lazy var dismissSelectionTap: UITapGestureRecognizer = {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleDismissSelectionTap))
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesBegan = false
+        tap.delaysTouchesEnded = false
+        tap.delegate = self
+        return tap
+    }()
+    var updateContent: (() -> Void)?
+    var findBarHitRegion: CGRect?
+    var showsDocumentRetry = false
+
+    init(host: ReaderWebHost) {
+        self.host = host
+        super.init(frame: .zero)
+        clipsToBounds = true
+        backgroundColor = .clear
+        addGestureRecognizer(dismissSelectionTap)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func installHeaderView(_ view: UIView, measureHeight: @escaping (CGFloat) -> CGFloat) {
+        headerView = view
+        measureHeaderHeight = measureHeight
+        addSubview(view)
+        updateHeaderLayout()
+    }
+
+    func setHeaderActive(_ active: Bool) {
+        headerActive = active
+        headerView?.isHidden = !active
+        if active {
+            updateHeaderLayout()
+        }
+    }
+
+    func noteMeasuredHeaderHeight(_ height: Double) {
+        guard headerActive, height.isFinite, height >= 0 else { return }
+        let rounded = CGFloat(height)
+        guard abs(rounded - headerHeight) >= 0.5 else { return }
+        headerHeight = rounded
+        if host.ownsPresentation(in: self) { host.setHeadHeight(Double(rounded)) }
+        applyHeaderFrame(y: host.scroll.headerY)
+    }
+
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        // The native web view yields to the floating card and header buttons.
+        // Yield to the floating find bar and error retry banner above the viewport.
         if findBarHitRegion?.contains(point) == true { return false }
-        let headerPoint = CGPoint(x: point.x, y: point.y - host.scroll.headerY)
-        if actionFrames.contains(where: { $0.contains(headerPoint) }) { return false }
+        if showsDocumentRetry, !(headerView?.frame.contains(point) ?? false) { return false }
         return super.point(inside: point, with: event)
     }
 
@@ -187,6 +238,13 @@ private final class ReaderWebContainerView: UIView {
     }
 
     func endPresentation() {
+        if host.ownsPresentation(in: self) {
+            host.scroll.onHeaderYChange = nil
+            let pan = host.web.scrollView.panGestureRecognizer
+            if pan.view === self {
+                host.web.scrollView.addGestureRecognizer(pan)
+            }
+        }
         host.endPresentation(in: self)
     }
 
@@ -196,21 +254,98 @@ private final class ReaderWebContainerView: UIView {
             // An outgoing container can still receive updates during a transition.
             guard !hasPresentedInWindow else { return }
             host.beginPresentation(in: self)
+            host.web.accessibilityLabel = "文章正文"
             host.web.frame = bounds
             host.web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            addSubview(host.web)
+            insertSubview(host.web, at: 0)
         } else if !host.ownsPresentation(in: self) {
             host.beginPresentation(in: self)
         }
+        let pan = host.web.scrollView.panGestureRecognizer
+        if pan.view !== self {
+            // Attach the web scroll view's pan recognizer to the shared container so vertical
+            // drags starting over the selectable native header scroll the document natively.
+            addGestureRecognizer(pan)
+        }
+        host.scroll.onHeaderYChange = { [weak self] y in
+            self?.applyHeaderFrame(y: y)
+        }
         hasPresentedInWindow = true
+        updateHeaderLayout()
         updateContent()
         host.viewportDidResize()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        updateHeaderLayout()
         guard host.web.superview === self, lastViewportSize != bounds.size else { return }
         lastViewportSize = bounds.size
         host.viewportDidResize()
+    }
+
+    private func updateHeaderLayout() {
+        guard headerActive, let headerView, bounds.width > 0 else { return }
+        if let measureHeaderHeight {
+            let measured = measureHeaderHeight(bounds.width)
+            if measured > 0, abs(measured - headerHeight) >= 0.5 {
+                headerHeight = measured
+            }
+        }
+        if headerHeight > 0, host.ownsPresentation(in: self) {
+            host.setHeadHeight(Double(headerHeight))
+        }
+        if headerView.superview === self {
+            bringSubviewToFront(headerView)
+        }
+        applyHeaderFrame(y: host.scroll.headerY)
+    }
+
+    private func applyHeaderFrame(y: Double) {
+        guard let headerView, bounds.width > 0 else { return }
+        let target = CGRect(x: 0, y: CGFloat(y), width: bounds.width, height: headerHeight)
+        if headerView.frame != target {
+            headerView.frame = target
+        }
+        if target.maxY <= 0 {
+            resignHeaderSelection(in: headerView)
+        }
+    }
+
+    private func resignHeaderSelection(in view: UIView) {
+        if let textView = activeHeaderTextView(in: view) {
+            textView.selectedRange = NSRange(location: 0, length: 0)
+            textView.resignFirstResponder()
+        }
+    }
+
+    private func activeHeaderTextView(in view: UIView) -> SelectableHeaderTextView? {
+        if let textView = view as? SelectableHeaderTextView, textView.isFirstResponder {
+            return textView
+        }
+        for child in view.subviews {
+            if let found = activeHeaderTextView(in: child) { return found }
+        }
+        return nil
+    }
+
+    @objc private func handleDismissSelectionTap() {
+        guard let headerView else { return }
+        resignHeaderSelection(in: headerView)
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === dismissSelectionTap else {
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
+        guard let headerView, let active = activeHeaderTextView(in: headerView) else { return false }
+        let location = gestureRecognizer.location(in: active)
+        // Leave generous clearance around the text view so dragging or tapping selection handles is never interrupted.
+        return !active.bounds.insetBy(dx: -24, dy: -24).contains(location)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        gestureRecognizer === dismissSelectionTap
     }
 }

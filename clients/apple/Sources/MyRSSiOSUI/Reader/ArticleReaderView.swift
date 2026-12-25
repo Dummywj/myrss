@@ -391,6 +391,7 @@ struct ArticleReaderView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     Text(metaLine(article)).lineLimit(2)
+                        .textSelection(.enabled)
                     if let badge = ArticlePresentation.typeBadge(for: article) { TypeBadge(text: badge) }
                 }
                 .font(.subheadline).foregroundStyle(.secondary)

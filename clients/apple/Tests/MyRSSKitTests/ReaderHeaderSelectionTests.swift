@@ -107,4 +107,149 @@ struct ReaderHeaderSelectionTests {
         try #require(await predicate(), Comment(rawValue: description))
     }
 }
+#elseif os(iOS)
+import SwiftUI
+import Testing
+import UIKit
+@testable import MyRSSKit
+import MyRSSSharedUI
+@testable import MyRSSiOSUI
+
+@Suite("Reader header selection")
+@MainActor
+struct ReaderHeaderSelectionTests {
+    @Test func titleAndBylineAreSelectableAndShareWebScrollPanRecognizer() async throws {
+        try await withSharedHost {
+            let host = ReaderWebHost.isolatedForTests()
+            let longTitle = "Selectable iPad reader title that wraps across multiple lines without clipping or truncation in the reading column"
+            let meta = "Source Feed · Author Name · 2026-12-25"
+            let model = ReaderHeaderView.Model(
+                title: longTitle,
+                meta: meta,
+                badge: "Fixture",
+                isRead: false,
+                isStarred: false,
+                canOpen: true,
+                translationLabel: "查看原文"
+            )
+            let html = String(repeating: "<p>Scrollable body fixture paragraph for iOS header selection tests.</p>", count: 80)
+            let rootView = ArticleWebView(id: "ios-header-selection-\(UUID())", html: html, baseURL: nil) { layout in
+                ReaderHeaderView(model: model, layout: layout, titleSize: 24)
+            }
+            .environment(ConnectionModel())
+            .readerAppearance(.sepia, size: 17)
+
+            let hosting = UIHostingController(rootView: rootView)
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 744, height: 1000))
+            window.rootViewController = hosting
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            window.layoutIfNeeded()
+
+            try await waitFor("iOS scrollable fixture loads") {
+                (try? await host.web.evaluateJavaScript("document.documentElement.scrollHeight > 1200")) as? Bool == true
+                    && !host.web.isHidden && host.headHeight > 0
+            }
+            window.layoutIfNeeded()
+
+            let allViews = descendants(of: window)
+            let container = try #require(allViews.compactMap { $0 as? ReaderWebContainerView }.first)
+            let textViews = allViews.compactMap { $0 as? SelectableHeaderTextView }
+            let titleView = try #require(textViews.first { $0.accessibilityIdentifier == "readerHeaderTitle" })
+            let bylineView = try #require(textViews.first { $0.accessibilityIdentifier == "readerHeaderByline" })
+
+            // Both title and byline must be read-only selectable UITextViews without internal scrolling.
+            for (view, expectedText) in [(titleView, longTitle), (bylineView, meta)] {
+                #expect(!view.isEditable)
+                #expect(view.isSelectable)
+                #expect(!view.isScrollEnabled)
+                #expect(view.backgroundColor == .clear)
+                #expect(view.textContainerInset == .zero)
+                #expect(view.textContainer.lineFragmentPadding == 0)
+                #expect(view.dataDetectorTypes.isEmpty)
+                #expect(view.text == expectedText)
+                #expect(view.accessibilityLabel == expectedText)
+                #expect(view.bounds.width > 40 && view.bounds.height > 12)
+
+                // Hit testing over the selectable text must hit the text view, not be swallowed by WKWebView.
+                let centerInWindow = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: window)
+                let hit = window.hitTest(centerInWindow, with: nil)
+                #expect(hit != nil && (hit === view || hit!.isDescendant(of: view)))
+
+                // Partial selection and standard Copy action must be supported.
+                #expect(view.becomeFirstResponder())
+                let partialLength = min(10, (expectedText as NSString).length)
+                view.selectedRange = NSRange(location: 0, length: partialLength)
+                #expect(view.selectedRange == NSRange(location: 0, length: partialLength))
+                #expect(view.canPerformAction(#selector(UIResponderStandardEditActions.copy(_:)), withSender: nil))
+            }
+
+            // Multi-line title must grow vertically beyond a single line height without truncation.
+            let singleLineHeight = ceil(UIFont.systemFont(ofSize: 24 * 1.04, weight: .bold).lineHeight)
+            #expect(titleView.bounds.height > singleLineHeight * 1.5)
+
+            // The web view's pan gesture recognizer must be hosted on the shared container ancestor so
+            // drags starting on title or byline scroll the WKWebView natively.
+            let panOwner = try #require(host.web.scrollView.panGestureRecognizer.view)
+            #expect(panOwner === container)
+            #expect(titleView.isDescendant(of: panOwner))
+            #expect(bylineView.isDescendant(of: panOwner))
+
+            // Find bar hit region must still yield touches from the container.
+            let findRect = CGRect(x: 400, y: 80, width: 280, height: 44)
+            container.findBarHitRegion = findRect
+            #expect(!container.point(inside: CGPoint(x: findRect.midX, y: findRect.midY), with: nil))
+            container.findBarHitRegion = nil
+
+            // Scrolling past the header moves the header offscreen, resigns selection, and lets body win hit testing.
+            #expect(titleView.becomeFirstResponder())
+            titleView.selectedRange = NSRange(location: 0, length: 6)
+            let scrollPoint = titleView.convert(CGPoint(x: titleView.bounds.midX, y: titleView.bounds.midY), to: window)
+            let targetOffsetY = host.headHeight + 240 - host.web.scrollView.adjustedContentInset.top
+            host.web.scrollView.setContentOffset(CGPoint(x: 0, y: targetOffsetY), animated: false)
+            try await waitFor("header scrolls offscreen and resigns selection") {
+                !titleView.isFirstResponder && host.scroll.headerY <= -host.headHeight
+            }
+            let hitAfterScroll = window.hitTest(scrollPoint, with: nil)
+            #expect(hitAfterScroll != nil && hitAfterScroll!.isDescendant(of: host.web))
+
+            // Ending presentation returns the pan gesture recognizer cleanly to the web scroll view.
+            container.endPresentation()
+            #expect(host.web.scrollView.panGestureRecognizer.view === host.web.scrollView)
+        }
+    }
+
+    private func descendants(of view: UIView) -> [UIView] {
+        [view] + view.subviews.flatMap(descendants)
+    }
+
+    private func waitFor(_ description: String, until predicate: () async -> Bool) async throws {
+        for _ in 0..<150 {
+            if await predicate() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(await predicate(), Comment(rawValue: description))
+    }
+}
 #endif
+
+import Foundation
+import Testing
+
+@Suite("iOS fallback reader header selection")
+struct ReaderFallbackHeaderSelectionTests {
+    @Test func nonWebReaderMetaLineEnablesTextSelection() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        let reader = try String(contentsOf: sources.appendingPathComponent("MyRSSiOSUI/Reader/ArticleReaderView.swift"),
+                                encoding: .utf8)
+        let pattern = #"Text\(metaLine\(article\)\)\.lineLimit\(2\)\s*\.textSelection\(\.enabled\)"#
+        #expect(reader.range(of: pattern, options: .regularExpression) != nil)
+    }
+}

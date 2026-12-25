@@ -108,6 +108,10 @@ func waitForArticleRequest(timeout: Duration = .seconds(1), _ predicate: () -> B
 
 #if os(macOS)
 @testable import MyRSSMacUI
+#elseif os(iOS)
+@testable import MyRSSiOSUI
+#endif
+
 extension ReaderWebHost {
     /// Tests share one host; point it at a throwaway store so they never write the user's reading positions.
     @MainActor static func isolatedForTests() -> ReaderWebHost {
@@ -117,9 +121,7 @@ extension ReaderWebHost {
         return host
     }
 }
-#endif
 
-#if os(macOS)
 /// Suites run in parallel but `ReaderWebHost.shared` is one web view; tests that drive it take turns.
 actor SharedHostGate {
     static let shared = SharedHostGate()
@@ -141,4 +143,3 @@ actor SharedHostGate {
     defer { Task { await SharedHostGate.shared.release() } }
     try await body()
 }
-#endif

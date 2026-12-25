@@ -7,6 +7,7 @@ package final class ReaderScrollState {
     @ObservationIgnored package var offset = 0.0 { didSet { updateHeaderY() } }
     @ObservationIgnored package var reserve = 0.0 { didSet { updateHeaderY() } }
     @ObservationIgnored package var headerHeight = 0.0 { didSet { updateHeaderY() } }
+    @ObservationIgnored package var onHeaderYChange: ((Double) -> Void)?
     package private(set) var headerY = 0.0
 
     package init() {}
@@ -14,7 +15,10 @@ package final class ReaderScrollState {
     private func updateHeaderY() {
         let y = reserve - offset
         let placement = headerHeight > 0 ? max(y, -headerHeight.rounded(.up) - 1) : y
-        if placement != headerY { headerY = placement }
+        if placement != headerY {
+            headerY = placement
+            onHeaderYChange?(placement)
+        }
     }
 }
 

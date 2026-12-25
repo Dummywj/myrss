@@ -19,6 +19,7 @@ let package = Package(
                 .target(name: "MyRSSMacUI", condition: .when(platforms: [.macOS])),
                 .target(name: "MyRSSiOSUI", condition: .when(platforms: [.iOS]))]),
         .testTarget(name: "MyRSSKitTests", dependencies: ["MyRSSKit", "MyRSSSharedUI", "MyRSSUI",
-                .target(name: "MyRSSMacUI", condition: .when(platforms: [.macOS]))], resources: [.copy("Fixtures")]),
+                .target(name: "MyRSSMacUI", condition: .when(platforms: [.macOS])),
+                .target(name: "MyRSSiOSUI", condition: .when(platforms: [.iOS]))], resources: [.copy("Fixtures")]),
     ]
 )

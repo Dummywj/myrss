@@ -1,5 +1,8 @@
 import MyRSSKit
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// Title, meta line and action row of the reader, laid out in the reading column. Native, so it is never
 /// re-laid-out when the article body loads into the web view below it.
@@ -58,6 +61,10 @@ package struct ReaderHeaderView: View {
     package var onStar: () -> Void = {}
     package var onOpen: () -> Void = {}
     package var onTranslate: () -> Void = {}
+    #if os(iOS)
+    @Environment(\.readerTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #endif
 
     package init(model: Model, layout: ReaderLayout, titleSize: Double, translationModel: String? = nil,
                  onRead: @escaping () -> Void = {}, onStar: @escaping () -> Void = {},
@@ -72,30 +79,48 @@ package struct ReaderHeaderView: View {
         self.onTranslate = onTranslate
     }
 
+    private var displayTitle: String { model.title.isEmpty ? "无标题" : model.title }
+
+    private var displayByline: String {
+        if let translationModel {
+            return model.meta.isEmpty ? translationModel : "\(model.meta) · \(translationModel)"
+        }
+        return model.meta
+    }
+
     package var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(model.title.isEmpty ? "无标题" : model.title)
+            #if os(macOS)
+            Text(displayTitle)
                 .font(.system(size: titleSize * 1.04, weight: .bold)).lineSpacing(3)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                #if os(macOS)
                 .textSelection(.enabled)
-                #else
-                .allowsHitTesting(false)
-                #endif
+            #else
+            SelectableHeaderText(
+                text: displayTitle,
+                font: .system(size: titleSize * 1.04, weight: .bold),
+                lineSpacing: 3,
+                lineLimit: 0,
+                lineBreakMode: .byWordWrapping,
+                colorHex: theme.ink,
+                colorAlpha: 1,
+                expandsHorizontally: true,
+                dynamicTypeSize: dynamicTypeSize,
+                accessibilityIdentifier: "readerHeaderTitle"
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            #endif
             HStack(spacing: 8) {
                 byline
                     #if os(macOS)
                     .textSelection(.enabled)
                     #endif
-                if let badge = model.badge { TypeBadge(text: badge) }
+                if let badge = model.badge { TypeBadge(text: badge).layoutPriority(1) }
             }
             .font(.footnote).foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
-            #if os(iOS)
-            .allowsHitTesting(false)
-            #endif
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 18) { buttons }
                 VStack(alignment: .leading, spacing: 10) { buttons }
@@ -109,12 +134,28 @@ package struct ReaderHeaderView: View {
     }
 
     @ViewBuilder private var byline: some View {
-        if let translationModel {
-            let text = model.meta.isEmpty ? translationModel : "\(model.meta) · \(translationModel)"
-            Text(verbatim: text).lineLimit(1).truncationMode(.middle)
+        #if os(macOS)
+        if translationModel != nil {
+            Text(verbatim: displayByline).lineLimit(1).truncationMode(.middle)
         } else {
             Text(model.meta).lineLimit(2)
         }
+        #else
+        if !displayByline.isEmpty {
+            SelectableHeaderText(
+                text: displayByline,
+                font: .textStyle(.footnote),
+                lineSpacing: 0,
+                lineLimit: translationModel != nil ? 1 : 2,
+                lineBreakMode: translationModel != nil ? .byTruncatingMiddle : .byTruncatingTail,
+                colorHex: theme.ink,
+                colorAlpha: 0.64,
+                expandsHorizontally: false,
+                dynamicTypeSize: dynamicTypeSize,
+                accessibilityIdentifier: "readerHeaderByline"
+            )
+        }
+        #endif
     }
 
     @ViewBuilder private var buttons: some View {
@@ -148,17 +189,161 @@ package struct ReaderHeaderActionFrames: PreferenceKey {
 
 extension View {
     @ViewBuilder func readerHeaderActionHitRegion() -> some View {
-        #if os(iOS)
         contentShape(Rectangle())
-            .background {
-                GeometryReader { geometry in
-                    Color.clear.preference(key: ReaderHeaderActionFrames.self,
-                                           value: [geometry.frame(in: .named(ReaderHeaderActionFrames.coordinateSpace))])
-                }
-                .allowsHitTesting(false)
-            }
-        #else
-        contentShape(Rectangle())
-        #endif
     }
 }
+
+#if os(iOS)
+/// Read-only `UITextView` that supports native partial text selection and system edit actions
+/// (Copy / Look Up / Translate / Share) while allowing vertical drags to scroll the enclosing reader.
+package final class SelectableHeaderTextView: UITextView {
+    struct Configuration: Equatable {
+        enum FontSpec: Equatable {
+            case system(size: CGFloat, weight: UIFont.Weight)
+            case textStyle(UIFont.TextStyle)
+        }
+
+        let text: String
+        let font: FontSpec
+        let lineSpacing: CGFloat
+        let lineLimit: Int
+        let lineBreakMode: NSLineBreakMode
+        let colorHex: String
+        let colorAlpha: CGFloat
+        let contentSizeCategory: UIContentSizeCategory
+        let accessibilityIdentifier: String
+    }
+
+    private var appliedConfiguration: Configuration?
+
+    init() {
+        super.init(frame: .zero, textContainer: nil)
+        isEditable = false
+        isSelectable = true
+        isScrollEnabled = false
+        backgroundColor = .clear
+        isOpaque = false
+        textContainerInset = .zero
+        textContainer.lineFragmentPadding = 0
+        dataDetectorTypes = []
+        showsHorizontalScrollIndicator = false
+        showsVerticalScrollIndicator = false
+        contentInsetAdjustmentBehavior = .never
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
+            self.reapplyForCurrentTraits()
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func apply(_ configuration: Configuration) {
+        guard configuration != appliedConfiguration else { return }
+        let textChanged = appliedConfiguration?.text != configuration.text
+        appliedConfiguration = configuration
+
+        if textChanged {
+            selectedRange = NSRange(location: 0, length: 0)
+            if isFirstResponder { resignFirstResponder() }
+        }
+
+        textContainer.maximumNumberOfLines = configuration.lineLimit
+        textContainer.lineBreakMode = configuration.lineBreakMode
+
+        let resolvedFont: UIFont = switch configuration.font {
+        case .system(let size, let weight):
+            UIFont.systemFont(ofSize: size, weight: weight)
+        case .textStyle(let style):
+            UIFont.preferredFont(forTextStyle: style, compatibleWith: traitCollection)
+        }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = configuration.lineSpacing
+        paragraph.alignment = .natural
+        // Setting tail truncation on NSParagraphStyle truncates at line 1 in TextKit;
+        // keep word wrapping on the paragraph and let textContainer enforce multi-line limits.
+        paragraph.lineBreakMode = configuration.lineLimit == 1 ? configuration.lineBreakMode : .byWordWrapping
+
+        let resolvedColor = UIColor(Color(hex: configuration.colorHex)).withAlphaComponent(configuration.colorAlpha)
+        attributedText = NSAttributedString(string: configuration.text, attributes: [
+            .font: resolvedFont,
+            .foregroundColor: resolvedColor,
+            .paragraphStyle: paragraph,
+        ])
+        accessibilityIdentifier = configuration.accessibilityIdentifier
+        accessibilityLabel = configuration.text
+        invalidateIntrinsicContentSize()
+    }
+
+    private func reapplyForCurrentTraits() {
+        guard let current = appliedConfiguration else { return }
+        let updated = Configuration(
+            text: current.text,
+            font: current.font,
+            lineSpacing: current.lineSpacing,
+            lineLimit: current.lineLimit,
+            lineBreakMode: current.lineBreakMode,
+            colorHex: current.colorHex,
+            colorAlpha: current.colorAlpha,
+            contentSizeCategory: traitCollection.preferredContentSizeCategory,
+            accessibilityIdentifier: current.accessibilityIdentifier
+        )
+        apply(updated)
+    }
+}
+
+private struct SelectableHeaderText: UIViewRepresentable {
+    let text: String
+    let font: SelectableHeaderTextView.Configuration.FontSpec
+    let lineSpacing: CGFloat
+    let lineLimit: Int
+    let lineBreakMode: NSLineBreakMode
+    let colorHex: String
+    let colorAlpha: CGFloat
+    let expandsHorizontally: Bool
+    let dynamicTypeSize: DynamicTypeSize
+    let accessibilityIdentifier: String
+
+    func makeUIView(context: Context) -> SelectableHeaderTextView {
+        let view = SelectableHeaderTextView()
+        view.apply(configuration(for: view))
+        return view
+    }
+
+    func updateUIView(_ uiView: SelectableHeaderTextView, context: Context) {
+        uiView.apply(configuration(for: uiView))
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: SelectableHeaderTextView, context: Context) -> CGSize? {
+        uiView.apply(configuration(for: uiView))
+        let maxHeight = CGFloat.greatestFiniteMagnitude
+        if let proposedWidth = proposal.width, proposedWidth.isFinite, proposedWidth > 0 {
+            if expandsHorizontally {
+                let fitting = uiView.sizeThatFits(CGSize(width: proposedWidth, height: maxHeight))
+                return CGSize(width: proposedWidth, height: ceil(fitting.height))
+            }
+            let unbounded = uiView.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: maxHeight))
+            let targetWidth = min(ceil(unbounded.width), proposedWidth)
+            let fitting = uiView.sizeThatFits(CGSize(width: targetWidth, height: maxHeight))
+            return CGSize(width: min(ceil(fitting.width), proposedWidth), height: ceil(fitting.height))
+        }
+        let unbounded = uiView.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: maxHeight))
+        return CGSize(width: ceil(unbounded.width), height: ceil(unbounded.height))
+    }
+
+    private func configuration(for view: SelectableHeaderTextView) -> SelectableHeaderTextView.Configuration {
+        let _ = dynamicTypeSize
+        return .init(
+            text: text,
+            font: font,
+            lineSpacing: lineSpacing,
+            lineLimit: lineLimit,
+            lineBreakMode: lineBreakMode,
+            colorHex: colorHex,
+            colorAlpha: colorAlpha,
+            contentSizeCategory: view.traitCollection.preferredContentSizeCategory,
+            accessibilityIdentifier: accessibilityIdentifier
+        )
+    }
+}
+#endif

@@ -2,9 +2,11 @@ import Foundation
 import Testing
 import WebKit
 import MyRSSSharedUI
-@testable import MyRSSMacUI
 #if os(macOS)
 import AppKit
+@testable import MyRSSMacUI
+#elseif os(iOS)
+@testable import MyRSSiOSUI
 #endif
 
 @Suite("In-article find", .serialized)

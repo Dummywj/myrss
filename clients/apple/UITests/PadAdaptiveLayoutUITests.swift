@@ -184,6 +184,53 @@ final class PadAdaptiveLayoutUITests: XCTestCase {
         exerciseBodyAndToolbar(article: 2, in: app)
     }
 
+    @MainActor func testReaderHeaderTextSelectionAndDragScroll() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        continueAfterFailure = false
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = openReader(orientation: .portrait)
+
+        let title = "Fixture Article 1 中文标题"
+        let headerTitle = readerHeaderTitle(article: 1, in: app)
+        let headerByline = app.textViews["readerHeaderByline"]
+        XCTAssertTrue(headerByline.waitForExistence(timeout: 5), app.debugDescription)
+        let bylineText = (headerByline.value as? String) ?? headerByline.label
+        XCTAssertTrue(bylineText.contains("Fixture Feed 1"), app.debugDescription)
+
+        // (a) Title supports native partial selection and system Copy menu.
+        let titleStart = CGPoint(x: headerTitle.frame.minX + 24, y: headerTitle.frame.midY)
+        coordinate(at: titleStart, in: app).doubleTap()
+        waitForCopyMenuItem(in: app).tap()
+        let copiedTitle = pastedClipboardText(in: app)
+        XCTAssertFalse(copiedTitle.isEmpty, "Expected non-empty copied title text")
+        XCTAssertTrue(title.contains(copiedTitle), "Expected copied title substring from \(title), got: \(copiedTitle)")
+
+        // Byline also supports native selection and system Copy menu.
+        let bylineStart = CGPoint(x: headerByline.frame.minX + 20, y: headerByline.frame.midY)
+        coordinate(at: bylineStart, in: app).doubleTap()
+        waitForCopyMenuItem(in: app).tap()
+        let copiedByline = pastedClipboardText(in: app)
+        XCTAssertFalse(copiedByline.isEmpty, "Expected non-empty copied byline text")
+        XCTAssertTrue(bylineText.contains(copiedByline), "Expected copied byline substring from \(bylineText), got: \(copiedByline)")
+
+        // Dismiss selection before verifying drag scrolling from title and byline.
+        let body = app.webViews.firstMatch.staticTexts["Article 1 body paragraph 1."]
+        coordinate(at: CGPoint(x: body.frame.midX, y: body.frame.midY), in: app).tap()
+
+        // (b) Dragging upward starting over the byline scrolls the WKWebView smoothly.
+        let action = app.buttons["readerHeaderOpenSource"]
+        let beforeBylineDrag = action.frame.minY
+        dragUp(from: headerByline.frame, distance: 50, in: app)
+        XCTAssertLessThan(action.frame.minY, beforeBylineDrag - 4,
+                          "A drag starting over the byline must scroll the web view")
+
+        // Scroll back to the top so the full title is clear of the navigation bar, then verify title drag.
+        let webFrame = app.webViews.firstMatch.frame
+        let safeMidpoint = CGRect(x: webFrame.midX, y: webFrame.midY, width: 0, height: 0)
+        dragUp(from: safeMidpoint, distance: -140, in: app)
+        scrollHeaderPartway(article: 1, in: app)
+    }
+
     @MainActor func testDigestOpensTrendingWithoutTranslationToggle() throws {
         continueAfterFailure = false
         let app = openReader(orientation: .portrait, article: 3)
@@ -254,15 +301,9 @@ final class PadAdaptiveLayoutUITests: XCTestCase {
 
     @MainActor private func scrollHeaderPartway(article: Int, in app: XCUIApplication) {
         let web = app.webViews.firstMatch
-        // The toolbar also exposes its hidden principal title, and the landscape list repeats it.
-        let title = "Fixture Article \(article) 中文标题"
         let webFrame = web.frame
         let barBottom = navigationBar(over: webFrame.midX, in: app).frame.maxY
-        let header = app.staticTexts.matching(identifier: title).allElementsBoundByIndex.first {
-            let frame = $0.frame
-            return frame.minX >= webFrame.minX && frame.minY >= barBottom
-        }
-        guard let header else { return XCTFail("Reader title is missing") }
+        let header = readerHeaderTitle(article: article, in: app)
         let action = app.buttons["readerHeaderOpenSource"]
         let startY = action.frame.minY
         let distance: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 60 : 34
@@ -276,6 +317,63 @@ final class PadAdaptiveLayoutUITests: XCTestCase {
             dragUp(from: safeMidpoint, distance: -(barBottom - scrolledY + 45), in: app)
         }
         XCTAssertGreaterThanOrEqual(action.frame.minY, barBottom)
+    }
+
+    @MainActor private func readerHeaderTitle(article: Int, in app: XCUIApplication) -> XCUIElement {
+        let webFrame = app.webViews.firstMatch.frame
+        let barBottom = navigationBar(over: webFrame.midX, in: app).frame.maxY
+        let title = "Fixture Article \(article) 中文标题"
+        let header = app.textViews.matching(identifier: "readerHeaderTitle").allElementsBoundByIndex.first {
+            let frame = $0.frame
+            return frame.minX >= webFrame.minX && frame.minY >= barBottom
+                && ($0.label == title || ($0.value as? String) == title)
+        }
+        guard let header else {
+            XCTFail("Reader title is missing: \(app.debugDescription)")
+            return app.textViews["readerHeaderTitle"]
+        }
+        return header
+    }
+
+    @MainActor private func waitForCopyMenuItem(in app: XCUIApplication, timeout: TimeInterval = 5) -> XCUIElement {
+        waitForEditMenuItem(labels: ["Copy", "拷贝"], in: app, timeout: timeout)
+    }
+
+    @MainActor private func waitForEditMenuItem(labels: [String], in app: XCUIApplication, timeout: TimeInterval = 5) -> XCUIElement {
+        let predicate = NSPredicate(format: "label IN %@", labels)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let menuItem = app.menuItems.matching(predicate).firstMatch
+            if menuItem.exists && menuItem.isHittable { return menuItem }
+            let button = app.buttons.matching(predicate).firstMatch
+            if button.exists && button.isHittable { return button }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        let fallback = app.menuItems.matching(predicate).firstMatch
+        XCTFail("Expected native edit menu item \(labels) to appear: \(app.debugDescription)")
+        return fallback
+    }
+
+    @MainActor private func pastedClipboardText(in app: XCUIApplication) -> String {
+        let find = app.buttons["查找"]
+        let field = app.textFields["在文章中查找"]
+        let close = app.buttons["关闭查找"]
+        find.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5), app.debugDescription)
+        field.tap()
+        waitForEditMenuItem(labels: ["Paste", "粘贴"], in: app).tap()
+        let deadline = Date().addingTimeInterval(3)
+        var pasted = ""
+        while Date() < deadline {
+            if let value = field.value as? String, !value.isEmpty, value != "在文章中查找" {
+                pasted = value
+                break
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        close.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5), app.debugDescription)
+        return pasted
     }
 
     @MainActor private func exerciseBodyAndToolbar(article: Int, in app: XCUIApplication) {
