@@ -356,9 +356,11 @@ struct ArticleReaderView: View {
     }
 
     private func nativeHeader(_ article: Article, layout: ReaderLayout) -> some View {
-        ReaderHeaderView(
+        let headerModelName = ArticlePresentation.readerHeaderModel(
+            detail: model.detail, showingTranslation: showingTranslation)
+        return ReaderHeaderView(
             model: headerModel(article),
-            layout: layout, titleSize: titleSize,
+            layout: layout, titleSize: titleSize, translationModel: headerModelName,
             onRead: { Task { await model.articles.setRead(id: article.id, isRead: !article.isRead) } },
             onStar: { Task { await model.articles.setStarred(id: article.id, isStarred: !article.isStarred) } },
             onOpen: { if let sourceURL = ArticlePresentation.sourceURL(for: article) { openURL(sourceURL) } },

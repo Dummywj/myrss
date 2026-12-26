@@ -52,6 +52,23 @@ struct ArticleDiskCacheTests {
         #expect(hit.detail == detail)
     }
 
+    @Test(arguments: [
+        (#", "generation_model": "Gemini Helium""#, "Gemini Helium"),
+        (#", "generation_model": null"#, nil),
+        ("", nil),
+    ] as [(String, String?)])
+    func generationModelRoundTripsThroughDiskCache(field: String, expected: String?) async throws {
+        let directory = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let json = String(articleDetailJSON().dropLast()) + field + "}"
+        let raw = Data(json.utf8)
+        let detail = try JSONCoding.decoder().decode(ArticleDetail.self, from: raw)
+        await ArticleDiskCache(directory: directory).save(raw: raw, detail: detail)
+        let hit = try #require(await ArticleDiskCache(directory: directory).load(id: "a1"))
+        #expect(hit.detail.generationModel == expected)
+        #expect(hit.detail == detail)
+    }
+
     @Test func evictsLeastRecentlyUsedWhenOverLimit() async {
         let clock = Clock()
         let (raw, detail) = detailData(html: String(repeating: "x", count: 1000))

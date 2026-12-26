@@ -27,6 +27,7 @@ struct ImageSchemeRegressionTests {
             defer { fixture.close() }
             let host = ReaderWebHost.isolatedForTests()
             host.client = APIClient(endpoint: try ServerEndpoint(parsing: "https://120.26.210.200" + prefix), token: "test-token", session: fixture.session)
+            defer { host.client = nil }
             let first = prefix.isEmpty ? "abc123.png" : "abc-prefix.png"
             let html = "<p>x</p><img src='/api/v1/images/\(first)'><img src='\(prefix)/api/v1/images/def456.png'>"
             host.apply(ReaderWebContent(id: "image-scheme", html: html, lead: nil, embed: nil, baseURL: URL(string: "https://article.test/post"), fontSize: 17, theme: .original),

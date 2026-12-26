@@ -132,6 +132,10 @@ struct ReaderHeaderWheelBridge: NSViewRepresentable {
         func forwardWheel(_ event: NSEvent, in eventWindow: NSWindow?) -> Bool {
             guard let web, let window, eventWindow === window, web.window === window, !web.isHidden else { return false }
             let point = event.locationInWindow
+            if ReaderTOCWheelGuard.contains(windowPoint: point, in: window) {
+                forwardingGesture = false
+                return false
+            }
             // SwiftUI's clipping ancestor may report its viewport as our visibleRect.
             let overHeader = bounds.intersection(visibleRect).contains(convert(point, from: nil))
                 && web.bounds.intersection(web.visibleRect).contains(web.convert(point, from: nil))

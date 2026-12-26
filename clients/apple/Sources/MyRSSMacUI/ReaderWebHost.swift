@@ -144,6 +144,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     let web: WKWebView
     let scroll = ReaderScrollState()
+    let toc = ReaderTOCState()
     var client: APIClient? { didSet { imageHandler.client = client } }
     /// Registered on the configuration before the web view exists: WebKit copies the configuration at creation.
     private let imageHandler = ImageSchemeHandler()
@@ -183,6 +184,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private var restoreRetryCount = 0
     private var restoreRetrying = false
     private var restoreInFlight = false
+    private var lastMaxOffset: Double?
 
     override init() {
         let configuration = WKWebViewConfiguration()
@@ -193,6 +195,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         configuration.userContentController.addUserScript(WKUserScript(source: ReaderFindScript.install,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.userContentController.addUserScript(WKUserScript(source: ReaderResizeAnchor.install,
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        configuration.userContentController.addUserScript(WKUserScript(source: ReaderTOC.installScript,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.websiteDataStore = .nonPersistent()
         let view = ReaderViewport(frame: .zero, configuration: configuration)
@@ -212,6 +216,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         }
         observeScrolling()
         configuration.userContentController.add(self, contentWorld: .defaultClient, name: "readerImage")
+        configuration.userContentController.add(self, contentWorld: .defaultClient, name: "readerTOC")
     }
 
     /// Start the web content process and load the stylesheet before the first article is opened.
@@ -268,6 +273,10 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         // finished restoring yet (cached body, then the revalidated body), a "refresh" would mark the offset 0 as the
         // reader's own and overwrite the saved position, so that case is a fresh open that restores again.
         let refresh = articleID == content.id && templateReady && (canSave || readerOwnsPosition)
+        if articleID != content.id {
+            toc.reset()
+            lastMaxOffset = nil
+        }
         readerOwnsPosition = false
         appliedContent = content
         findReady = false
@@ -354,7 +363,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     }
 
     private static var installContentScripts: String {
-        let scripts = ArticleHTML.imageUpgradeScript + ";" + ReaderImageInteraction.install
+        let scripts = ArticleHTML.imageUpgradeScript + ";" + ReaderImageInteraction.install + ";window.myrssTOC?.report(true)"
         return scripts
     }
     private var pendingSaved: SavedPosition?
@@ -380,7 +389,9 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         guard generation == restoreGeneration else { return }
         defer { findContentReady() }
         if keepScroll || readerOwnsPosition { canSave = true; return }
+        lastMaxOffset = nil
         scroll.offset = 0
+        toc.updateScroll(offset: 0, maxOffset: nil)
         onScroll(0, nil)
         switch saved {
         case .known(let position):
@@ -667,14 +678,38 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     }
 
     private func scrolled(_ offset: Double, _ maxOffset: Double?) {
+        lastMaxOffset = maxOffset
         scroll.offset = offset
+        toc.updateScroll(offset: offset, maxOffset: maxOffset)
         onScroll(offset, maxOffset)
         scheduleSave()
+    }
+
+    func scrollToTOCItem(_ item: ReaderTOCItem, clearance: Double, animated: Bool) {
+        readerBeganScrolling()
+        let owner = documentOwner
+        web.callAsyncJavaScript(
+            "return window.myrssTOC?.scrollTo(index, clearance, smooth, owner, fallbackTop) ?? false",
+            arguments: [
+                "index": item.index,
+                "clearance": clearance,
+                "smooth": animated,
+                "owner": owner,
+                "fallbackTop": item.top,
+            ],
+            in: nil, in: .defaultClient
+        ) { _ in }
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == "readerImage", let source = message.body as? String {
             onImage(source)
+            return
+        }
+        if message.name == "readerTOC" {
+            if let items = ReaderTOC.parse(message: message.body, expectedOwner: documentOwner) {
+                toc.update(items: items, scrollOffset: scroll.offset, maxScrollOffset: lastMaxOffset)
+            }
             return
         }
         guard let values = message.body as? [Double], values.count == 2 else { return }

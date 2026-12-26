@@ -296,51 +296,98 @@ public enum ArticleHTML {
         """
     }
 
-    /// WebKit fills the leading above each selected line. Paint only the text fragments,
-    /// leaving the native range, handles, hit testing and article DOM untouched.
+    /// WebKit fills the leading above each selected line. Paint only the text fragments in document
+    /// coordinates inside `body::after`, leaving the native range, handles, hit testing and article
+    /// DOM untouched and keeping selection locked to text during vertical scroll with zero JS.
     public static let selectionScript = """
     (() => {
       const root = document.documentElement;
+      const maxRects = 200;
+      const maxHeight = 4000;
       let pending = false;
+      function clear() {
+        root.style.removeProperty('--reader-rects');
+        root.style.removeProperty('--sel-top');
+        root.style.removeProperty('--sel-left');
+        root.style.removeProperty('--sel-w');
+        root.style.removeProperty('--sel-h');
+        root.removeAttribute('data-reader-selection');
+      }
       function paint() {
         pending = false;
         const selection = getSelection();
-        const layers = [];
-        if (selection.rangeCount && !selection.isCollapsed) {
-          const range = selection.getRangeAt(0);
-          const part = document.createRange();
-          const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
-          walker.currentNode = range.startContainer;
-          let node = walker.currentNode.nodeType === Node.TEXT_NODE ? walker.currentNode : walker.nextNode();
-          for (; node; node = walker.nextNode()) {
-            if (!range.intersectsNode(node)) {
-              if (range.comparePoint(node, 0) > 0) break;
-              continue;
-            }
-            part.setStart(node, node === range.startContainer ? range.startOffset : 0);
-            part.setEnd(node, node === range.endContainer ? range.endOffset : node.length);
-            const clip = node.parentElement.closest('pre,table')?.getBoundingClientRect();
-            for (const r of part.getClientRects()) {
-              const left = Math.max(r.left, clip?.left ?? 0);
-              const right = Math.min(r.right, clip?.right ?? innerWidth);
-              if (right <= left || r.bottom < 0 || r.top > innerHeight) continue;
-              layers.push(`linear-gradient(var(--selection) 0 0) ${left}px ${r.top}px / ${right-left}px ${r.height}px no-repeat`);
+        if (!selection || !selection.rangeCount || selection.isCollapsed) {
+          clear();
+          return;
+        }
+        const bodyRect = document.body.getBoundingClientRect();
+        const rects = [];
+        let minLeft = Infinity, minTop = Infinity, maxRight = -Infinity, maxBottom = -Infinity;
+        let fallback = false;
+        const range = selection.getRangeAt(0);
+        const part = document.createRange();
+        const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+        walker.currentNode = range.startContainer;
+        let node = walker.currentNode.nodeType === Node.TEXT_NODE ? walker.currentNode : walker.nextNode();
+        for (; node; node = walker.nextNode()) {
+          if (!range.intersectsNode(node)) {
+            if (range.comparePoint(node, 0) > 0) break;
+            continue;
+          }
+          part.setStart(node, node === range.startContainer ? range.startOffset : 0);
+          part.setEnd(node, node === range.endContainer ? range.endOffset : node.length);
+          const clip = node.parentElement?.closest('pre,table')?.getBoundingClientRect();
+          const clipLeft = clip ? clip.left : bodyRect.left;
+          const clipRight = clip ? clip.right : bodyRect.right;
+          for (const r of part.getClientRects()) {
+            const left = Math.max(r.left, clipLeft) - bodyRect.left;
+            const right = Math.min(r.right, clipRight) - bodyRect.left;
+            if (right <= left || r.height <= 0) continue;
+            const top = r.top - bodyRect.top;
+            const bottom = r.bottom - bodyRect.top;
+            rects.push([left, top, right - left, r.height]);
+            if (left < minLeft) minLeft = left;
+            if (top < minTop) minTop = top;
+            if (right > maxRight) maxRight = right;
+            if (bottom > maxBottom) maxBottom = bottom;
+            if (rects.length > maxRects || (maxBottom - minTop) > maxHeight) {
+              fallback = true;
+              break;
             }
           }
+          if (fallback) break;
         }
+        if (!rects.length || fallback) {
+          clear();
+          return;
+        }
+        const layers = rects.map(([x, y, w, h]) =>
+          `linear-gradient(var(--selection) 0 0) ${x - minLeft}px ${y - minTop}px / ${w}px ${h}px no-repeat`
+        );
+        root.style.setProperty('--sel-left', `${minLeft}px`);
+        root.style.setProperty('--sel-top', `${minTop}px`);
+        root.style.setProperty('--sel-w', `${maxRight - minLeft}px`);
+        root.style.setProperty('--sel-h', `${maxBottom - minTop}px`);
         root.style.setProperty('--reader-rects', layers.join(','));
-        root.toggleAttribute('data-reader-selection', layers.length > 0);
+        root.setAttribute('data-reader-selection', '');
       }
       function schedule() {
-        if (!pending) requestAnimationFrame(paint);
+        if (pending) return;
         pending = true;
+        const timer = setTimeout(paint, 32);
+        requestAnimationFrame(() => { clearTimeout(timer); if (pending) paint(); });
+      }
+      function scheduleIfSelected() {
+        if (root.hasAttribute('data-reader-selection') || !getSelection().isCollapsed) schedule();
       }
       document.addEventListener('selectionchange', paint);
-      document.addEventListener('scroll', () => {
-        if (root.hasAttribute('data-reader-selection') || !getSelection().isCollapsed) schedule();
+      document.addEventListener('scroll', (event) => {
+        const target = event.target;
+        if (target === document || target === root || target === document.body) return;
+        scheduleIfSelected();
       }, true);
-      new ResizeObserver(schedule).observe(document.body);
-      window.addEventListener('resize', schedule);
+      new ResizeObserver(scheduleIfSelected).observe(document.body, { box: 'border-box' });
+      window.addEventListener('resize', scheduleIfSelected);
     })();
     """
 
@@ -460,8 +507,10 @@ public enum ArticleHTML {
         *, *::before, *::after { box-sizing: border-box; }
         ::selection { background: var(--selection); }
         html[data-reader-selection] ::selection { background: transparent; }
+        html[data-reader-selection] body { position: relative; }
         html[data-reader-selection] body::after {
-          content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 2147483647;
+          content: ""; position: absolute; top: var(--sel-top); left: var(--sel-left);
+          width: var(--sel-w); height: var(--sel-h); pointer-events: none; z-index: 2147483647;
           background: var(--reader-rects); mix-blend-mode: var(--selection-blend);
         }
         html { background: var(--background); -webkit-text-size-adjust: 100%; overflow-x: hidden; }

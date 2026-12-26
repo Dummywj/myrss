@@ -65,7 +65,11 @@ struct ArticleReaderView: View {
 
     static let barHeight: CGFloat = 40
     static let compactFindTopPadding = barHeight + 10
+    static let tocTopPadding: CGFloat = 16
+    static let compactTOCTopPadding = barHeight + 12
+    static let tocScrollClearance = Double(barHeight) + 16
     @State private var hasWebBody = false
+    @State private var readerViewportHeight: CGFloat = 0
     @State private var findSession = UUID()
     @State private var findPresented = false
     @State private var findQuery = ""
@@ -194,6 +198,24 @@ struct ArticleReaderView: View {
                 }
                 if !showsWebBody { nonWebReader }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { readerViewportHeight = $0 }
+            .overlay(alignment: .topLeading) {
+                if showsWebBody {
+                    ReaderTOCOverlay(
+                        state: ReaderWebHost.shared.toc,
+                        topPadding: compactBarVisible ? Self.compactTOCTopPadding : Self.tocTopPadding,
+                        availableHeight: readerViewportHeight,
+                        onSelect: { item in
+                            ReaderWebHost.shared.scrollToTOCItem(
+                                item,
+                                clearance: Self.tocScrollClearance,
+                                animated: !reduceMotion
+                            )
+                        }
+                    )
+                    .animation(chromeAnimation, value: compactBarVisible)
+                }
+            }
             .overlay(alignment: .topTrailing) {
                 VStack(alignment: .trailing, spacing: 8) {
                     if findPresented { findBar }
@@ -218,6 +240,7 @@ struct ArticleReaderView: View {
             if showsWebBody || !waitingForBody { hasWebBody = showsWebBody }
             if !showsWebBody {
                 ReaderWebHost.shared.clearFind(session: findSession)
+                ReaderWebHost.shared.toc.reset()
                 webFindResult = nil
             }
         }
@@ -239,6 +262,7 @@ struct ArticleReaderView: View {
         }
         .onChange(of: id) { _, id in
             closeFind()
+            ReaderWebHost.shared.toc.reset()
             model.cancelLoading()
             chrome.reset()
             shareTask?.cancel()
@@ -400,11 +424,11 @@ struct ArticleReaderView: View {
     }
 
     private func nativeHeader(_ article: Article, layout: ReaderLayout) -> some View {
-        let translationModel = ArticlePresentation.readerTranslationModel(
-            model.detail?.translation, showingTranslation: showingTranslation)
+        let headerModelName = ArticlePresentation.readerHeaderModel(
+            detail: model.detail, showingTranslation: showingTranslation)
         return ReaderHeaderView(
             model: headerModel(article),
-            layout: layout, titleSize: titleSize, translationModel: translationModel,
+            layout: layout, titleSize: titleSize, translationModel: headerModelName,
             onRead: { Task { await model.articles.setRead(id: article.id, isRead: !article.isRead) } },
             onStar: { Task { await model.articles.setStarred(id: article.id, isStarred: !article.isStarred) } },
             onOpen: { if let sourceURL = ArticlePresentation.sourceURL(for: article) { openURL(sourceURL) } },

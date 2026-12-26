@@ -461,6 +461,15 @@ public enum ArticlePresentation {
         return model
     }
 
+    public static func readerHeaderModel(detail: ArticleDetail?, showingTranslation: Bool) -> String? {
+        if let translated = readerTranslationModel(detail?.translation, showingTranslation: showingTranslation) {
+            return translated
+        }
+        guard let generated = detail?.generationModel?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !generated.isEmpty else { return nil }
+        return generated
+    }
+
     public static func isVideo(_ article: Article) -> Bool {
         if let kind = article.mediaKind { return kind == "video" }
         return ["bilibili", "youtube", "tiktok", "douyin"].contains(article.platform?.lowercased() ?? "")
@@ -536,6 +545,8 @@ public struct ArticleDetail: Decodable, Sendable, Equatable {
     }
     /// Translation indices refer to `data-block-index` attributes in this detail's content HTML.
     public let translation: ArticleTranslation?
+    /// Model name that generated native content (e.g. `column-lesson`), when provided by the server.
+    public let generationModel: String?
 
     enum CodingKeys: String, CodingKey {
         case contentHtml = "content_html"
@@ -545,6 +556,7 @@ public struct ArticleDetail: Decodable, Sendable, Equatable {
         case contentSource = "content_source"
         case updatedAt = "updated_at"
         case translation
+        case generationModel = "generation_model"
     }
 
     public init(from decoder: Decoder) throws {
@@ -557,6 +569,7 @@ public struct ArticleDetail: Decodable, Sendable, Equatable {
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
         contentSource = try c.decode(String.self, forKey: .contentSource)
         translation = try c.decodeIfPresent(ArticleTranslation.self, forKey: .translation)
+        generationModel = try c.decodeIfPresent(String.self, forKey: .generationModel)
     }
 }
 

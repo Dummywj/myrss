@@ -150,6 +150,55 @@ struct ReaderTranslationTests {
         #expect(ArticlePresentation.readerTranslationModel(nil, showingTranslation: true) == nil)
     }
 
+    @Test func readerHeaderModelSupportsTranslationAndGenerationModelFallback() throws {
+        func makeDetail(translationModel: String? = nil, generationModel: String? = nil, includeGenerationKey: Bool = true) throws -> ArticleDetail {
+            var payload = try #require(JSONSerialization.jsonObject(with: Data(articleDetailJSON().utf8)) as? [String: Any])
+            payload["content_html"] = "<p>Original</p>"
+            if let translationModel {
+                payload["content_html_zh"] = "<p>译文</p>"
+                payload["translation"] = ["lang": "zh-CN", "status": "done", "blocks": [], "model": translationModel] as [String: Any]
+            }
+            if includeGenerationKey {
+                payload["generation_model"] = generationModel ?? NSNull()
+            }
+            return try JSONCoding.decoder().decode(ArticleDetail.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+
+        // Legacy payload without generation_model decodes cleanly as nil.
+        let legacy = try makeDetail(includeGenerationKey: false)
+        #expect(legacy.generationModel == nil)
+        #expect(ArticlePresentation.readerHeaderModel(detail: legacy, showingTranslation: false) == nil)
+
+        // Normal translated article shows translation.model in translation mode, hides it in original mode.
+        let translated = try makeDetail(translationModel: "qwen3.8-flash", includeGenerationKey: false)
+        #expect(ArticlePresentation.readerHeaderModel(detail: translated, showingTranslation: true) == "qwen3.8-flash")
+        #expect(ArticlePresentation.readerHeaderModel(detail: translated, showingTranslation: false) == nil)
+
+        // Native Chinese column-lesson article falls back to generation_model.
+        let lesson = try makeDetail(generationModel: " Gemini Helium \n")
+        #expect(lesson.generationModel == " Gemini Helium \n")
+        #expect(ArticlePresentation.readerHeaderModel(detail: lesson, showingTranslation: false) == "Gemini Helium")
+        #expect(ArticlePresentation.readerHeaderModel(detail: lesson, showingTranslation: true) == "Gemini Helium")
+
+        // Blank generation_model produces nil.
+        let blank = try makeDetail(generationModel: "  \t\n")
+        #expect(ArticlePresentation.readerHeaderModel(detail: blank, showingTranslation: false) == nil)
+        #expect(ArticlePresentation.readerHeaderModel(detail: nil, showingTranslation: true) == nil)
+    }
+
+    @Test func bothPlatformsWireReaderHeaderModelIntoReaderHeaderView() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        let mac = try String(contentsOf: sources.appendingPathComponent("MyRSSMacUI/ArticleReaderView.swift"), encoding: .utf8)
+        let ios = try String(contentsOf: sources.appendingPathComponent("MyRSSiOSUI/Reader/ArticleReaderView.swift"), encoding: .utf8)
+        #expect(mac.contains("ArticlePresentation.readerHeaderModel("))
+        #expect(ios.contains("ArticlePresentation.readerHeaderModel("))
+        #expect(ios.contains("translationModel:"))
+    }
+
     @Test(arguments: ["done", "partial", "pending", "failed"])
     func completeHTMLIsExclusiveAndPreferenceCanSelectOriginal(status: String) throws {
         let detail = try chineseDetail(status: status)
