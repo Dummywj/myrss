@@ -127,7 +127,7 @@ struct SplitViewPersistence: NSViewRepresentable {
             return ColumnWidths(sidebar: sidebar, list: Double(frames[2].minX - split.dividerThickness) - sidebar)
         }
 
-        /// Move the dividers to the target; SwiftUI may lay out again afterwards, which `didResize` catches.
+        /// Move the dividers to the target; SwiftUI may lay out again afterwards, which `settle()` detects and retries.
         private func applyTarget() {
             guard let split = observed, split.arrangedSubviews.count == 3 else { return }
             let total = Double(split.bounds.width)

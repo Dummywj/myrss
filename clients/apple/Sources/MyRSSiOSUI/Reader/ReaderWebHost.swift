@@ -454,8 +454,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         // evaluation time, not the host's current id/generation at callback time.
         web.evaluateJavaScript(ArticleHTML.positionScript, in: nil, in: .defaultClient) { result in
             // SwiftUI detaches the shared view between readers. WebKit can still return text
-            // and scrollY then, with a zero viewport on Mac or a stale positive viewport
-            // on iOS. Neither describes the visible article layout.
+            // and scrollY with a stale positive viewport then, which does not describe the
+            // visible article layout.
             guard MainActor.assumeIsolated({ self.hasUsableNativeViewport }),
                   case .success(let value) = result, let snapshot = Self.parse(value),
                   snapshot.length > 0, snapshot.height > 0, snapshot.viewport > 0, snapshot.width > 0, snapshot.owner == owner else { MainActor.assumeIsolated { completion?() }; return }
@@ -929,7 +929,7 @@ final class ReaderWebView: WKWebView {
     }
 }
 
-/// Await the last durable write while macOS holds normal application termination.
+/// Await the last durable reading-position write with a bounded timeout before the app suspends or terminates.
 public enum ReaderPositionLifecycle {
     @MainActor public static func saveBeforeTermination() async {
         let host = ReaderWebHost.shared

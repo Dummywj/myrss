@@ -480,8 +480,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         // evaluation time, not the host's current id/generation at callback time.
         web.evaluateJavaScript(ArticleHTML.positionScript, in: nil, in: .defaultClient) { result in
             // SwiftUI detaches the shared view between readers. WebKit can still return text
-            // and scrollY then, with a zero viewport on Mac or a stale positive viewport
-            // on iOS. Neither describes the visible article layout.
+            // and scrollY with a zero viewport then, which does not describe the visible
+            // article layout.
             guard MainActor.assumeIsolated({ self.hasUsableNativeViewport }),
                   case .success(let value) = result, let snapshot = Self.parse(value),
                   snapshot.length > 0, snapshot.height > 0, snapshot.viewport > 0, snapshot.width > 0, snapshot.owner == owner else { MainActor.assumeIsolated { completion?() }; return }
@@ -643,9 +643,9 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     // MARK: Scrolling
 
-    /// A pan owns the position from drag recognition through deceleration, including while an
-    /// asynchronous DOM snapshot or disk lookup is outstanding. Offset comparisons cannot
-    /// establish this: UIKit and DOM offsets differ by the reserved inset on iPhone.
+    /// Transfer scroll ownership to the reader immediately, canceling any pending restore
+    /// or resize anchor even while an asynchronous DOM restore or disk lookup is in flight.
+    /// Tracking ownership explicitly avoids relying on scroll-offset comparisons during layout.
     func readerBeganScrolling() {
         if (web as? ReaderViewport)?.changingWidth == true { run("window.myrssResizeAnchor?.cancel(); true") }
         interactionGeneration += 1

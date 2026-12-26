@@ -2,7 +2,7 @@
 import Darwin
 import Foundation
 
-/// Temporary macOS credential storage, explicitly selected instead of Keychain.
+/// Private local file credential storage for macOS, explicitly used instead of Keychain.
 /// The secret is plaintext inside a private directory/file; it is never logged.
 public final class FileTokenStore: TokenStore, @unchecked Sendable {
     public static var defaultURL: URL {
@@ -115,9 +115,9 @@ public final class FileTokenStore: TokenStore, @unchecked Sendable {
         else if errno != ENOENT { throw StorageError.inaccessible }
     }
 
-    /// Anchor at Foundation's sandbox-provided Application Support directory.
-    /// The app-owned directory and file are opened relative to that descriptor;
-    /// neither can redirect access via a symlink, even during an atomic rename.
+    /// Anchor at the parent directory (Application Support or legacy container fallback)
+    /// with `O_NOFOLLOW` and ownership/permission checks. The app-owned directory and file
+    /// are opened relative to that descriptor, preventing symlink redirection even during atomic rename.
     private func openDirectory(create: Bool) throws -> Int32? {
         guard url.isFileURL, !["", ".", ".."].contains(url.lastPathComponent) else { throw StorageError.inaccessible }
         let privateDirectory = url.deletingLastPathComponent()
