@@ -598,6 +598,27 @@ def test_prompts_enforce_hardware_jargon_anti_hallucination_and_metaphor_rules()
     assert prompts.PREPASS_TOOL_SCHEMA["input_schema"]["properties"]["glossary"]["maxItems"] == 35
     assert "跨段落漂移" in prompts.REFLECT_SYSTEM_PROMPT
     assert "双关/隐喻小标题" in prompts.REFLECT_SYSTEM_PROMPT
+    assert "先在 reason 中" in prompts.REFLECT_SYSTEM_PROMPT
+    assert "再在 revised_text 中" in prompts.REFLECT_SYSTEM_PROMPT
+
+
+def test_reflect_tool_schema_places_reason_before_revised_text():
+    patch_schema = prompts.REFLECT_TOOL_SCHEMA["input_schema"]["properties"]["patches"]["items"]
+    assert list(patch_schema["properties"]) == ["index", "reason", "revised_text"]
+    assert patch_schema["required"] == ["index", "reason", "revised_text"]
+    shape = tr._json_shape(prompts.REFLECT_TOOL_SCHEMA["input_schema"])
+    assert list(shape["patches"][0].keys()) == ["index", "reason", "revised_text"]
+    payload = tr._openai_payload(
+        [{
+            "_review_patch": True,
+            "article_brief": "<article_brief>科技</article_brief>",
+            "source_blocks": [{"index": 0, "source_text": "[[N0]]How Many Pools?[[/N0]]"}],
+            "draft_blocks": [{"index": 0, "translated_text": "[[N0]]需要几个内存池？[[/N0]]"}],
+        }],
+        Settings(_env_file=None, translation_backend="openai", openai_model="qwen3.8-flash"),
+    )
+    system_prompt = payload["messages"][0]["content"]
+    assert '{"patches": [{"index": "integer", "reason": "string", "revised_text": "string"}]}' in system_prompt
 
 
 def test_long_reflect_triggers_on_multibatch_below_min_chars(config, monkeypatch):

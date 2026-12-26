@@ -235,6 +235,7 @@ REFLECT_SYSTEM_PROMPT = """\
 4. 严重翻译腔或脱离技术语境的机械直译（含双关/隐喻小标题的生硬字面直译）
 
 判断标准从严：已准确自然的段落绝不返回，不因风格偏好无谓改写。
+对每个拟修改段落，须先在 reason 中明确判断是否确实存在上述实质性翻译错误及具体误译点，确认确有错误后再在 revised_text 中输出针对该错误的修正；若判断初译已准确（例如结合技术语境意译恰当的双关/隐喻小标题），绝不列入 patches，严禁把准确意译回退成生硬字面直译。
 无问题时返回空 patches 数组。
 仅通过 submit_review_patches 工具返回结果，不输出其他文字。"""
 
@@ -253,10 +254,11 @@ REFLECT_TOOL_SCHEMA = {
     "name": "submit_review_patches",
     "description": (
         "仅提交确有问题的 block 修正。无问题时 patches 为空数组。"
-        "每个 patch：index 对应 draft 中的 block index；"
-        "revised_text 是修正后含 [[N…]] 标记的完整译文（标记规则同翻译阶段）；"
-        "reason 一句话说明问题类型（术语错译/漏译/占位符错误/严重翻译腔）。"
-        "禁止仅因风格偏好改写已准确的段落。"
+        "每个 patch 须按 index、reason、revised_text 顺序输出："
+        "index 对应 draft 中的 block index；"
+        "reason 先一句话判断并指明具体的实质性翻译错误（术语错译/漏译/占位符错误/严重翻译腔）；"
+        "revised_text 再给出修正后含 [[N…]] 标记的完整译文（标记规则同翻译阶段）。"
+        "禁止仅因风格偏好改写已准确的段落，也禁止把已准确的意译回退为字面直译。"
     ),
     "input_schema": {
         "type": "object",
@@ -270,16 +272,16 @@ REFLECT_TOOL_SCHEMA = {
                             "type": "integer",
                             "description": "对应 draft_blocks 中的 block index"
                         },
-                        "revised_text": {
-                            "type": "string",
-                            "description": "修正后含 [[N…]] 标记的完整译文"
-                        },
                         "reason": {
                             "type": "string",
-                            "description": "问题类型（术语错译 / 漏译 / 占位符错误 / 严重翻译腔）"
+                            "description": "先判断是否确有实质性翻译错误，一句话说明问题类型与具体误译点（术语错译 / 漏译 / 占位符错误 / 严重翻译腔）"
+                        },
+                        "revised_text": {
+                            "type": "string",
+                            "description": "确认确有错误后，修正后含 [[N…]] 标记的完整译文"
                         }
                     },
-                    "required": ["index", "revised_text", "reason"]
+                    "required": ["index", "reason", "revised_text"]
                 }
             }
         },
