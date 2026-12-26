@@ -398,7 +398,7 @@ def test_hn_backfill_full_misclassified_stub_and_refresh(client, auth, db, monke
     update = preserve_extracted_body(db, article.feed_id, hn_entry(extent="summary"))
     assert update["summary"].startswith("Original")
     assert 'content_html' not in update
-    # Also repair list display for articles extracted before this fix.
+    # Also repair list display for extracted articles whose stored summary is still the old stub.
     article.summary = hn_entry()["summary"]
     db.commit()
     listing = client.get('/api/v1/articles', headers=auth).json()["items"][0]

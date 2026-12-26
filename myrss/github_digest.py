@@ -759,7 +759,8 @@ def run_slot(slot_at: datetime) -> str | None:
             if not selected:
                 raise ValueError("no eligible GitHub projects")
             copy = generate_copy(selected)
-            # A model may exclude all but one; persist only repositories actually shown.
+            # A model may omit candidates down to min(3, len(selected));
+            # persist only repositories actually shown.
             shown_repos = {row["repo"] for row in copy["projects"]}
             shown = [project for project in selected if project.repo in shown_repos]
             article = create_article(db, slot_at, shown, copy, feed.id)

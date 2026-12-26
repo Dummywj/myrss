@@ -114,6 +114,7 @@ def me(owner: Owner):
     return {"id": owner}
 
 
+# Import sub-routers after creating app to avoid circular dependencies.
 from myrss.routes import router  # noqa: E402
 
 app.include_router(router)

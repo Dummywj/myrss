@@ -18,6 +18,7 @@ if not test_url.database.endswith("_test"):
     raise RuntimeError("Tests require a database name ending in _test")
 os.environ["MYRSS_DATABASE_URL"] = test_url.render_as_string(hide_password=False)
 
+# Configure the test database URL before importing myrss.* modules.
 from myrss.api import app  # noqa: E402
 from myrss.auth import digest  # noqa: E402
 from myrss.db import engine  # noqa: E402
@@ -123,7 +124,8 @@ def unlock_stages(request, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def offline_ai_summary(monkeypatch):
-    # New summary calls always use Haiku regardless of the translation backend.
+    # Summaries use request_batch_openai when translation_backend == "openai"
+    # (blocked by offline_translation clearing credentials); stub the Haiku path here.
     def summary(*args, usage_callback=None, **kwargs):
         if usage_callback:
             usage_callback({"cost_usd": 0})
