@@ -368,17 +368,18 @@ def test_prepass_excerpt_samples_plain_text_from_head_middle_tail():
 
 def test_article_brief_sanitizes_entries_and_renders():
     assert prompts.PREPASS_TOOL_SCHEMA["input_schema"]["properties"]["glossary"]["minItems"] == 0
+    assert prompts.PREPASS_TOOL_SCHEMA["input_schema"]["properties"]["glossary"]["maxItems"] == 35
     brief = tr.validate_article_brief({
         "register_and_tone": " 技" * 501,
         "glossary": [
             None, {}, {"source": "empty", "target": " "},
             {"source": " GPU ", "target": "GPU", "note": " 英文惯用 "},
             {"source": "gpu", "target": " duplicate "},
-            *[{"source": str(i), "target": str(i)} for i in range(39)],
+            *[{"source": str(i), "target": str(i)} for i in range(45)],
         ],
     })
     assert len(brief["register_and_tone"]) == 400
-    assert [entry["source"] for entry in brief["glossary"]] == ["GPU", *map(str, range(19))]
+    assert [entry["source"] for entry in brief["glossary"]] == ["GPU", *map(str, range(34))]
     assert brief["glossary"][0] == {"source": "GPU", "target": "GPU", "note": "英文惯用"}
     rendered = tr.render_article_brief("A & B", "Source", brief)
     assert rendered.startswith("<article_brief>\n<title>A &amp; B</title>\n<source>Source</source>")
@@ -581,3 +582,418 @@ def test_oversized_dom_block_respects_api_batch_limit(config, monkeypatch, rejec
     else:
         assert MARKER.findall(translated["translated_marked"]) == MARKER.findall(rows[0]["marked_source"])
         assert translated["translated_text"].count("初稿") > 3
+
+
+def test_prompts_enforce_hardware_jargon_anti_hallucination_and_metaphor_rules():
+    body = prompts.BATCH_TRANSLATE_SYSTEM_PROMPT
+    for token in (
+        "专有名词基本原则", "die-to-die", "IO die", "CCD", "SP7", "loaded latency",
+        "add bandwidth", "Add 带宽", "满载延迟", "负载延迟", "单路", "加载延迟", "加法带宽", "水池",
+        "反实体幻觉", "一律保留英文原文", "双关/隐喻小标题",
+    ):
+        assert token in body
+    prepass = prompts.PREPASS_SYSTEM_PROMPT
+    for token in ("0~35 条", "loaded latency", "SP7", "人名", "公司名", "target = source"):
+        assert token in prepass
+    assert prompts.PREPASS_TOOL_SCHEMA["input_schema"]["properties"]["glossary"]["maxItems"] == 35
+    assert "跨段落漂移" in prompts.REFLECT_SYSTEM_PROMPT
+    assert "双关/隐喻小标题" in prompts.REFLECT_SYSTEM_PROMPT
+    assert "先在 reason 中" in prompts.REFLECT_SYSTEM_PROMPT
+    assert "再在 revised_text 中" in prompts.REFLECT_SYSTEM_PROMPT
+
+
+def test_reflect_tool_schema_places_reason_before_revised_text():
+    patch_schema = prompts.REFLECT_TOOL_SCHEMA["input_schema"]["properties"]["patches"]["items"]
+    assert list(patch_schema["properties"]) == ["index", "reason", "revised_text"]
+    assert patch_schema["required"] == ["index", "reason", "revised_text"]
+    shape = tr._json_shape(prompts.REFLECT_TOOL_SCHEMA["input_schema"])
+    assert list(shape["patches"][0].keys()) == ["index", "reason", "revised_text"]
+    payload = tr._openai_payload(
+        [{
+            "_review_patch": True,
+            "article_brief": "<article_brief>科技</article_brief>",
+            "source_blocks": [{"index": 0, "source_text": "[[N0]]How Many Pools?[[/N0]]"}],
+            "draft_blocks": [{"index": 0, "translated_text": "[[N0]]需要几个内存池？[[/N0]]"}],
+        }],
+        Settings(_env_file=None, translation_backend="openai", openai_model="qwen3.8-flash"),
+    )
+    system_prompt = payload["messages"][0]["content"]
+    assert '{"patches": [{"index": "integer", "reason": "string", "revised_text": "string"}]}' in system_prompt
+
+
+def test_long_reflect_triggers_on_multibatch_below_min_chars(config, monkeypatch):
+    config.translation_batch_chars = 2000
+    config.translation_prepass_enabled = False
+    config.translation_reflect_mode = "long"
+    config.translation_reflect_min_chars = 8000
+    # ~4800 chars: below 8000 min_chars, but spans 3 batches at batch_chars=2000.
+    _, multi_rows, _ = prepare("<p>" + ("English architecture prose. " * 60 + "</p><p>") * 3 + "</p>")
+    total_multi = sum(len(row["source_text"]) for row in multi_rows)
+    assert 2000 < total_multi < 8000
+    stages = []
+
+    def sender(batch, key):
+        stages.append("review" if batch[0].get("_review_patch") else "body")
+        return {"patches": []} if batch[0].get("_review_patch") else _drafts(batch)
+
+    monkeypatch.setattr(tr, "limited_request", sender)
+    tr.translate_document(multi_rows, "key", "Title", sender=sender)
+    assert stages.count("body") > 1 and "review" in stages
+
+    # Single-batch article below min_chars should still skip reflect.
+    _, single_rows, _ = prepare("<p>" + "Short English sentence. " * 20 + "</p>")
+    stages.clear()
+    tr.translate_document(single_rows, "key", "Title", sender=sender)
+    assert stages == ["body"]
+
+    # Reflect mode "off" suppresses reflect even for multi-batch articles.
+    config.translation_reflect_mode = "off"
+    stages.clear()
+    tr.translate_document(multi_rows, "key", "Title", sender=sender)
+    assert "review" not in stages
+
+
+def test_prepass_failure_logs_sanitized_http_detail_and_records_prepass_ok(config, caplog):
+    _, rows, _ = prepare("<p>First sentence.</p><p>Second sentence.</p>")
+    secret_body = io.BytesIO(json.dumps({
+        "error": {
+            "type": "invalid_request_error",
+            "code": "bad_param",
+            "message": "Auth Bearer sk-secret-12345 failed at https://api.example.com/v1?api_key=leak",
+        },
+    }).encode())
+
+    def failing_prepass(batch, key):
+        if batch[0].get("_article_brief"):
+            raise HTTPError(
+                "https://secret.example.com/v1?token=should-not-appear",
+                400, "Bad Request", None, secret_body,
+            )
+        return _drafts(batch)
+
+    with caplog.at_level("WARNING", logger=tr.log.name):
+        failed_out = tr.translate_document(
+            rows, "key", "Title", failing_prepass, enable_prepass=True, enable_reflect=False,
+        )
+    assert failed_out.prepass_ok is False
+    record = next(r for r in caplog.records if "translation_prepass_failed" in r.getMessage())
+    message = record.getMessage()
+    assert "error_type=HTTPError" in message
+    assert "http_status=400" in message
+    assert "invalid_request_error" in message and "bad_param" in message
+    for leaked in ("sk-secret-12345", "should-not-appear", "https://api.example.com", "https://secret.example.com"):
+        assert leaked not in message
+
+    def succeeding_prepass(batch, key):
+        if batch[0].get("_article_brief"):
+            return {"register_and_tone": "芯片分析", "glossary": []}
+        return _drafts(batch)
+
+    ok_out = tr.translate_document(
+        rows, "key", "Title", succeeding_prepass, enable_prepass=True, enable_reflect=False,
+    )
+    assert ok_out.prepass_ok is True
+
+    skipped_out = tr.translate_document(
+        rows, "key", "Title", succeeding_prepass, enable_prepass=False, enable_reflect=False,
+    )
+    assert skipped_out.prepass_ok is False
+
+
+@pytest.mark.parametrize("prepass_succeeds", [True, False])
+def test_translate_one_and_run_translation_persist_prepass_ok(db, config, monkeypatch, prepass_succeeds):
+    from myrss.models import Article, Feed
+
+    config.translation_prepass_min_chars = 0
+    config.translation_reflect_mode = "off"
+    feed = Feed(feed_url="https://example.com/chip-feed", title="Chips")
+    db.add(feed)
+    db.flush()
+    body = "<p>The researchers benchmarked memory bandwidth across dual IO dies and multiple CCD links.</p>"
+    a1 = Article(feed_id=feed.id, dedupe_key="a1", title="Chip Analysis", summary="",
+                 content_html=body, content_text=body, content_source="feed")
+    a2 = Article(feed_id=feed.id, dedupe_key="a2", title="Second Chip Analysis", summary="",
+                 content_html=body, content_text=body, content_source="feed")
+    db.add_all([a1, a2])
+    db.commit()
+
+    def sender(batch, key):
+        first = batch[0]
+        if first.get("_title_batch"):
+            return {"titles": [{"index": row["index"], "title_zh": "芯片分析"} for row in batch]}
+        if first.get("_article_brief"):
+            if not prepass_succeeds:
+                raise URLError("prepass down")
+            return {"register_and_tone": "硬核评测", "glossary": []}
+        return _drafts(batch)
+
+    monkeypatch.setattr(tr, "limited_request", sender)
+    monkeypatch.setattr(tr, "budgeted_request", sender)
+    assert tr.translate_one(a1.id, "key") == "done"
+    assert tr.run_translation("prepass-meta-test", 0, key="key")["done"] == 1
+    db.refresh(a1)
+    db.refresh(a2)
+    assert a1.translation["prepass_ok"] is prepass_succeeds
+    assert a2.translation["prepass_ok"] is prepass_succeeds
+
+
+def test_redo_optional_title_and_summary_retranslation_and_rollback(db, monkeypatch, tmp_path):
+    from myrss.models import Article, Feed
+
+    feed = Feed(feed_url="https://example.com/redo-feed", title="Chips")
+    db.add(feed)
+    db.flush()
+    body = "<p>The researchers benchmarked memory bandwidth across dual IO dies and multiple CCD links.</p>"
+    article = Article(
+        feed_id=feed.id, dedupe_key="redo-1",
+        title="Venice SoC Architecture", title_zh="旧标题",
+        summary="A detailed look at Venice memory bandwidth and latency.", summary_zh="旧摘要",
+        content_html=body, content_html_zh="<p>旧正文</p>",
+        content_text=body, content_source="feed",
+        translation={"fingerprint": "old", "lang": "zh-CN", "status": "done", "blocks": []},
+    )
+    db.add(article)
+    db.commit()
+    monkeypatch.setattr(tr, "credentials", lambda: "test-key")
+    monkeypatch.setattr(tr.time, "sleep", lambda _: None)
+
+    def make_sender(*, fail_title=False, fail_body=False, fail_summary=False):
+        def sender(batch, key):
+            first = batch[0]
+            if first.get("_title_batch"):
+                if fail_title:
+                    raise ValueError("title failure")
+                return {"titles": [{"index": r["index"], "title_zh": "新标题"} for r in batch]}
+            if first.get("_summary_batch"):
+                if fail_summary:
+                    raise ValueError("summary failure")
+                return {"summaries": [{"index": r["index"], "summary_zh": "新摘要"} for r in batch]}
+            if fail_body:
+                return {"blocks": []}
+            return _drafts(batch)
+        return sender
+
+    # Default redo keeps title_zh and summary_zh untouched.
+    monkeypatch.setattr(tr, "limited_request", make_sender())
+    assert tr.redo([article.id], tmp_path / "default") == {article.id: "done"}
+    db.refresh(article)
+    assert article.title_zh == "旧标题"
+    assert article.summary_zh == "旧摘要"
+    assert "初稿" in article.content_html_zh
+
+    # Rollback when summary fails (even after title and body succeeded).
+    old_body_html = article.content_html_zh
+    old_translation = article.translation
+    monkeypatch.setattr(tr, "limited_request", make_sender(fail_summary=True))
+    assert tr.redo([article.id], tmp_path / "fail-summary", redo_title=True, redo_summary=True) == {
+        article.id: "failed",
+    }
+    db.refresh(article)
+    assert article.title_zh == "旧标题"
+    assert article.summary_zh == "旧摘要"
+    assert article.content_html_zh == old_body_html
+    assert article.translation == old_translation
+
+    # Rollback when title fails.
+    monkeypatch.setattr(tr, "limited_request", make_sender(fail_title=True))
+    assert tr.redo([article.id], tmp_path / "fail-title", redo_title=True, redo_summary=True) == {
+        article.id: "failed",
+    }
+    db.refresh(article)
+    assert article.title_zh == "旧标题"
+    assert article.summary_zh == "旧摘要"
+
+    # Rollback when body fails.
+    monkeypatch.setattr(tr, "limited_request", make_sender(fail_body=True))
+    assert tr.redo([article.id], tmp_path / "fail-body", redo_title=True, redo_summary=True) == {
+        article.id: "failed",
+    }
+    db.refresh(article)
+    assert article.title_zh == "旧标题"
+    assert article.summary_zh == "旧摘要"
+
+    # Full redo with title and summary succeeds.
+    monkeypatch.setattr(tr, "limited_request", make_sender())
+    assert tr.redo([article.id], tmp_path / "full", redo_title=True, redo_summary=True) == {
+        article.id: "done",
+    }
+    db.refresh(article)
+    assert article.title_zh == "新标题"
+    assert article.summary_zh == "新摘要"
+    backup = json.loads((tmp_path / "full" / f"{article.id}.json").read_text())
+    assert backup["title_zh"] == "旧标题" and backup["summary_zh"] == "旧摘要"
+
+
+def test_cli_translation_redo_forwards_title_and_summary_flags(monkeypatch, capsys):
+    import sys
+
+    from myrss import cli
+
+    captured = []
+
+    def fake_redo(articles, backup_dir, *, redo_title=False, redo_summary=False):
+        captured.append((articles, backup_dir, redo_title, redo_summary))
+        return {articles[0]: "done"}
+
+    monkeypatch.setattr(tr, "redo", fake_redo)
+    monkeypatch.setattr(sys, "argv", [
+        "myrss", "translation-redo", "art-1", "--backup-dir", "/tmp/b",
+        "--redo-title", "--redo-summary",
+    ])
+    cli.main()
+    assert json.loads(capsys.readouterr().out) == {"art-1": "done"}
+    assert captured == [(["art-1"], "/tmp/b", True, True)]
+
+    captured.clear()
+    monkeypatch.setattr(sys, "argv", ["myrss", "translation-redo", "art-2", "--backup-dir", "/tmp/b2"])
+    cli.main()
+    assert json.loads(capsys.readouterr().out) == {"art-2": "done"}
+    assert captured == [(["art-2"], "/tmp/b2", False, False)]
+
+
+def test_sanitize_html_drops_style_and_script_bodies():
+    from myrss.display import sanitize_html
+
+    raw = (
+        "<section>"
+        "<style>[data-hydrating] [data-word] { opacity: 1 !important; }</style>"
+        "<script>window.__boot = true;</script>"
+        "<p>Visible prose.</p>"
+        "</section>"
+    )
+    cleaned = sanitize_html(raw, "https://example.com/")
+    assert "Visible prose." in cleaned
+    assert "data-hydrating" not in cleaned
+    assert "opacity" not in cleaned
+    assert "__boot" not in cleaned
+
+
+def test_non_translatable_and_name_list_blocks_never_trigger_partial_failure(config):
+    from myrss.translation_dom import render, validate_markers
+
+    css_text = (
+        "[data-hydrating] [data-word], [data-hydrating] [data-prompt] { opacity: 1 !important; } "
+        "[data-hydrating] [data-response] li::marker { color: inherit !important; }"
+    )
+    chart_text = (
+        "\nOpus 5.6\n\n50%\nOpus 5.5\n\n28%\n\n0%\n25%\n50%\n75%\n100%\n\n"
+        "Opus 5.6\n\n50%\nOpus 5.5\n\n28%\n\n0%\n25%\n50%\n75%\n100%\n"
+    )
+    weather_text = (
+        "00:00: 45°; 01:00: 45°; 02:00: 45°; 03:00: 45°; 04:00: 45°; "
+        "23:00: 44°41°44°51°54°6am9am12pm3pm6pm9pm12am3am"
+    )
+    selector_text = "section.hero"
+    affiliations = (
+        "Alex Allain (Anthropic), Alessandro Chiesa (EPFL, StarkWare), "
+        "Miranda Christ (MIT, RESI), Rahul Dalal (Anthropic), "
+        "Ben Mayer (Anthropic Fellows Program, MIT), Guy Weissenberg (EPFL)"
+    )
+    acknowledgments_zh_punct = (
+        "Tamara Alrwais、Keir Bradwell、Tess Cotter、Adam Farina、"
+        "Johannes Hermle、Nadav Tadelis、Jack Clark。"
+    )
+    credit_with_initial = "ISRAEL G. VARGAS"
+    source_path = "scarf/costume.py"
+
+    # All non-prose / name-list / credit / path forms pass validate() directly.
+    for idx, sample in enumerate((
+        css_text, chart_text, weather_text, selector_text, affiliations,
+        acknowledgments_zh_punct, credit_with_initial, source_path,
+    )):
+        marked = f"[[N{idx}]]{sample}[[/N{idx}]]"
+        out = tr.validate(
+            {"blocks": [{"index": idx, "translated_text": marked}]},
+            [{"index": idx, "source_text": marked}],
+        )
+        assert out[idx]
+
+    # Genuine untranslated English prose still fails validate().
+    prose = "[[N0]]The researchers found that long contexts help models improve quickly.[[/N0]]"
+    with pytest.raises(ValueError, match="translation is not Chinese"):
+        tr.validate({"blocks": [{"index": 0, "translated_text": prose}]}, [{"index": 0, "source_text": prose}])
+
+    # SDLC idx 113 pattern: punctuation-only slot ": " before <code> can be absorbed into adjacent slot.
+    sdlc_src = (
+        "[[N210]]Crawl[[/N210]][[N211]]: Engineers run checks.[[/N211]]"
+        "[[N212]]Walk[[/N212]][[N213]]: [[/N213]][[N214]] tells Claude to run tests.[[/N214]]"
+    )
+    sdlc_absorbed = (
+        "[[N210]]爬行期[[/N210]][[N211]]：工程师执行检查。[[/N211]]"
+        "[[N212]]行走期：[[/N212]][[N213]][[/N213]][[N214]]让 Claude 运行测试。[[/N214]]"
+    )
+    assert validate_markers(sdlc_src, sdlc_absorbed)[213] == ""
+
+    # Strictly non-translatable blocks auto-passthrough in translate_document without LLM calls.
+    body_html = (
+        f"<section>{css_text}</section>"
+        f"<figure><div>{chart_text}</div></figure>"
+        f"<div><span>{selector_text}</span></div>"
+        f"<div>{weather_text}</div>"
+        f"<p>Actual English sentence to translate.</p>"
+    )
+    _, rows, _ = prepare(body_html)
+    seen_indices = []
+
+    def sender(batch, key):
+        seen_indices.extend(r["index"] for r in batch)
+        return _drafts(batch)
+
+    translated = tr.translate_document(rows, "key", "Title", sender)
+    assert tr.status(translated) == "done"
+    assert len(seen_indices) == 1  # Only the single real prose block hit the LLM.
+    rendered = render(body_html, translated)
+    assert "opacity: 1 !important" in rendered and "section.hero" in rendered and "初稿" in rendered
+
+
+def test_pipeline_requeue_failed_and_cli_retry(db, monkeypatch, capsys):
+    import sys
+
+    from myrss import cli, pipeline
+    from myrss.models import Article, Feed
+
+    feed = Feed(feed_url="https://example.com/retry-feed", title="Blog")
+    db.add(feed)
+    db.flush()
+    partial = Article(
+        feed_id=feed.id, dedupe_key="p1", title="Partial", summary="",
+        content_html="<p>Hello world.</p>", content_text="Hello world.", content_source="feed",
+        stage="failed_permanent", stage_attempts=9,
+        stage_error={"code": "translation_partial", "message": "翻译未完成"},
+    )
+    paywall = Article(
+        feed_id=feed.id, dedupe_key="p2", title="Paywall", summary="",
+        content_html="<p>Subscribe.</p>", content_text="Subscribe.", content_source="feed",
+        stage="failed_permanent", stage_attempts=9,
+        stage_error={"code": "paywalled", "message": "需要订阅"},
+    )
+    published = Article(
+        feed_id=feed.id, dedupe_key="p3", title="Published", summary="",
+        content_html="<p>Done.</p>", content_text="Done.", content_source="feed",
+        stage="published",
+    )
+    db.add_all([partial, paywall, published])
+    db.commit()
+
+    with pytest.raises(ValueError, match="--article-id or --error-code"):
+        pipeline.requeue_failed()
+
+    preview = pipeline.requeue_failed(error_code="translation_partial", dry_run=True)
+    assert preview == {"dry_run": True, "matched": [partial.id], "requeued": []}
+    db.refresh(partial)
+    assert partial.stage == "failed_permanent"
+
+    applied = pipeline.requeue_failed(error_code="translation_partial")
+    assert applied == {"dry_run": False, "matched": [partial.id], "requeued": [partial.id]}
+    db.refresh(partial)
+    db.refresh(paywall)
+    db.refresh(published)
+    assert partial.stage == "discovered" and partial.stage_attempts == 0 and partial.stage_error is None
+    assert paywall.stage == "failed_permanent"
+    assert published.stage == "published"
+
+    monkeypatch.setattr(sys, "argv", ["myrss", "pipeline-retry", "--article-id", paywall.id, "--dry-run"])
+    cli.main()
+    assert json.loads(capsys.readouterr().out) == {
+        "dry_run": True, "matched": [paywall.id], "requeued": [],
+    }

@@ -64,12 +64,20 @@ def image_url(value, base=""):
 
 
 class HTMLImages(HTMLParser):
+    SKIP_CONTENT_TAGS = {"style", "script"}
+
     def __init__(self, base=""):
         super().__init__(convert_charrefs=True)
         self.base, self.parts, self.images = base, [], []
         self.picture_sources = []
+        self.skip_tags = []
 
     def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP_CONTENT_TAGS:
+            self.skip_tags.append(tag)
+            return
+        if self.skip_tags:
+            return
         attrs = dict(attrs)
         if tag == "picture":
             self.picture_sources.append(None)
@@ -114,14 +122,22 @@ class HTMLImages(HTMLParser):
         return None
 
     def handle_startendtag(self, tag, attrs):
+        if tag in self.SKIP_CONTENT_TAGS or self.skip_tags:
+            return
         self.handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag):
+        if self.skip_tags:
+            if tag == self.skip_tags[-1]:
+                self.skip_tags.pop()
+            return
         if tag == "picture" and self.picture_sources:
             self.picture_sources.pop()
         self.parts.append("</" + tag + ">")
 
     def handle_data(self, data):
+        if self.skip_tags:
+            return
         self.parts.append(escape(data))
 
 

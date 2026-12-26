@@ -703,18 +703,116 @@ def _strip_literals(text_):
     return SLASH_COMMAND.sub(" ", QUOTED_LITERAL.sub(" ", text_))
 
 
+_NAME_PARTICLES = {"de", "del", "della", "van", "von", "la", "le", "da", "di", "du", "al", "bin", "ibn"}
+_AFFILIATION_CONNECTORS = {"of", "for", "and", "at", "in", "on", "the", "de", "du", "des", "&"}
+_PAREN_GROUP = re.compile(r"[（(]([^()（）]{1,120})[)）]")
+_CSS_BLOCK = re.compile(r"\{[^{}]*:[^{}]+\}")
+_CSS_SELECTOR_HINT = re.compile(
+    r"\[[^\]]+\]|::?[a-z-]+|@[a-z-]+|\.[a-z_-][a-z0-9_-]*|#[a-z_-][a-z0-9_-]*",
+    re.I,
+)
+_NUMERIC_UNIT_TOKEN = re.compile(
+    r"\b\d+(?:[.,:/-]\d+)*(?:am|pm|hz|khz|mhz|ghz|kb|mb|gb|tb|pb|ms|us|ns|ps|fps|bps|px|em|rem|°[cf]?|%)?\b",
+    re.I,
+)
+
+
+def _is_name_token(word: str) -> bool:
+    return bool(re.fullmatch(r"[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ'’.-]*", word))
+
+
+def _valid_affiliation(content: str) -> bool:
+    items = [p.strip() for p in re.split(r"[,;/|·&、，；]", content) if p.strip()]
+    if not items:
+        return False
+    for item in items:
+        words = item.split()
+        if not 1 <= len(words) <= 6:
+            return False
+        if not any(_is_name_token(w) for w in words):
+            return False
+        if not all(_is_name_token(w) or w.lower() in _AFFILIATION_CONNECTORS or re.fullmatch(r"[A-Z0-9-]+", w) for w in words):
+            return False
+    return True
+
+
 def _name_list(label):
-    """Recognize bylines and credits made up of short capitalized entries."""
-    parts = re.split(r"[,;/|·&]|\band\b", label)
-    entries = [part.split() for part in parts if part.strip()]
+    """Recognize bylines, acknowledgments, and author/affiliation credits."""
+    cleaned = label.strip().rstrip(".。")
+    if not cleaned:
+        return False
+    # Validate and strip parenthetical institutional affiliations, e.g. "(EPFL, StarkWare)".
+    for match in _PAREN_GROUP.finditer(cleaned):
+        if not _valid_affiliation(match.group(1)):
+            return False
+    without_parens = _PAREN_GROUP.sub(" ", cleaned)
+    if any(ch in without_parens for ch in "()（）"):
+        return False
+    parts = re.split(r"[,;/|·&、，；]|\b(?:and|et\s+al\.?)\b|[和与及]", without_parens)
+    entries = [part.strip().rstrip(".。").split() for part in parts if part.strip().rstrip(".。")]
     if len(entries) < 3:
         return False
     for words in entries:
         if not 1 <= len(words) <= 4:
             return False
-        if not all(re.fullmatch(r"[A-Z][A-Za-z'’.-]*", word) for word in words):
+        if not _is_name_token(words[0]) or not _is_name_token(words[-1]):
+            return False
+        if not all(_is_name_token(word) or word.lower() in _NAME_PARTICLES for word in words):
             return False
     return True
+
+
+def _is_css_ruleset(label: str) -> bool:
+    if not _CSS_BLOCK.search(label):
+        return False
+    remainder = _CSS_BLOCK.sub(" ", label).strip()
+    if not remainder:
+        return True
+    return bool(_CSS_SELECTOR_HINT.search(remainder)) and not re.search(
+        r"[.!?]\s+[A-Z][a-z]+\s+[a-z]+", remainder,
+    )
+
+
+def _is_numeric_data_series(label: str) -> bool:
+    if not re.search(r"\d", label):
+        return False
+    cleaned = _NUMERIC_UNIT_TOKEN.sub(" ", label)
+    cleaned = re.sub(r"\d+(?:\.\d+)?(?:am|pm|°[cf]?|%)", " ", cleaned, flags=re.I)
+    return not re.search(r"[A-Za-z\u3400-\u9fff]{2,}", cleaned)
+
+
+def _is_chart_or_metric_labels(label: str) -> bool:
+    words = label.split()
+    if not words:
+        return False
+    digit_tokens = sum(bool(re.search(r"\d", w)) for w in words)
+    if digit_tokens == 0 or digit_tokens * 5 < len(words) * 2:
+        return False
+    alpha_tokens = [w for w in re.findall(r"[A-Za-z][\w'’-]*", label) if len(w) >= 3]
+    return all(not (w.isalpha() and w.islower()) for w in alpha_tokens)
+
+
+def _is_code_identifier(label: str) -> bool:
+    stripped = label.strip()
+    if not stripped or len(stripped.split()) != 1:
+        return False
+    if not re.fullmatch(r"[A-Za-z0-9_./:@#$-]+", stripped):
+        return False
+    # Exclude ordinary single words with trailing sentence punctuation (e.g. "Pending.").
+    core = stripped.rstrip(".")
+    return bool(re.search(r"[A-Za-z0-9][._:/@-][A-Za-z0-9]|^[.#/@$]|--|_", core))
+
+
+def _is_passthrough_source(label: str) -> bool:
+    bare = re.sub(r"(?:https?://|www\.)\S+", " ", label).strip()
+    if not bare:
+        return False
+    return (
+        _is_css_ruleset(bare)
+        or _is_numeric_data_series(bare)
+        or _is_chart_or_metric_labels(bare)
+        or _is_code_identifier(bare)
+    )
 
 
 def _added_tags(translated, source):
@@ -755,8 +853,12 @@ def validate(value, batch):
         # Product and identifier labels with digits (GCC：div32, clang 21) keep their Latin text.
         lowercase_words = [w for w in tokens if w.isalpha() and w.islower()]
         title_case = title_case or (bool(re.search(r"\d", bare)) and len(lowercase_words) <= 1)
-        unchanged_label = (len(bare.split()) <= 10 and title_case
-                           and not re.search(r"[.!?]\s+\S", label)) or _name_list(bare)
+        label_no_initials = re.sub(r"\b[A-Z]\.\s+", " ", label)
+        unchanged_label = (
+            (len(bare.split()) <= 10 and title_case and not re.search(r"[.!?]\s+\S", label_no_initials))
+            or _name_list(bare)
+            or _is_passthrough_source(bare)
+        )
         if not CJK.search(translated) and not unchanged_label:
             raise ValueError("translation is not Chinese")
         prose = _strip_literals(label)
@@ -959,9 +1061,62 @@ def validate_article_brief(value):
         seen.add(normalized)
         glossary.append({"source": source.strip(), "target": target.strip(),
                          "note": note.strip() if isinstance(note, str) else ""})
-        if len(glossary) == 20:
+        if len(glossary) == 35:
             break
     return {"register_and_tone": tone.strip()[:400], "glossary": glossary}
+
+
+class TranslatedBlocks(list):
+    """List of translated blocks carrying harness stage metadata."""
+
+    def __init__(self, items, *, prepass_ok: bool = False):
+        super().__init__(items)
+        self.prepass_ok = prepass_ok
+
+
+_SECRET_LOG_PATTERN = re.compile(
+    r"(?:Bearer\s+\S+|sk-[A-Za-z0-9_-]+|https?://\S+|"
+    r"(?:api[_-]?key|token|password|secret)\s*[:=]\s*\S+)",
+    re.I,
+)
+
+
+def _sanitize_error_text(value: str, limit: int = 200) -> str:
+    cleaned = _SECRET_LOG_PATTERN.sub("[REDACTED]", value)
+    return " ".join(cleaned.split())[:limit]
+
+
+def _format_error_for_log(exc: Exception) -> tuple[int | None, str]:
+    status_code = exc.code if isinstance(exc, HTTPError) else None
+    parts = []
+    if isinstance(exc, HTTPError):
+        if exc.reason:
+            parts.append(str(exc.reason))
+        try:
+            if getattr(exc, "fp", None) is not None:
+                body = exc.read(1024).decode("utf-8", errors="replace")
+                if body:
+                    try:
+                        parsed = json.loads(body)
+                        err = parsed.get("error") if isinstance(parsed, dict) else None
+                        if isinstance(err, dict):
+                            summary = " ".join(
+                                str(err[k]) for k in ("type", "code", "message") if err.get(k)
+                            )
+                            parts.append(summary or body)
+                        elif isinstance(parsed, dict) and parsed.get("message"):
+                            parts.append(str(parsed["message"]))
+                        else:
+                            parts.append(body)
+                    except ValueError:
+                        parts.append(body)
+        except Exception:
+            pass
+    elif isinstance(exc, URLError):
+        parts.append(str(exc.reason))
+    else:
+        parts.append(str(exc))
+    return status_code, _sanitize_error_text("; ".join(p for p in parts if p))
 
 
 def _article_tags(title, feed_name):
@@ -1093,7 +1248,11 @@ def _reflect_document(blocks, key, sender, article_brief):
             if not isinstance(response, dict) or not isinstance(response.get("patches"), list):
                 raise ValueError("invalid review response")
         except Exception as exc:
-            log.warning("translation_reflection_failed error_type=%s", type(exc).__name__)
+            status_code, detail = _format_error_for_log(exc)
+            log.warning(
+                "translation_reflection_failed error_type=%s http_status=%s detail=%s",
+                type(exc).__name__, status_code, detail,
+            )
             break
         for patch in response["patches"]:
             if not isinstance(patch, dict):
@@ -1128,8 +1287,16 @@ def translate_document(
     # A fuse trip from an earlier run must not stick to the cached blocks forever.
     result = [{k: v for k, v in row.items() if k != "budget_exhausted"} for row in blocks]
     if not result:
-        return result
-    total_chars = sum(len(row["source_text"]) for row in result)
+        return TranslatedBlocks(result, prepass_ok=False)
+    for row in result:
+        if not row.get("translated_marked") and _is_passthrough_source(row.get("source_text", "")):
+            _store_translation(row, row["marked_source"])
+    if not any(not row.get("translated_marked") for row in result):
+        return TranslatedBlocks(result, prepass_ok=False)
+    translatable_rows = [row for row in result if not _is_passthrough_source(row.get("source_text", ""))]
+    total_chars = sum(len(row["source_text"]) for row in translatable_rows)
+    max_chars = config.translation_batch_chars if harness_active else 10000
+    doc_batches = list(_document_batches(translatable_rows, max_chars, 30 if harness_active else None))
     if enable_prepass is None:
         enable_prepass = (
             harness_active and config.translation_prepass_enabled
@@ -1138,11 +1305,15 @@ def translate_document(
     if enable_reflect is None:
         enable_reflect = harness_active and (
             config.translation_reflect_mode == "always" or (
-                config.translation_reflect_mode == "long" and total_chars >= config.translation_reflect_min_chars
+                config.translation_reflect_mode == "long" and (
+                    total_chars >= config.translation_reflect_min_chars
+                    or len(doc_batches) > 1
+                )
             )
         )
     targets = {row["index"]: row for row in result}
     article_brief = ""
+    prepass_ok = False
     try:
         if enable_prepass:
             try:
@@ -1151,16 +1322,20 @@ def translate_document(
                     "source_text": extract_prepass_excerpt(result),
                 }]
                 article_brief = render_article_brief(title, feed_name, validate_article_brief(sender(batch, key)))
+                prepass_ok = True
             except BudgetExceeded:
                 raise
             except Exception as exc:
-                log.warning("translation_prepass_failed error_type=%s", type(exc).__name__)
+                status_code, detail = _format_error_for_log(exc)
+                log.warning(
+                    "translation_prepass_failed error_type=%s http_status=%s detail=%s",
+                    type(exc).__name__, status_code, detail,
+                )
         first_pending = next(
             (index for index, row in enumerate(result) if not row.get("translated_marked")), len(result),
         )
         completed = result[:first_pending]
         pending = (row for row in result[first_pending:] if not row.get("translated_marked"))
-        max_chars = config.translation_batch_chars if harness_active else 10000
         previous_zh = " ".join(
             space_zh_text(MARKER.sub("", row["translated_marked"])) for row in completed
         )[-800:]
@@ -1177,10 +1352,10 @@ def translate_document(
     except BudgetExceeded:
         for row in result:
             row["budget_exhausted"] = True
-        return result
-    if enable_reflect and all(row.get("translated_marked") for row in result):
-        _reflect_document(result, key, sender, article_brief or _article_tags(title, feed_name))
-    return result
+        return TranslatedBlocks(result, prepass_ok=prepass_ok)
+    if enable_reflect and translatable_rows and all(row.get("translated_marked") for row in result):
+        _reflect_document(translatable_rows, key, sender, article_brief or _article_tags(title, feed_name))
+    return TranslatedBlocks(result, prepass_ok=prepass_ok)
 
 
 def detail_translation(article):
@@ -1274,9 +1449,11 @@ def run_translation(run_id, limit, feed_id=None, key=None):
                     }
                     db.commit()  # Persist pending state; each provider request reserves spend separately.
                     feed = db.get(Feed, article.feed_id)
-                    translated = space_zh_translation({"blocks": translate_document(
+                    raw_translated = translate_document(
                         blocks, key, article.title, feed_name=(feed.title or "") if feed else "",
-                    )})["blocks"]
+                    )
+                    prepass_ok = bool(getattr(raw_translated, "prepass_ok", False))
+                    translated = space_zh_translation({"blocks": raw_translated})["blocks"]
                     db.expire_all()
                     article = db.get(Article, ident)
                     if article and dom_fingerprint(article.content_html) == fingerprint:
@@ -1286,7 +1463,8 @@ def run_translation(run_id, limit, feed_id=None, key=None):
                                                    if state == "done" else None)
                         article.translation = {
                             "fingerprint": fingerprint, "lang": "zh-CN", "status": state,
-                            "model": active_translation_model(), "blocks": translated,
+                            "model": active_translation_model(), "prepass_ok": prepass_ok,
+                            "blocks": translated,
                         }
                         totals[state] += 1
                         db.commit()
@@ -1372,9 +1550,11 @@ def translate_one(ident, key, sender=None):
                                "status": "pending", "model": active_translation_model(),
                                "blocks": blocks}
         db.commit()
-    translated = space_zh_translation({"blocks": translate_document(
+    raw_translated = translate_document(
         blocks, key, title, sender, feed_name=feed_name,
-    )})["blocks"]
+    )
+    prepass_ok = bool(getattr(raw_translated, "prepass_ok", False))
+    translated = space_zh_translation({"blocks": raw_translated})["blocks"]
     with Session(engine()) as db:
         article = db.get(Article, ident)
         if dom_fingerprint(article.content_html) != fingerprint:
@@ -1389,12 +1569,23 @@ def translate_one(ident, key, sender=None):
         article.content_html_zh = rendered
         article.translation = {"fingerprint": fingerprint, "lang": "zh-CN",
                                "status": state, "model": active_translation_model(),
-                               "blocks": translated}
+                               "prepass_ok": prepass_ok, "blocks": translated}
         db.commit()
         return state
 
 
-def redo(idents, backup_dir):
+def _restore_redo_backup(ident, backup_file):
+    old = json.loads(backup_file.read_text())
+    with Session(engine()) as db:
+        article = db.get(Article, ident)
+        article.content_html_zh = old["content_html_zh"]
+        article.title_zh = old["title_zh"]
+        article.summary_zh = old["summary_zh"]
+        article.translation = old["translation"]
+        db.commit()
+
+
+def redo(idents, backup_dir, *, redo_title: bool = False, redo_summary: bool = False):
     """Back up the current translation, clear it, and translate again with the configured backend."""
     key = credentials()
     if not key:
@@ -1403,25 +1594,34 @@ def redo(idents, backup_dir):
     folder.mkdir(parents=True, exist_ok=True)
     results = {}
     for ident in idents:
+        backup_file = folder / f"{ident}.json"
         with Session(engine()) as db:
             article = db.get(Article, ident)
             if article.content_type == COLUMN_LESSON_CONTENT_TYPE:
                 results[ident] = "skipped"
                 continue
-            (folder / f"{ident}.json").write_text(json.dumps(
+            backup_file.write_text(json.dumps(
                 {"content_html_zh": article.content_html_zh, "title_zh": article.title_zh,
-                 "translation": article.translation}, ensure_ascii=False))
+                 "summary_zh": article.summary_zh, "translation": article.translation},
+                ensure_ascii=False))
             article.translation = None
+            if redo_title:
+                article.title_zh = None
+            if redo_summary:
+                article.summary_zh = None
             db.commit()
-        results[ident] = translate_one(ident, key)
-        if results[ident] != "done":  # never leave a published article without its old translation
-            old = json.loads((folder / f"{ident}.json").read_text())
-            with Session(engine()) as db:
-                article = db.get(Article, ident)
-                article.content_html_zh = old["content_html_zh"]
-                article.title_zh = old["title_zh"]
-                article.translation = old["translation"]
-                db.commit()
+        try:
+            state = translate_one(ident, key)
+            if state == "done" and redo_summary:
+                summary_state = ensure_summary(ident, key)
+                if summary_state != "done":
+                    state = summary_state
+        except Exception:
+            _restore_redo_backup(ident, backup_file)
+            raise
+        results[ident] = state
+        if state != "done":  # never leave a published article without its old translation
+            _restore_redo_backup(ident, backup_file)
     return results
 
 
