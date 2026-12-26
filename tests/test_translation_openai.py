@@ -105,6 +105,7 @@ def test_openai_payload_and_response(config, monkeypatch, task, prompt, context,
         assert request.full_url == "https://provider.example/v1/chat/completions"
         assert request.get_header("Authorization") == "Bearer test-key"
         assert request.get_header("Content-type") == "application/json"
+        assert request.get_header("User-agent") == "myrss/0.1"
         payload = json.loads(request.data)
         assert payload["model"] == "example-model"
         assert payload["temperature"] == 0

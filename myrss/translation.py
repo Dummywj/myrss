@@ -580,7 +580,7 @@ def request_batch_openai(batch, key, usage_callback=None):
     request = Request(
         config.openai_base_url.rstrip("/") + "/chat/completions",
         data=json.dumps(_openai_payload(batch, config), ensure_ascii=False).encode(),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "User-Agent": "myrss/0.1"},
     )
     request.add_unredirected_header("Authorization", "Bearer " + key)
     with urlopen(request, timeout=120) as response:
