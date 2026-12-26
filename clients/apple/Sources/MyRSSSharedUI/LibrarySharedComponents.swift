@@ -35,14 +35,16 @@ package struct ErrorBanner: View {
         self.retry = retry
     }
     @Environment(ConnectionModel.self) private var connection
+    @Environment(\.readerTheme) private var theme
     package let message: String
     private let requiresConnection: Bool
     package let retry: (() -> Void)?
 
     package var body: some View {
+        let palette = theme.palette
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             HStack(alignment: .top) {
-                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(palette.secondaryTextColor)
                 Spacer()
                 if let retry {
                     Button(requiresConnection && connection.requests.remainingSeconds > 0
@@ -53,7 +55,8 @@ package struct ErrorBanner: View {
         }
         .font(.caption)
         .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+        .background(palette.cardBackgroundColor, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(palette.separatorColor.opacity(0.8)))
         .accessibilityElement(children: .contain)
     }
 }

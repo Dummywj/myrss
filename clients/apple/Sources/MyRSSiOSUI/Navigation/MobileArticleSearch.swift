@@ -4,18 +4,20 @@ import SwiftUI
 import UIKit
 
 struct MobileArticleSearchRow: View {
+    @Environment(\.readerTheme) private var theme
     let begin: () -> Void
 
     var body: some View {
+        let palette = theme.palette
         Section {
             Button(action: begin) {
                 Label(MobileSearchField.prompt, systemImage: "magnifyingglass")
                     .font(.body)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryTextColor)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
-                    .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                    .background(palette.controlBackgroundColor, in: RoundedRectangle(cornerRadius: 10))
                     .padding(.vertical, 3)
                     .contentShape(Rectangle())
             }
@@ -31,6 +33,7 @@ struct MobileArticleSearchRow: View {
 }
 
 struct MobileArticleSearch: ViewModifier {
+    @Environment(\.readerTheme) private var theme
     let model: ArticleSearchModel
     let library: LibraryModel
     let selectedID: String?
@@ -41,6 +44,7 @@ struct MobileArticleSearch: ViewModifier {
     let select: (String) -> Void
 
     func body(content: Content) -> some View {
+        let palette = theme.palette
         content
             .opacity(editor == nil ? 1 : 0)
             .allowsHitTesting(editor == nil)
@@ -57,7 +61,7 @@ struct MobileArticleSearch: ViewModifier {
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 4)
-                        Divider()
+                        ThemeDivider()
                         ArticleSearchResults(model: model, library: library, selectedID: selectedID) { id in
                             editor.dismissKeyboard()
                             select(id)
@@ -66,7 +70,7 @@ struct MobileArticleSearch: ViewModifier {
                             model.rerun(query)
                         }
                     }
-                    .background(Color(uiColor: .systemBackground))
+                    .background(palette.listBackgroundColor)
                     .scrollDismissesKeyboard(.interactively)
                 }
             }

@@ -65,12 +65,15 @@ struct ArticleReaderView: View {
     }
 
     var body: some View {
+        let palette = theme.palette
         Group {
             reader.readerAppearance(theme, size: preferences.readerFontSize).sheet(isPresented: $chatPresented) {
                 chatPanel
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
                     .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+                    .presentationBackground(palette.listBackgroundColor)
+                    .appTheme(theme, preferredColorScheme: preferences.preferredColorScheme)
             }
         }
         .overlay(alignment: .top) { ImageFeedbackToast(message: $imageFeedback) }
@@ -81,12 +84,20 @@ struct ArticleReaderView: View {
                 }
                 let controls = ReaderAppearanceControls(preferences, systemDark: colorScheme == .dark)
                 if widthClass == .regular {
-                    button.popover(isPresented: $appearancePresented) { controls.frame(width: 360) }
+                    button.popover(isPresented: $appearancePresented) {
+                        controls
+                            .frame(width: 360)
+                            .presentationBackground(palette.cardSubtleBackgroundColor)
+                            .preferredColorScheme(preferences.preferredColorScheme)
+                    }
                 } else {
                     button.sheet(isPresented: $appearancePresented) {
-                        controls.presentationDetents([.height(290)])
+                        controls
+                            .presentationDetents([.height(290)])
                             .presentationDragIndicator(.visible)
                             .presentationBackgroundInteraction(.enabled)
+                            .presentationBackground(palette.cardSubtleBackgroundColor)
+                            .preferredColorScheme(preferences.preferredColorScheme)
                     }
                 }
             }
@@ -180,7 +191,8 @@ struct ArticleReaderView: View {
         .onChange(of: waitingForBody) { _, waiting in
             if !waiting && !showsWebBody { hasWebBody = false }
         }
-        .background(Color(hex: theme.background))
+        .background(theme.palette.readerBackgroundColor)
+        .themedToolbarBackground(theme.palette.toolbarBackgroundColor)
         .navigationTitle("阅读")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { if webMode { readerToolbar } }
@@ -281,13 +293,14 @@ struct ArticleReaderView: View {
     private var nonWebReader: some View {
         let find = plainFind
         let active = min(plainFindIndex, find.total)
+        let palette = theme.palette
         return ScrollView {
             VStack(alignment: .leading, spacing: introduction == nil ? 24 : 16) {
                 headerContent
                 if model.message != nil || model.stateMessage != nil { errors }
                 if let introduction {
-                    Divider()
-                    Text(introduction.title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    ThemeDivider()
+                    Text(introduction.title).font(.subheadline.weight(.semibold)).foregroundStyle(palette.secondaryTextColor)
                     if !plainBody.isEmpty {
                         find.highlight(plainBody, section: 1, active: active)
                             .font(.system(size: preferences.readerFontSize)).lineSpacing(5).textSelection(.enabled)
@@ -297,8 +310,8 @@ struct ArticleReaderView: View {
                 } else if model.detail != nil {
                     if !plainLead.isEmpty {
                         find.highlight(plainLead, section: 0, active: active)
-                            .font(.system(size: preferences.readerFontSize * 0.98)).foregroundStyle(.secondary).lineSpacing(5).textSelection(.enabled)
-                        Divider()
+                            .font(.system(size: preferences.readerFontSize * 0.98)).foregroundStyle(palette.secondaryTextColor).lineSpacing(5).textSelection(.enabled)
+                        ThemeDivider()
                     }
                     if !plainBody.isEmpty {
                         find.highlight(plainBody, section: 1, active: active)
@@ -385,27 +398,29 @@ struct ArticleReaderView: View {
 
     @ViewBuilder private var headerContent: some View {
         if let article = model.article {
+            let palette = theme.palette
             VStack(alignment: .leading, spacing: 12) {
                 Text(title(article))
                     .font(.system(size: titleSize, weight: .bold)).lineSpacing(4).textSelection(.enabled)
+                    .foregroundStyle(palette.primaryTextColor)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     Text(metaLine(article)).lineLimit(2)
                         .textSelection(.enabled)
                     if let badge = ArticlePresentation.typeBadge(for: article) { TypeBadge(text: badge) }
                 }
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(palette.secondaryTextColor)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) { actions(article) }
                     VStack(alignment: .leading, spacing: 12) { actions(article) }
                 }
                 .buttonStyle(.borderless).controlSize(.small)
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(palette.secondaryTextColor)
                 if hasDistinctTranslation {
                     Button(showingTranslation ? "查看原文" : "查看译文") {
                         translationOverride = (model.id, !showingTranslation)
                     }
-                    .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
+                    .buttonStyle(.plain).font(.caption).foregroundStyle(palette.secondaryTextColor)
                     .accessibilityHint("切换当前文章的正文语言")
                 }
             }

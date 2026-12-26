@@ -28,7 +28,6 @@ struct ArticleWebView<Header: View>: View {
     @ViewBuilder let header: (ReaderLayout) -> Header
     @Environment(ConnectionModel.self) private var connection
     @Environment(\.readerTheme) private var theme
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @Environment(\.readerFontSize) private var fontSize
     @Environment(\.readerFindBarFrame) private var findBarFrame
@@ -54,9 +53,10 @@ struct ArticleWebView<Header: View>: View {
                                 .frame(width: viewport.size.width, alignment: .topLeading)
                                 .environment(\.readerTheme, theme)
                                 .environment(\.readerFontSize, fontSize)
-                                .environment(\.colorScheme, colorScheme)
+                                .environment(\.colorScheme, theme.palette.swiftUIColorScheme)
                                 .environment(\.dynamicTypeSize, dynamicTypeSize)
-                                .foregroundStyle(Color(hex: theme.ink))))
+                                .tint(theme.palette.accentColor)
+                                .foregroundStyle(theme.palette.primaryTextColor)))
                     .frame(width: viewport.size.width, height: viewport.size.height)
                 if showsRetry {
                     ErrorBanner(message: "正文显示失败。", requiresConnection: false, retry: { host.retryDocument(for: id) })

@@ -52,6 +52,8 @@ struct MainView: View {
         _recovery = State(initialValue: RecoveryModel(connection: connection, library: library, articles: articles, jobs: jobs, offlineCache: offlineCache))
     }
 
+    private var theme: ReaderTheme { preferences.effectiveTheme(systemDark: colorScheme == .dark) }
+
     private func startServices() {
         recovery.start()
         recovery.setActive(scenePhase == .active)
@@ -62,17 +64,25 @@ struct MainView: View {
             await articles?.recordReadingPositionImmediately(position, for: id)
         }
         // Start the web content process and load the reader stylesheet before the first article opens.
-        ReaderWebHost.shared.warmUp(dark: colorScheme == .dark)
+        ReaderWebHost.shared.warmUp(dark: theme.isDark)
     }
 
     var body: some View {
+        let activeTheme = theme
+        let palette = activeTheme.palette
         navigation
             .safeAreaInset(edge: .bottom, spacing: 0) { messages }
             .sheet(item: $editor) { request in
                 LibraryEditorView(request: request, library: library, jobs: jobs, onMove: {
                 })
+                .presentationBackground(palette.windowBackgroundColor)
+                .appTheme(activeTheme, preferredColorScheme: preferences.preferredColorScheme)
             }
-            .sheet(isPresented: $showJobs) { JobsView(jobs: jobs, library: library) }
+            .sheet(isPresented: $showJobs) {
+                JobsView(jobs: jobs, library: library)
+                    .presentationBackground(palette.windowBackgroundColor)
+                    .appTheme(activeTheme, preferredColorScheme: preferences.preferredColorScheme)
+            }
             .fileImporter(isPresented: $showImport, allowedContentTypes: importTypes) { result in
                 switch result {
                 case .success(let url):
@@ -143,6 +153,8 @@ struct MainView: View {
                 ReaderWebHost.shared.onPositionSaved = nil
                 ReaderWebHost.shared.onPositionFlush = nil
             }
+            .background(palette.windowBackgroundColor.ignoresSafeArea())
+            .appTheme(activeTheme, preferredColorScheme: preferences.preferredColorScheme)
     }
 
     private var activeScope: LibrarySelection? {
@@ -194,7 +206,8 @@ struct MainView: View {
     }
 
     private var portraitNavigation: some View {
-        NavigationStack(path: Binding(get: { mobileNavigation.portraitPath }, set: { mobileNavigation.updatePortraitPath($0) })) {
+        let palette = theme.palette
+        return NavigationStack(path: Binding(get: { mobileNavigation.portraitPath }, set: { mobileNavigation.updatePortraitPath($0) })) {
             libraryList()
                 .toolbar { mainToolbar }
                 .navigationDestination(for: MobileRoute.self) { route in
@@ -204,10 +217,12 @@ struct MainView: View {
                     }
                 }
         }
+        .background(palette.windowBackgroundColor.ignoresSafeArea())
     }
 
     private func landscapeNavigation(viewportWidth: Double) -> some View {
-        HStack(spacing: 0) {
+        let palette = theme.palette
+        return HStack(spacing: 0) {
             NavigationStack(path: Binding(get: { mobileNavigation.landscapeScopePath },
                                           set: { mobileNavigation.updateLandscapeScopePath($0) })) {
                 libraryList(landscape: true)
@@ -217,26 +232,39 @@ struct MainView: View {
                     }
             }
             .frame(width: min(360, max(310, (viewportWidth * 0.32).rounded())))
-            Divider()
+            ThemeDivider(axis: .vertical)
             NavigationStack {
                 if let articleSelection = mobileNavigation.articleSelection {
                     ArticleReaderView(id: articleSelection, articles: articles, library: library, preferences: preferences)
                 } else {
                     ContentUnavailableView("选择一篇文章", systemImage: "doc.text", description: Text("从文章列表中选择文章开始阅读。"))
+                        .foregroundStyle(palette.primaryTextColor)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(palette.readerBackgroundColor.ignoresSafeArea())
+                        .themedToolbarBackground(palette.toolbarBackgroundColor)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(palette.windowBackgroundColor.ignoresSafeArea())
     }
 
     private func libraryList(landscape: Bool = false) -> some View {
-        List {
+        let palette = theme.palette
+        return List {
             MobileArticleSearchRow { beginSearch(at: .library) }
             LibraryScopeLink(selection: .all, landscape: landscape) {
-                Label { HStack { Text("全部订阅"); Spacer(); UnreadCount(count: library.unreadCount) } }
-                    icon: { Image(systemName: "tray.full") }
+                Label { HStack { Text("全部订阅").foregroundStyle(palette.primaryTextColor); Spacer(); UnreadCount(count: library.unreadCount) } }
+                    icon: { Image(systemName: "tray.full").foregroundStyle(palette.accentColor) }
             }
-            LibraryScopeLink(selection: .starred, landscape: landscape) { Label("收藏", systemImage: "star") }
+            .listRowBackground(palette.cardSubtleBackgroundColor)
+            .listRowSeparatorTint(palette.separatorColor)
+            LibraryScopeLink(selection: .starred, landscape: landscape) {
+                Label { Text("收藏").foregroundStyle(palette.primaryTextColor) }
+                    icon: { Image(systemName: "star").foregroundStyle(palette.accentColor) }
+            }
+            .listRowBackground(palette.cardSubtleBackgroundColor)
+            .listRowSeparatorTint(palette.separatorColor)
             Section {
                 ForEach(library.groupTree) { node in
                     LibraryGroupBranch(node: node, library: library, preferences: preferences, landscape: landscape,
@@ -246,29 +274,40 @@ struct MainView: View {
                     SubscriptionLink(subscription: subscription, library: library, landscape: landscape,
                                      edit: { editor = $0 },
                                      remove: { deletion = LibraryDeletion(id: subscription.id, name: subscription.displayTitle, isGroup: false) })
+                        .listRowBackground(palette.cardSubtleBackgroundColor)
+                        .listRowSeparatorTint(palette.separatorColor)
                 }
             } header: {
                 groupsHeader
             }
             libraryStatus
         }
+        .scrollContentBackground(.hidden)
+        .background(palette.sidebarBackgroundColor.ignoresSafeArea())
+        .themedToolbarBackground(palette.toolbarBackgroundColor)
         .modifier(articleSearch(at: .library, showsDetailBesideList: landscape))
         .navigationTitle("myrss")
         .refreshable { await sync() }
     }
 
     @ViewBuilder private var libraryStatus: some View {
+        let palette = theme.palette
         if library.subscriptions.isEmpty && library.groups.isEmpty && !library.isLoading {
             Text(library.isIncomplete ? "订阅加载失败，请重试。" : "暂无订阅，请添加订阅或导入 OPML。")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondaryTextColor)
+                .listRowBackground(Color.clear)
         }
-        if library.isLoading { ProgressView("正在加载订阅…") }
+        if library.isLoading {
+            ProgressView("正在加载订阅…")
+                .foregroundStyle(palette.secondaryTextColor)
+                .listRowBackground(Color.clear)
+        }
     }
 
     private var groupsHeader: some View {
         let canOrganize = connection.requests.isOnline && !library.isMutating
         return HStack {
-            Text("分组与订阅")
+            Text("分组与订阅").foregroundStyle(theme.palette.secondaryTextColor)
             Spacer()
             Button { editor = .newGroup() } label: {
                 Label("新建分组", systemImage: "folder.badge.plus")
@@ -374,16 +413,17 @@ struct MainView: View {
     }
 
     @ViewBuilder private var messages: some View {
+        let palette = theme.palette
         if hasMessages {
             VStack(alignment: .leading, spacing: 8) {
                 if !connection.requests.isOnline {
                     Text((connection.offlineCache?.pendingMutationCount ?? articles.pendingMutationCount) > 0
                          ? "当前离线，已保存的内容可继续阅读。\((connection.offlineCache?.pendingMutationCount ?? articles.pendingMutationCount)) 条已读或收藏将在联网后同步。"
                          : "当前离线，正在显示已保存的内容。")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(.footnote).foregroundStyle(palette.secondaryTextColor)
                 } else if isSyncingPendingChanges {
                     Text("已恢复联网，正在同步 \(articles.pendingMutationCount) 条变更…")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(.footnote).foregroundStyle(palette.secondaryTextColor)
                 }
                 if let message = library.message {
                     ErrorBanner(message: message, retry: { Task { await library.load() } })
@@ -404,7 +444,8 @@ struct MainView: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.regularMaterial)
+            .background(palette.cardBackgroundColor)
+            .overlay(alignment: .top) { ThemeDivider() }
         }
     }
 
@@ -429,6 +470,7 @@ private struct LibraryScopeLink<Label: View>: View {
 
 private struct LibraryGroupBranch: View {
     @Environment(ConnectionModel.self) private var connection
+    @Environment(\.readerTheme) private var theme
     let node: GroupNode
     let library: LibraryModel
     let preferences: ClientPreferences
@@ -439,6 +481,7 @@ private struct LibraryGroupBranch: View {
     private var canOrganize: Bool { connection.requests.isOnline && !library.isMutating }
 
     var body: some View {
+        let palette = theme.palette
         DisclosureGroup(isExpanded: Binding(get: {
             preferences.isGroupExpanded(node.id)
         }, set: { expanded in
@@ -452,11 +495,17 @@ private struct LibraryGroupBranch: View {
                 SubscriptionLink(subscription: subscription, library: library, landscape: landscape,
                                  edit: edit,
                                  remove: { remove(LibraryDeletion(id: subscription.id, name: subscription.displayTitle, isGroup: false)) })
+                    .listRowBackground(palette.cardSubtleBackgroundColor)
+                    .listRowSeparatorTint(palette.separatorColor)
             }
         } label: {
             LibraryScopeLink(selection: .group(node.id), landscape: landscape) {
-                Label(node.group.name, systemImage: "folder")
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                Label {
+                    Text(node.group.name).foregroundStyle(palette.primaryTextColor)
+                } icon: {
+                    Image(systemName: "folder").foregroundStyle(palette.accentColor)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
                 .contextMenu {
                     if !node.group.managed {
@@ -477,6 +526,8 @@ private struct LibraryGroupBranch: View {
                     }
                 }
         }
+        .listRowBackground(palette.cardSubtleBackgroundColor)
+        .listRowSeparatorTint(palette.separatorColor)
     }
 
     private func deleteGroup() {

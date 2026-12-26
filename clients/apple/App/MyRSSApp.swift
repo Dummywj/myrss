@@ -5,6 +5,7 @@ import SwiftUI
 @main
 struct MyRSSApp: App {
     @State private var connection = ConnectionModel()
+    @State private var preferences = ClientPreferences()
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     @NSApplicationDelegateAdaptor(ReaderTerminationDelegate.self) private var terminationDelegate
@@ -40,14 +41,20 @@ struct MyRSSApp: App {
 
         #if os(macOS)
         Window("设置", id: "myrss-settings") {
-            NavigationStack { MacAppSettingsView() }
-                .environment(connection)
+            MacThemedWindowContainer {
+                NavigationStack { MacAppSettingsView() }
+            }
+            .environment(connection)
+            .environment(preferences)
         }
         .defaultSize(width: 560, height: 560)
         .windowResizability(.contentMinSize)
 
         Window("检查更新", id: "myrss-update") {
-            UpdateView()
+            MacThemedWindowContainer {
+                UpdateView()
+            }
+            .environment(preferences)
         }
         .windowResizability(.contentMinSize)
         #endif
@@ -72,7 +79,10 @@ struct MyRSSApp: App {
     }
 
     private var rootView: some View {
-        RootView().environment(connection).task { await connection.load() }
+        RootView()
+            .environment(connection)
+            .environment(preferences)
+            .task { await connection.load() }
     }
 }
 

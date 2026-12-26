@@ -11,6 +11,7 @@ struct ArticleListView: View {
     let scope: ArticleScope
     @Binding var selection: String?
     @Environment(ConnectionModel.self) private var connection
+    @Environment(\.readerTheme) private var theme
     @State private var coverPrefetch = CoverPrefetch()
     @State private var titleItemWidth: CGFloat = 120
     var showsDetailBesideList = false
@@ -18,6 +19,7 @@ struct ArticleListView: View {
     var searchExpanded: Binding<Bool>?
 
     var body: some View {
+        let palette = theme.palette
         let filter = model.filter
         let rows = filter.scope == scope ? model.articles : []
         let client = connection.client
@@ -25,9 +27,10 @@ struct ArticleListView: View {
                                                count: rows.count, filter: filter,
                                                clientID: client.map(ObjectIdentifier.init))
         let listSelection = nativeSelection
+        let selectedArticleID = listSelection.wrappedValue
         return List(selection: listSelection) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, article in
-                row(article)
+                row(article, isSelected: selectedArticleID == article.id)
                     .onAppear {
                         coverPrefetch.update(coverTrigger, rows: rows, rowIndex: index, client: client)
                         Task { await model.loadMoreIfNeeded(currentID: article.id) }
@@ -45,27 +48,34 @@ struct ArticleListView: View {
                     }
                 if let message = model.stateMessages[article.id] {
                     ErrorBanner(message: message, retry: { Task { await model.retryState(id: article.id) } })
+                        .listRowBackground(palette.listBackgroundColor)
                 }
             }
             if let message = model.message {
                 ErrorBanner(message: message, retry: { Task { await model.retryLoading() } })
+                    .listRowBackground(palette.listBackgroundColor)
             } else if model.hasMore {
                 Group {
                     if model.isLoading && !rows.isEmpty {
-                        HStack { ProgressView(); Text("正在加载旧文章…").foregroundStyle(.secondary) }
+                        HStack { ProgressView(); Text("正在加载旧文章…").foregroundStyle(palette.secondaryTextColor) }
                             .frame(maxWidth: .infinity)
                     } else {
                         Button("加载更多") { Task { await model.loadMore() } }
                             .frame(maxWidth: .infinity)
                     }
                 }
+                    .listRowBackground(palette.listBackgroundColor)
                     .id("\(model.nextCursor ?? "loading-more")-\(rows.count)")
                     .onAppear { Task { await model.loadMore() } }
             } else if rows.isEmpty && model.hasLoaded {
                 ContentUnavailableView(model.emptyMessage, systemImage: "doc.text",
                     description: Text("可以切换筛选，或同步服务端已有的文章。"))
+                    .foregroundStyle(palette.primaryTextColor)
+                    .listRowBackground(palette.listBackgroundColor)
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(palette.listBackgroundColor.ignoresSafeArea())
         .background(ArticleListMouseDown())
         .onGeometryChange(for: CGFloat.self, of: { geometry in
             // Budget the whole title item, including its padding, after reserving space for the controls.
@@ -74,12 +84,14 @@ struct ArticleListView: View {
             titleItemWidth = width
         }
         .navigationTitle(title)
+        .themedToolbarBackground(palette.toolbarBackgroundColor)
         .toolbar(removing: windowToolbarTitle)
         .toolbar {
             if #available(macOS 26.0, *) {
                 ToolbarItem(id: "article-list-title") {
                     Text(title)
                         .font(.headline)
+                        .foregroundStyle(palette.primaryTextColor)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: titleItemWidth - Self.titleLeadingInset, alignment: .leading)
@@ -208,10 +220,11 @@ struct ArticleListView: View {
         }
     }
 
-    @ViewBuilder private func row(_ article: Article) -> some View {
+    @ViewBuilder private func row(_ article: Article, isSelected: Bool) -> some View {
         let sourceTitle = library.subscriptions.first { $0.id == article.subscriptionId }?.displayTitle
         ArticleRow(article: article, sourceTitle: sourceTitle)
             .contentShape(Rectangle())
+            .modifier(ThemedArticleRowModifier(isSelected: isSelected))
             .tag(article.id)
             .background(ArticleMouseDownTarget { commandClick in
                 guard model.filter.scope == scope, model.containsArticleInCurrentList(article.id) else { return }
@@ -243,10 +256,13 @@ struct ArticleListView: View {
 }
 
 /// Native table selection highlights on mouse-down, but SwiftUI defers updating
-/// its binding while AppKit tracks the press. Handle plain presses before tracking.
+/// its binding while AppKit tracks the press. Handle plain presses before tracking,
+/// and suppress AppKit's cold gray/blue selection highlight so themed row backgrounds own selection.
 private struct ArticleListMouseDown: NSViewRepresentable {
     func makeNSView(context: Context) -> Monitor { Monitor() }
-    func updateNSView(_ view: Monitor, context: Context) {}
+    func updateNSView(_ view: Monitor, context: Context) {
+        view.styleEnclosingTable()
+    }
 
     final class Monitor: NSView {
         private var monitor: Any?
@@ -258,9 +274,21 @@ private struct ArticleListMouseDown: NSViewRepresentable {
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
             guard window != nil else { return }
+            styleEnclosingTable()
+            DispatchQueue.main.async { [weak self] in self?.styleEnclosingTable() }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
                 self?.selectArticle(for: event) == true ? nil : event
             }
+        }
+
+        override func layout() {
+            super.layout()
+            styleEnclosingTable()
+        }
+
+        func styleEnclosingTable() {
+            guard let root = window?.contentView else { return }
+            MacWindowThemeBridge.styleTables(in: root)
         }
 
         private func selectArticle(for event: NSEvent) -> Bool {
@@ -315,14 +343,49 @@ private struct ArticleMouseDownTarget: NSViewRepresentable {
 }
 
 
+private struct ThemedArticleRowModifier: ViewModifier {
+    @Environment(\.readerTheme) private var theme
+    let isSelected: Bool
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        let palette = theme.palette
+        let fill: Color = if isSelected {
+            palette.listSelectionColor
+        } else if isHovered {
+            palette.rowHoverColor
+        } else {
+            .clear
+        }
+        content
+            .onHover { isHovered = $0 }
+            .listRowSeparator(.hidden)
+            .listRowBackground(
+                ZStack(alignment: .bottom) {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(fill)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                    if !isSelected {
+                        palette.separatorColor.opacity(0.65)
+                            .frame(height: 1)
+                            .padding(.horizontal, 12)
+                    }
+                }
+            )
+    }
+}
+
 private struct ArticleRow: View {
     let article: Article
     let sourceTitle: String?
     @Environment(ConnectionModel.self) private var connection
+    @Environment(\.readerTheme) private var theme
     @State private var coverImage: (url: String, image: CGImage)?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        let palette = theme.palette
         Group {
             if ArticlePresentation.isVideo(article), ArticlePresentation.coverURL(for: article) != nil {
                 GeometryReader { viewport in
@@ -330,7 +393,7 @@ private struct ArticleRow: View {
                         cover.frame(width: max(80, (viewport.size.width - 12) / 2), height: 104)
                             .clipShape(RoundedRectangle(cornerRadius: Theme.coverRadius, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: Theme.coverRadius, style: .continuous)
-                                .strokeBorder(.primary.opacity(0.08)))
+                                .strokeBorder(palette.separatorColor.opacity(0.8)))
                         rowText.frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -341,7 +404,7 @@ private struct ArticleRow: View {
                         cover.frame(width: 96, height: 72)
                             .clipShape(RoundedRectangle(cornerRadius: Theme.coverRadius, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: Theme.coverRadius, style: .continuous)
-                                .strokeBorder(.primary.opacity(0.08)))
+                                .strokeBorder(palette.separatorColor.opacity(0.8)))
                     }
                     rowText
                 }
@@ -352,19 +415,20 @@ private struct ArticleRow: View {
     }
 
     private var rowText: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let palette = theme.palette
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Circle().fill(article.isRead ? Color.clear : Color.accentColor).frame(width: 7, height: 7)
+                Circle().fill(article.isRead ? Color.clear : palette.accentColor).frame(width: 7, height: 7)
                     .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
                     .accessibilityLabel(article.isRead ? "已读" : "未读")
                 Text(displayTitle.isEmpty ? "无标题" : displayTitle)
                     .font(rowFont.weight(article.isRead ? .regular : .semibold))
-                    .foregroundStyle(article.isRead ? .secondary : .primary)
+                    .foregroundStyle(article.isRead ? palette.secondaryTextColor : palette.primaryTextColor)
                     .lineLimit(2)
             }
             let summary = ArticlePresentation.displaySummary(for: article, showTranslation: true)
             if !ArticlePresentation.isVideo(article), !summary.isEmpty {
-                Text(summary).font(.callout).foregroundStyle(.secondary.opacity(article.isRead ? 0.75 : 1))
+                Text(summary).font(.callout).foregroundStyle(palette.secondaryTextColor.opacity(article.isRead ? 0.78 : 1))
                     .lineLimit(2).padding(.leading, 13)
             }
             HStack(spacing: 6) {
@@ -373,12 +437,12 @@ private struct ArticleRow: View {
                 }
                 if let badge = ArticlePresentation.typeBadge(for: article) { TypeBadge(text: badge) }
                 if article.isStarred {
-                    Image(systemName: "star.fill").foregroundStyle(.orange).fixedSize().accessibilityLabel("已收藏")
+                    Image(systemName: "star.fill").foregroundStyle(palette.starredColor).fixedSize().accessibilityLabel("已收藏")
                 }
                 Spacer(minLength: 8)
-                ArticleDate(article: article, style: .compact).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
+                ArticleDate(article: article, style: .compact).foregroundStyle(palette.tertiaryTextColor).lineLimit(1).fixedSize()
             }
-            .font(.caption).foregroundStyle(.secondary).padding(.leading, 13)
+            .font(.caption).foregroundStyle(palette.secondaryTextColor).padding(.leading, 13)
         }
     }
 
@@ -391,7 +455,7 @@ private struct ArticleRow: View {
                     ?? (coverImage?.url == thumbnailURL ? coverImage?.image : nil) {
                     Image(decorative: image, scale: 1).resizable().scaledToFill()
                 }
-                else { Color.secondary.opacity(0.1) }
+                else { theme.palette.controlBackgroundColor }
             }
             .task(id: thumbnailURL) {
                 let cache = ArticleCoverCache.shared

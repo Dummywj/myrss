@@ -10,10 +10,12 @@ struct ArticleListView: View {
     let beginSearch: () -> Void
     @Binding var selection: String?
     @Environment(ConnectionModel.self) private var connection
+    @Environment(\.readerTheme) private var theme
     @State private var coverPrefetchPosition: ArticleCoverPrefetchPosition?
     var showsDetailBesideList = false
 
     var body: some View {
+        let palette = theme.palette
         let filter = model.filter
         let rows = filter.scope == scope ? model.articles : []
         let coverStart = coverPrefetchPosition?.startIndex(for: filter, firstID: rows.first?.id) ?? 0
@@ -43,29 +45,40 @@ struct ArticleListView: View {
                     }
                 if let message = model.stateMessages[article.id] {
                     ErrorBanner(message: message, retry: { Task { await model.retryState(id: article.id) } })
+                        .listRowBackground(palette.listBackgroundColor)
                 }
             }
             if filter.scope != scope || (rows.isEmpty && model.isLoading) {
-                ProgressView("正在加载文章…").frame(maxWidth: .infinity)
+                ProgressView("正在加载文章…")
+                    .foregroundStyle(palette.secondaryTextColor)
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
             } else if let message = model.message {
                 ErrorBanner(message: message, retry: { Task { await model.retryLoading() } })
+                    .listRowBackground(Color.clear)
             } else if model.hasMore {
                 Group {
                     if model.isLoading && !rows.isEmpty {
-                        HStack { ProgressView(); Text("正在加载旧文章…").foregroundStyle(.secondary) }
+                        HStack { ProgressView(); Text("正在加载旧文章…").foregroundStyle(palette.secondaryTextColor) }
                             .frame(maxWidth: .infinity)
                     } else {
                         Button("加载更多") { Task { await loadMore(for: filter) } }
                             .frame(maxWidth: .infinity)
                     }
                 }
+                    .listRowBackground(Color.clear)
                     .id("\(model.nextCursor ?? "loading-more")-\(rows.count)")
                     .onAppear { Task { await loadMore(for: filter) } }
             } else if rows.isEmpty && model.hasLoaded {
                 ContentUnavailableView(model.emptyMessage, systemImage: "doc.text",
                     description: Text("可以切换筛选，或同步服务端已有的文章。"))
+                    .foregroundStyle(palette.primaryTextColor)
+                    .listRowBackground(Color.clear)
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(palette.sidebarBackgroundColor.ignoresSafeArea())
+        .themedToolbarBackground(palette.toolbarBackgroundColor)
         .navigationTitle(title)
         .toolbar {
             ToolbarItem {
@@ -124,6 +137,7 @@ struct ArticleListView: View {
     }
 
     @ViewBuilder private func row(_ article: Article) -> some View {
+        let palette = theme.palette
         let sourceTitle = library.subscriptions.first { $0.id == article.subscriptionId }?.displayTitle
         if showsDetailBesideList {
             Button { selection = article.id } label: {
@@ -131,11 +145,14 @@ struct ArticleListView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .listRowBackground(selection == article.id ? Color.accentColor.opacity(0.14) : nil)
+            .listRowBackground(selection == article.id ? palette.listSelectionColor : palette.listBackgroundColor)
+            .listRowSeparatorTint(palette.separatorColor)
         } else {
             NavigationLink(value: MobileRoute.article(article.id)) {
                 ArticleRow(article: article, sourceTitle: sourceTitle)
             }
+            .listRowBackground(palette.listBackgroundColor)
+            .listRowSeparatorTint(palette.separatorColor)
         }
     }
 
@@ -164,6 +181,7 @@ private struct ArticleRow: View {
     let article: Article
     let sourceTitle: String?
     @Environment(ConnectionModel.self) private var connection
+    @Environment(\.readerTheme) private var theme
     @State private var coverImage: (url: String, image: CGImage)?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -183,19 +201,20 @@ private struct ArticleRow: View {
     }
 
     private var rowText: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let palette = theme.palette
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Circle().fill(article.isRead ? Color.clear : Color.accentColor).frame(width: 7, height: 7)
+                Circle().fill(article.isRead ? Color.clear : palette.accentColor).frame(width: 7, height: 7)
                     .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
                     .accessibilityLabel(article.isRead ? "已读" : "未读")
                 Text(displayTitle.isEmpty ? "无标题" : displayTitle)
                     .font(rowFont.weight(article.isRead ? .regular : .semibold))
-                    .foregroundStyle(article.isRead ? .secondary : .primary)
+                    .foregroundStyle(article.isRead ? palette.secondaryTextColor : palette.primaryTextColor)
                     .lineLimit(2)
             }
             let summary = ArticlePresentation.displaySummary(for: article, showTranslation: true)
             if !ArticlePresentation.isVideo(article), !summary.isEmpty {
-                Text(summary).font(.callout).foregroundStyle(.secondary.opacity(article.isRead ? 0.75 : 1))
+                Text(summary).font(.callout).foregroundStyle(palette.secondaryTextColor.opacity(article.isRead ? 0.78 : 1))
                     .lineLimit(2).padding(.leading, 13)
             }
             HStack(spacing: 6) {
@@ -204,12 +223,12 @@ private struct ArticleRow: View {
                 }
                 if let badge = ArticlePresentation.typeBadge(for: article) { TypeBadge(text: badge) }
                 if article.isStarred {
-                    Image(systemName: "star.fill").foregroundStyle(.orange).fixedSize().accessibilityLabel("已收藏")
+                    Image(systemName: "star.fill").foregroundStyle(palette.starredColor).fixedSize().accessibilityLabel("已收藏")
                 }
                 Spacer(minLength: 8)
-                ArticleDate(article: article, style: .compact).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
+                ArticleDate(article: article, style: .compact).foregroundStyle(palette.tertiaryTextColor).lineLimit(1).fixedSize()
             }
-            .font(.caption).foregroundStyle(.secondary).padding(.leading, 13)
+            .font(.caption).foregroundStyle(palette.secondaryTextColor).padding(.leading, 13)
         }
     }
 
@@ -222,7 +241,7 @@ private struct ArticleRow: View {
                     ?? (coverImage?.url == thumbnailURL ? coverImage?.image : nil) {
                     Image(uiImage: UIImage(cgImage: image)).resizable().scaledToFill()
                 }
-                else { Color.secondary.opacity(0.1) }
+                else { theme.palette.controlBackgroundColor }
             }
             .task(id: thumbnailURL) {
                 let cache = ArticleCoverCache.shared

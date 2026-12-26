@@ -103,7 +103,9 @@ extension ReadingPositionSyncTests {
         let model = ArticlesModel(client: fixture.client)
         let sent = position(0.4, at: RFC3339.parse("2027-01-15T08:00:00Z")!)
         model.recordReadingPosition(sent, for: "a1")
-        try await Task.sleep(for: .milliseconds(600))
+        await waitForArticleRequest(timeout: .seconds(2)) {
+            fixture.requests.contains { $0.httpMethod == "PUT" && $0.url?.path == "/api/v1/articles/a1/reading-position" }
+        }
         #expect(fixture.requests.contains { $0.httpMethod == "PUT" && $0.url?.path == "/api/v1/articles/a1/reading-position" })
     }
 }

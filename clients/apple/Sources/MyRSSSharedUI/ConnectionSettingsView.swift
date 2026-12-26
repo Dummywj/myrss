@@ -3,6 +3,7 @@ import SwiftUI
 
 public struct ConnectionSettingsView: View {
     @Environment(ConnectionModel.self) private var connection
+    @Environment(\.readerTheme) private var theme
     @State private var serverURL = ""
     @State private var token = ""
     @State private var testResult: ConnectionState?
@@ -12,6 +13,7 @@ public struct ConnectionSettingsView: View {
     public init() {}
 
     public var body: some View {
+        let palette = theme.palette
         Form {
             Section {
                 TextField("服务地址", text: $serverURL, prompt: Text("https://local.xinsuanzhiqing.com/myrss"))
@@ -27,6 +29,7 @@ public struct ConnectionSettingsView: View {
             } footer: {
                 Text("填写服务端根地址，无需包含 /api/v1。非本机地址必须使用 HTTPS；通过 SSH 隧道调试时可使用 http://127.0.0.1:8000。")
             }
+            .listRowBackground(palette.cardBackgroundColor)
 
             Section {
                 SecureField(
@@ -51,6 +54,7 @@ public struct ConnectionSettingsView: View {
                 Text("令牌由服务端管理员提供，仅保存在本机钥匙串中。")
                 #endif
             }
+            .listRowBackground(palette.cardBackgroundColor)
 
             Section {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -64,7 +68,7 @@ public struct ConnectionSettingsView: View {
                     }
                     .disabled(!connection.requests.isOnline || connection.requests.remainingSeconds > 0)
                     if connection.requests.remainingSeconds > 0 {
-                        Text("\(connection.requests.remainingSeconds) 秒后可重试").foregroundStyle(.secondary)
+                        Text("\(connection.requests.remainingSeconds) 秒后可重试").foregroundStyle(palette.secondaryTextColor)
                     }
                 }
                 if isWorking || connection.isAccessingCredentials {
@@ -80,8 +84,12 @@ public struct ConnectionSettingsView: View {
                     ConnectionStatusLabel(state: connection.state, prefix: "当前状态：")
                 }
             }
+            .listRowBackground(palette.cardBackgroundColor)
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(palette.windowBackgroundColor)
+        .themedToolbarBackground(palette.toolbarBackgroundColor)
         .disabled(connection.isAccessingCredentials)
         .navigationTitle("连接设置")
         .onAppear { serverURL = connection.endpoint?.displayString ?? serverURL }

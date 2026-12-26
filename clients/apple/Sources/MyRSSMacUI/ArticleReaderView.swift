@@ -102,15 +102,17 @@ struct ArticleReaderView: View {
     }
 
     var body: some View {
+        let palette = theme.palette
         Group {
             HStack(spacing: 0) {
                 reader.readerAppearance(theme, size: preferences.readerFontSize).frame(maxWidth: .infinity)
                 if chatPresented {
-                    Divider()
+                    ThemeDivider(axis: .vertical)
                     chatPanel.frame(width: 360)
                 }
             }
         }
+        .themedToolbarBackground(palette.toolbarBackgroundColor)
         .overlay(alignment: .topTrailing) {
             MacShareAnchor(view: shareAnchor).frame(width: 1, height: 1).allowsHitTesting(false)
         }
@@ -131,7 +133,10 @@ struct ArticleReaderView: View {
                     MainToolbarLabel("显示设置", systemImage: "textformat.size")
                 }
                 .popover(isPresented: $appearancePresented) {
-                    ReaderAppearanceControls(preferences, systemDark: colorScheme == .dark).frame(width: 360)
+                    ReaderAppearanceControls(preferences, systemDark: colorScheme == .dark)
+                        .frame(width: 360)
+                        .presentationBackground(palette.cardSubtleBackgroundColor)
+                        .preferredColorScheme(preferences.preferredColorScheme)
                 }
             }
             ToolbarItem {
@@ -223,11 +228,11 @@ struct ArticleReaderView: View {
             if model.article?.publishedAt != nil {
                 publicationDate
                     .padding(.horizontal, Theme.readerInset).padding(.vertical, 8)
-                    .background(Color(hex: theme.background))
-                    .overlay(alignment: .top) { Divider().opacity(0.5) }
+                    .background(theme.palette.readerBackgroundColor)
+                    .overlay(alignment: .top) { ThemeDivider(opacity: 0.75) }
             }
         }
-        .background(Color(hex: theme.background))
+        .background(theme.palette.readerBackgroundColor)
         .navigationTitle("阅读")
         .onChange(of: scenePhase) { _, phase in
             ReaderWebHost.shared.sceneChanged(active: phase == .active, background: phase == .background)
@@ -327,13 +332,14 @@ struct ArticleReaderView: View {
     private var nonWebReader: some View {
         let find = plainFind
         let active = min(plainFindIndex, find.total)
+        let palette = theme.palette
         return ScrollView {
             VStack(alignment: .leading, spacing: introduction == nil ? 24 : 16) {
                 headerContent
                 if model.message != nil || model.stateMessage != nil { errors }
                 if let introduction {
-                    Divider()
-                    Text(introduction.title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    ThemeDivider()
+                    Text(introduction.title).font(.subheadline.weight(.semibold)).foregroundStyle(palette.secondaryTextColor)
                     if !plainBody.isEmpty {
                         find.highlight(plainBody, section: 1, active: active)
                             .font(.system(size: preferences.readerFontSize)).lineSpacing(5).textSelection(.enabled)
@@ -343,8 +349,8 @@ struct ArticleReaderView: View {
                 } else if model.detail != nil {
                     if !plainLead.isEmpty {
                         find.highlight(plainLead, section: 0, active: active)
-                            .font(.system(size: preferences.readerFontSize * 0.98)).foregroundStyle(.secondary).lineSpacing(5).textSelection(.enabled)
-                        Divider()
+                            .font(.system(size: preferences.readerFontSize * 0.98)).foregroundStyle(palette.secondaryTextColor).lineSpacing(5).textSelection(.enabled)
+                        ThemeDivider()
                     }
                     if !plainBody.isEmpty {
                         find.highlight(plainBody, section: 1, active: active)
@@ -428,6 +434,7 @@ struct ArticleReaderView: View {
     }
 
     @ViewBuilder private var shareStatus: some View {
+        let palette = theme.palette
         if shareTask != nil || shareFeedback != nil {
             HStack(spacing: 8) {
                 if shareTask != nil {
@@ -438,8 +445,10 @@ struct ArticleReaderView: View {
                 }
             }
             .font(.caption)
+            .foregroundStyle(palette.primaryTextColor)
             .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(.regularMaterial, in: Capsule())
+            .background(palette.cardBackgroundColor, in: Capsule())
+            .overlay(Capsule().strokeBorder(palette.separatorColor))
             .allowsHitTesting(false)
         }
     }
@@ -497,9 +506,12 @@ struct ArticleReaderView: View {
 
     private var compactBar: some View {
         let shown = compactBarVisible
+        let palette = theme.palette
         return HStack(spacing: 14) {
             Text(model.article.map(title) ?? "")
-                .font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.tail)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.primaryTextColor)
+                .lineLimit(1).truncationMode(.tail)
                 .opacity(chrome.showsTitle ? 1 : 0)
             Spacer(minLength: 8)
             // The full row lives under the meta line; the bar repeats it icon-only once that has scrolled away.
@@ -509,10 +521,11 @@ struct ArticleReaderView: View {
             }
         }
         .buttonStyle(.borderless).controlSize(.small)
+        .foregroundStyle(palette.secondaryTextColor)
         .padding(.horizontal, Theme.readerInset)
         .frame(height: Self.barHeight)
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider().opacity(chrome.showsTitle ? 0.6 : 0) }
+        .background(palette.toolbarBackgroundColor.opacity(0.96))
+        .overlay(alignment: .bottom) { ThemeDivider(opacity: chrome.showsTitle ? 0.9 : 0) }
         .offset(y: shown ? 0 : -Self.barHeight)
         .opacity(shown ? 1 : 0)
         .animation(chromeAnimation, value: shown)
@@ -557,7 +570,7 @@ struct ArticleReaderView: View {
     @ViewBuilder private var publicationDate: some View {
         if let article = model.article, article.publishedAt != nil {
             ArticleDate(article: article)
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(theme.palette.tertiaryTextColor)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }

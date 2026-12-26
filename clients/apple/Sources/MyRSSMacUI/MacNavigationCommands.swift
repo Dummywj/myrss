@@ -15,8 +15,12 @@ public struct MacNavigationActions {
     }
 }
 
+struct MacArticleSearchAction {
+    let perform: () -> Void
+}
+
 extension FocusedValues {
-    @Entry var macArticleSearch: (() -> Void)?
+    @Entry var macArticleSearch: MacArticleSearchAction?
     @Entry var macNavigationActions: MacNavigationActions?
 }
 
@@ -28,10 +32,10 @@ public struct MacNavigationCommands: Commands {
 
     public var body: some Commands {
         CommandGroup(after: .pasteboard) {
-            Button("搜索文章…") { search?() }
+            Button("搜索文章…") { search?.perform() }
                 .keyboardShortcut("k", modifiers: .command)
                 .disabled(search == nil)
-            Button("全局文章搜索…") { search?() }
+            Button("全局文章搜索…") { search?.perform() }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(search == nil)
         }

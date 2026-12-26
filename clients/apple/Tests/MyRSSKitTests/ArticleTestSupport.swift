@@ -60,8 +60,11 @@ final class ArticleStubURLProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        let id = request.value(forHTTPHeaderField: "X-Article-Test")!
-        let handler = Self.lock.withLock { Self.handlers[id]! }
+        guard let id = request.value(forHTTPHeaderField: "X-Article-Test"),
+              let handler = Self.lock.withLock({ Self.handlers[id] }) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+            return
+        }
         var captured = request
         if captured.httpBody == nil, let stream = request.httpBodyStream { captured.httpBody = Data(reading: stream) }
         Self.lock.withLock { Self.recorded[id, default: []].append(captured) }

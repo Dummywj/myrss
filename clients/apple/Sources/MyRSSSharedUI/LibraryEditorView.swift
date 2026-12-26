@@ -10,6 +10,7 @@ package struct LibraryEditorView: View {
     }
     @Environment(\.dismiss) private var dismiss
     @Environment(ConnectionModel.self) private var connection
+    @Environment(\.readerTheme) private var theme
     let request: LibraryEditor
     let library: LibraryModel
     let jobs: JobsModel
@@ -21,6 +22,7 @@ package struct LibraryEditorView: View {
     @State private var createdGroupId: String?
 
     package var body: some View {
+        let palette = theme.palette
         NavigationStack {
             Form {
                 if isSubscription {
@@ -34,7 +36,7 @@ package struct LibraryEditorView: View {
                     if isManagedSubscription {
                         Text("系统托管订阅固定在默认分组")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.secondaryTextColor)
                     }
                     if case .subscription = request { Toggle("暂停自动刷新", isOn: $paused) }
                 } else {
@@ -48,6 +50,9 @@ package struct LibraryEditorView: View {
                 if library.isMutating { ProgressView("正在保存…") }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .background(palette.windowBackgroundColor)
+            .themedToolbarBackground(palette.toolbarBackgroundColor)
             .navigationTitle(title)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }

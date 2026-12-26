@@ -53,6 +53,7 @@ package struct ReaderHeaderView: View {
         }
     }
 
+    @Environment(\.readerTheme) private var theme
     package let model: Model
     package let layout: ReaderLayout
     package let titleSize: Double
@@ -62,7 +63,6 @@ package struct ReaderHeaderView: View {
     package var onOpen: () -> Void = {}
     package var onTranslate: () -> Void = {}
     #if os(iOS)
-    @Environment(\.readerTheme) private var theme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #endif
 
@@ -89,10 +89,12 @@ package struct ReaderHeaderView: View {
     }
 
     package var body: some View {
+        let palette = theme.palette
         VStack(alignment: .leading, spacing: 10) {
             #if os(macOS)
             Text(displayTitle)
                 .font(.system(size: titleSize * 1.04, weight: .bold)).lineSpacing(3)
+                .foregroundStyle(palette.primaryTextColor)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -104,8 +106,9 @@ package struct ReaderHeaderView: View {
                 lineSpacing: 3,
                 lineLimit: 0,
                 lineBreakMode: .byWordWrapping,
-                colorHex: theme.ink,
-                colorAlpha: 1,
+                colorHex: palette.primaryText,
+                tintHex: palette.accent,
+                isDark: palette.colorScheme == .dark,
                 expandsHorizontally: true,
                 dynamicTypeSize: dynamicTypeSize,
                 accessibilityIdentifier: "readerHeaderTitle"
@@ -119,14 +122,14 @@ package struct ReaderHeaderView: View {
                     #endif
                 if let badge = model.badge { TypeBadge(text: badge).layoutPriority(1) }
             }
-            .font(.footnote).foregroundStyle(.secondary)
+            .font(.footnote).foregroundStyle(palette.secondaryTextColor)
             .frame(maxWidth: .infinity, alignment: .leading)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 18) { buttons }
                 VStack(alignment: .leading, spacing: 10) { buttons }
             }
             .buttonStyle(.plain).labelStyle(.titleAndIcon)
-            .font(.caption).foregroundStyle(.secondary)
+            .font(.caption).foregroundStyle(palette.secondaryTextColor)
         }
         .frame(width: layout.width, alignment: .leading)
         .padding(.leading, layout.leading)
@@ -142,14 +145,16 @@ package struct ReaderHeaderView: View {
         }
         #else
         if !displayByline.isEmpty {
+            let palette = theme.palette
             SelectableHeaderText(
                 text: displayByline,
                 font: .textStyle(.footnote),
                 lineSpacing: 0,
                 lineLimit: translationModel != nil ? 1 : 2,
                 lineBreakMode: translationModel != nil ? .byTruncatingMiddle : .byTruncatingTail,
-                colorHex: theme.ink,
-                colorAlpha: 0.64,
+                colorHex: palette.secondaryText,
+                tintHex: palette.accent,
+                isDark: palette.colorScheme == .dark,
                 expandsHorizontally: false,
                 dynamicTypeSize: dynamicTypeSize,
                 accessibilityIdentifier: "readerHeaderByline"
@@ -209,7 +214,8 @@ package final class SelectableHeaderTextView: UITextView {
         let lineLimit: Int
         let lineBreakMode: NSLineBreakMode
         let colorHex: String
-        let colorAlpha: CGFloat
+        let tintHex: String
+        let isDark: Bool
         let contentSizeCategory: UIContentSizeCategory
         let accessibilityIdentifier: String
     }
@@ -264,7 +270,9 @@ package final class SelectableHeaderTextView: UITextView {
         // keep word wrapping on the paragraph and let textContainer enforce multi-line limits.
         paragraph.lineBreakMode = configuration.lineLimit == 1 ? configuration.lineBreakMode : .byWordWrapping
 
-        let resolvedColor = UIColor(Color(hex: configuration.colorHex)).withAlphaComponent(configuration.colorAlpha)
+        let resolvedColor = UIColor(Color(hex: configuration.colorHex))
+        tintColor = UIColor(Color(hex: configuration.tintHex))
+        overrideUserInterfaceStyle = configuration.isDark ? .dark : .light
         attributedText = NSAttributedString(string: configuration.text, attributes: [
             .font: resolvedFont,
             .foregroundColor: resolvedColor,
@@ -284,7 +292,8 @@ package final class SelectableHeaderTextView: UITextView {
             lineLimit: current.lineLimit,
             lineBreakMode: current.lineBreakMode,
             colorHex: current.colorHex,
-            colorAlpha: current.colorAlpha,
+            tintHex: current.tintHex,
+            isDark: current.isDark,
             contentSizeCategory: traitCollection.preferredContentSizeCategory,
             accessibilityIdentifier: current.accessibilityIdentifier
         )
@@ -299,7 +308,8 @@ private struct SelectableHeaderText: UIViewRepresentable {
     let lineLimit: Int
     let lineBreakMode: NSLineBreakMode
     let colorHex: String
-    let colorAlpha: CGFloat
+    let tintHex: String
+    let isDark: Bool
     let expandsHorizontally: Bool
     let dynamicTypeSize: DynamicTypeSize
     let accessibilityIdentifier: String
@@ -340,7 +350,8 @@ private struct SelectableHeaderText: UIViewRepresentable {
             lineLimit: lineLimit,
             lineBreakMode: lineBreakMode,
             colorHex: colorHex,
-            colorAlpha: colorAlpha,
+            tintHex: tintHex,
+            isDark: isDark,
             contentSizeCategory: view.traitCollection.preferredContentSizeCategory,
             accessibilityIdentifier: accessibilityIdentifier
         )

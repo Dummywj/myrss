@@ -1,8 +1,10 @@
 import AppKit
 import MyRSSKit
+import MyRSSSharedUI
 import SwiftUI
 
 struct MacArticleSearchField: NSViewRepresentable {
+    @Environment(\.readerTheme) private var theme
     let model: ArticleSearchModel
     let focusRequest: Int
     let close: () -> Void
@@ -15,12 +17,15 @@ struct MacArticleSearchField: NSViewRepresentable {
         field.target = field
         field.action = #selector(Field.performSearchAction)
         field.sendsWholeSearchString = true
+        field.textColor = NSColor.myrssHex(theme.palette.primaryText)
         return field
     }
 
     func updateNSView(_ field: Field, context: Context) {
         field.model = model
         field.close = close
+        let textColor = NSColor.myrssHex(theme.palette.primaryText)
+        if field.textColor != textColor { field.textColor = textColor }
         if !field.hasMarkedText, field.inputText != model.query {
             field.stringValue = model.query
             (field.currentEditor() as? NSTextView)?.string = model.query

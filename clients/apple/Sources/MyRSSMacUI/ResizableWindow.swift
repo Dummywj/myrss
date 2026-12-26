@@ -1,4 +1,5 @@
 import AppKit
+import MyRSSKit
 import MyRSSSharedUI
 import SwiftUI
 
@@ -188,12 +189,17 @@ extension View {
 }
 
 public struct MacAppSettingsView: View {
+    @Environment(\.readerTheme) private var theme
+
     public init() {}
 
     public var body: some View {
+        let palette = theme.palette
         AppSettingsView(timezoneSheetModifier: ResizableForm(
             minimum: CGSize(width: 360, height: 300), ideal: CGSize(width: 480, height: 460)
         ))
         .resizableForm(minimum: CGSize(width: 480, height: 320), ideal: CGSize(width: 560, height: 560))
+        .background(palette.windowBackgroundColor.ignoresSafeArea())
+        .themedToolbarBackground(palette.toolbarBackgroundColor)
     }
 }

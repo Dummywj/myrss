@@ -3,8 +3,23 @@ import Foundation
 /// Horizontal geometry of the reading column, mirroring the stylesheet in `ArticleHTML.document` so the
 /// native header lines up with the web view's text. Values are CSS pixels, which equal points here.
 public struct ReaderLayout: Equatable, Sendable {
+    public static let minFontSize: Double = 14
+    public static let maxFontSize: Double = 26
+    public static let defaultFontSize: Double = 17
+    public static let fontSizeStep: Double = 0.5
+
     public static func clamp(_ size: Double) -> Double {
-        size.isFinite ? min(26, max(14, size)) : 17
+        guard size.isFinite else { return defaultFontSize }
+        let clamped = min(maxFontSize, max(minFontSize, size))
+        return (clamped / fontSizeStep).rounded() * fontSizeStep
+    }
+
+    public static func formattedFontSize(_ size: Double) -> String {
+        let normalized = clamp(size)
+        if normalized.truncatingRemainder(dividingBy: 1) == 0 {
+            return "\(Int(normalized)) pt"
+        }
+        return String(format: "%.1f pt", normalized)
     }
 
     public static func titleSize(fontSize: Double, base: Double = 24) -> Double {

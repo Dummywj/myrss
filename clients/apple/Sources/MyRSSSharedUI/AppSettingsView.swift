@@ -3,8 +3,14 @@ import SwiftUI
 
 public struct AppSettingsView<TimezoneSheetModifier: ViewModifier>: View {
     @Environment(ConnectionModel.self) private var connection
+    @Environment(ClientPreferences.self) private var injectedPreferences: ClientPreferences?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.readerTheme) private var theme
+    @State private var fallbackPreferences = ClientPreferences()
 
     private let timezoneSheetModifier: TimezoneSheetModifier
+
+    private var preferences: ClientPreferences { injectedPreferences ?? fallbackPreferences }
 
     public init() where TimezoneSheetModifier == EmptyModifier {
         self.init(timezoneSheetModifier: EmptyModifier())
@@ -15,7 +21,10 @@ public struct AppSettingsView<TimezoneSheetModifier: ViewModifier>: View {
     }
 
     public var body: some View {
+        let palette = theme.palette
         TabView {
+            AppearanceSettingsView(preferences: preferences, systemDark: colorScheme == .dark)
+                .tabItem { Label("外观", systemImage: "paintpalette") }
             ConnectionSettingsView()
                 .tabItem { Label("连接", systemImage: "network") }
             SwiftUI.Group {
@@ -25,18 +34,43 @@ public struct AppSettingsView<TimezoneSheetModifier: ViewModifier>: View {
                 } else {
                     ContentUnavailableView("请先设置连接", systemImage: "network",
                         description: Text("保存服务地址和令牌后可设置自动刷新。"))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(palette.windowBackgroundColor)
                 }
             }
             .tabItem { Label("调度", systemImage: "clock") }
             StorageSettingsView()
                 .tabItem { Label("存储", systemImage: "internaldrive") }
         }
+        .background(palette.windowBackgroundColor)
+        .themedToolbarBackground(palette.toolbarBackgroundColor)
         .navigationTitle("设置")
+    }
+}
+
+private struct AppearanceSettingsView: View {
+    @Environment(\.readerTheme) private var theme
+    let preferences: ClientPreferences
+    let systemDark: Bool
+
+    var body: some View {
+        let palette = theme.palette
+        Form {
+            Section("主题与阅读字号") {
+                ReaderAppearanceControls(preferences, systemDark: systemDark)
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
+            .listRowBackground(palette.cardBackgroundColor)
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(palette.windowBackgroundColor)
     }
 }
 
 private struct StorageSettingsView: View {
     @Environment(ConnectionModel.self) private var connection
+    @Environment(\.readerTheme) private var theme
     @State private var showingClear = false
 
     private var manager: OfflineCacheManager? { connection.offlineCache }
@@ -53,6 +87,7 @@ private struct StorageSettingsView: View {
         return formatter.string(from: date)
     }
     var body: some View {
+        let palette = theme.palette
         if let manager {
             @Bindable var manager = manager
             Form {
@@ -73,17 +108,22 @@ private struct StorageSettingsView: View {
                         Text("待同步：\(manager.pendingMutationCount) 条已读或收藏")
                     }
                 }
+                .listRowBackground(palette.cardBackgroundColor)
                 Section {
                     Toggle("自动预缓存最新 100 篇", isOn: $manager.autoPrecacheEnabled)
                 } footer: { Text("在后台保存最新文章，超出的较早文章会自动清理。") }
+                .listRowBackground(palette.cardBackgroundColor)
                 Section {
                     Button("立即缓存") { Task { await manager.syncNow() } }
                         .disabled(manager.isSyncing || !manager.client.requests.canRequest)
                     Button("清空缓存", role: .destructive) { showingClear = true }
                         .disabled(manager.cachedArticleCount == 0 && manager.totalBytes == 0)
                 }
+                .listRowBackground(palette.cardBackgroundColor)
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .background(palette.windowBackgroundColor)
             .task { await manager.refreshStats() }
             .confirmationDialog("清空离线缓存？", isPresented: $showingClear) {
                 Button("取消", role: .cancel) {}
@@ -93,11 +133,14 @@ private struct StorageSettingsView: View {
             }
         } else {
             ContentUnavailableView("请先设置连接", systemImage: "network", description: Text("保存服务地址和令牌后可管理离线缓存。"))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(palette.windowBackgroundColor)
         }
     }
 }
 
 private struct ScheduleSettingsView<TimezoneSheetModifier: ViewModifier>: View {
+    @Environment(\.readerTheme) private var theme
     @State private var model: SettingsModel
     @State private var showTimezones = false
 
@@ -113,6 +156,7 @@ private struct ScheduleSettingsView<TimezoneSheetModifier: ViewModifier>: View {
 
     var body: some View {
         @Bindable var draft = model
+        let palette = theme.palette
         Form {
             Section {
                 Toggle("每日自动刷新", isOn: $draft.refreshEnabled)
@@ -135,6 +179,7 @@ private struct ScheduleSettingsView<TimezoneSheetModifier: ViewModifier>: View {
                 Text("服务端按每日时间自动采集文章；客户端同步服务端已有的数据。暂停的订阅不参与自动采集。时区最终以服务端校验为准。")
             }
             .disabled(model.isLoading || model.isSaving || model.saved == nil)
+            .listRowBackground(palette.cardBackgroundColor)
 
             Section {
                 if let validation = model.validationMessage { Text(validation).foregroundStyle(.orange) }
@@ -155,12 +200,18 @@ private struct ScheduleSettingsView<TimezoneSheetModifier: ViewModifier>: View {
                     }
                 }
             }
+            .listRowBackground(palette.cardBackgroundColor)
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(palette.windowBackgroundColor)
         .task { if model.saved == nil { await model.load() } }
         .sheet(isPresented: $showTimezones) {
             TimezonePicker(selected: $draft.timezone)
                 .modifier(timezoneSheetModifier)
+                .environment(\.readerTheme, theme)
+                .tint(palette.accentColor)
+                .preferredColorScheme(palette.swiftUIColorScheme)
         }
     }
 }
@@ -168,9 +219,11 @@ private struct ScheduleSettingsView<TimezoneSheetModifier: ViewModifier>: View {
 private struct TimezonePicker: View {
     @Binding var selected: String
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.readerTheme) private var theme
     @State private var search = ""
 
     var body: some View {
+        let palette = theme.palette
         NavigationStack {
             List(SettingsModel.timezones(matching: search), id: \.self) { timezone in
                 Button {
@@ -178,13 +231,20 @@ private struct TimezonePicker: View {
                     dismiss()
                 } label: {
                     HStack {
-                        Text(timezone)
+                        Text(timezone).foregroundStyle(palette.primaryTextColor)
                         Spacer()
-                        if selected == timezone { Image(systemName: "checkmark") }
+                        if selected == timezone {
+                            Image(systemName: "checkmark").foregroundStyle(palette.accentColor)
+                        }
                     }
                 }
                 .buttonStyle(.plain)
+                .listRowBackground(selected == timezone ? palette.listSelectionColor : palette.listBackgroundColor)
+                .themedListRowSeparator(palette.separatorColor)
             }
+            .scrollContentBackground(.hidden)
+            .background(palette.listBackgroundColor)
+            .themedToolbarBackground(palette.toolbarBackgroundColor)
             .searchable(text: $search, prompt: "搜索 IANA 时区，例如 Asia")
             .navigationTitle("选择时区")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }

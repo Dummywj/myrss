@@ -24,6 +24,7 @@ package struct ReaderFindBar<Field: View>: View {
 
     package var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let palette = theme.palette
         HStack(spacing: 4) {
             field()
             if !query.isEmpty {
@@ -38,7 +39,7 @@ package struct ReaderFindBar<Field: View>: View {
                         }
                     }
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryTextColor)
                     .fixedSize()
                 }
             }
@@ -47,14 +48,15 @@ package struct ReaderFindBar<Field: View>: View {
             icon("关闭查找", image: "xmark", action: close)
         }
         .font(.subheadline)
+        .foregroundStyle(palette.primaryTextColor)
         .padding(.horizontal, 10)
         .frame(maxWidth: 328)
         .frame(height: ReaderFindBarLayout.height)
         .background {
-            shape.fill(Color(hex: theme.surface))
-                .shadow(color: .black.opacity(0.12), radius: 10, x: 0, y: 4)
+            shape.fill(palette.cardBackgroundColor)
+                .shadow(color: .black.opacity(theme.isDark ? 0.32 : 0.12), radius: 10, x: 0, y: 4)
         }
-        .overlay { shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 1).allowsHitTesting(false) }
+        .overlay { shape.strokeBorder(palette.separatorColor, lineWidth: 1).allowsHitTesting(false) }
         .contentShape(shape)
     }
 
@@ -66,7 +68,7 @@ package struct ReaderFindBar<Field: View>: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(theme.palette.secondaryTextColor)
         .accessibilityLabel(label)
     }
 }

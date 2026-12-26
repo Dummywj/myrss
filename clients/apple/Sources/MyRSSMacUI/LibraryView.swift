@@ -87,6 +87,8 @@ struct MainView: View {
         _recovery = State(initialValue: RecoveryModel(connection: connection, library: library, articles: articles, jobs: jobs, offlineCache: offlineCache))
     }
 
+    private var theme: ReaderTheme { preferences.effectiveTheme(systemDark: colorScheme == .dark) }
+
     private func startServices() {
         recovery.start()
         recovery.setActive(scenePhase == .active)
@@ -97,10 +99,12 @@ struct MainView: View {
             await articles?.recordReadingPositionImmediately(position, for: id)
         }
         // Start the web content process and load the reader stylesheet before the first article opens.
-        ReaderWebHost.shared.warmUp(dark: colorScheme == .dark)
+        ReaderWebHost.shared.warmUp(dark: theme.isDark)
     }
 
     var body: some View {
+        let activeTheme = theme
+        let palette = activeTheme.palette
         navigation
             .safeAreaInset(edge: .bottom, spacing: 0) { messages }
             .sheet(item: $editor) { request in
@@ -108,10 +112,14 @@ struct MainView: View {
                     sidebarSelection.clear()
                 })
                 .resizableForm(minimum: CGSize(width: 420, height: 320), ideal: CGSize(width: 480, height: 400))
+                .appTheme(activeTheme, preferredColorScheme: preferences.preferredColorScheme)
+                .background(MacWindowThemeBridge(palette: palette, preferredColorScheme: preferences.preferredColorScheme))
             }
             .sheet(isPresented: $showJobs) {
                 JobsView(jobs: jobs, library: library)
                     .resizableForm(minimum: CGSize(width: 520, height: 420), ideal: CGSize(width: 640, height: 520))
+                    .appTheme(activeTheme, preferredColorScheme: preferences.preferredColorScheme)
+                    .background(MacWindowThemeBridge(palette: palette, preferredColorScheme: preferences.preferredColorScheme))
             }
             .fileImporter(isPresented: $showImport, allowedContentTypes: importTypes) { result in
                 switch result {
@@ -179,14 +187,20 @@ struct MainView: View {
                 ReaderWebHost.shared.onPositionFlush = nil
             }
             .focusedSceneValue(\.macNavigationActions, macNavigationActions)
-            .focusedSceneValue(\.macArticleSearch, focusSearch)
+            .focusedSceneValue(\.macArticleSearch, MacArticleSearchAction(perform: focusSearch))
             .background(MacArticleSearchShortcuts(focus: focusSearch))
+            .background(palette.windowBackgroundColor.ignoresSafeArea())
+            .themedToolbarBackground(palette.toolbarBackgroundColor)
+            .appTheme(activeTheme, preferredColorScheme: preferences.preferredColorScheme)
+            .background(MacWindowThemeBridge(palette: palette, preferredColorScheme: preferences.preferredColorScheme, stylesTables: true))
     }
 
     @ViewBuilder private var navigation: some View {
+        let palette = theme.palette
         NavigationSplitView {
             libraryList()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 360)
+                .themedToolbarBackground(palette.toolbarBackgroundColor)
         } content: {
             let hasQuery = !search.trimmedQuery.isEmpty
             ZStack {
@@ -200,6 +214,7 @@ struct MainView: View {
                                          select: { id in macNavigation.selectArticle(id, in: selection) })
                 }
             }
+            .background(palette.listBackgroundColor.ignoresSafeArea())
             .safeAreaInset(edge: .top, spacing: 0) {
                 if isSearchExpanded {
                     VStack(spacing: 0) {
@@ -207,11 +222,13 @@ struct MainView: View {
                             .frame(height: 24)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                        Divider()
+                        ThemeDivider()
                     }
+                    .background(palette.listBackgroundColor)
                 }
             }
             .navigationSplitViewColumnWidth(min: 320, ideal: 400, max: 640)
+            .themedToolbarBackground(palette.toolbarBackgroundColor)
         } detail: {
             // The native split controller otherwise measures the loaded reader's
             // ideal size as a column minimum, expanding every column vertically.
@@ -221,20 +238,27 @@ struct MainView: View {
                         ArticleReaderView(id: articleSelection, articles: articles, library: library, preferences: preferences)
                     } else {
                         ContentUnavailableView("选择一篇文章", systemImage: "doc.text", description: Text("从文章列表中选择文章开始阅读。"))
+                            .foregroundStyle(palette.primaryTextColor)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(palette.readerBackgroundColor.ignoresSafeArea())
                     }
                 }
                 .frame(width: viewport.size.width, height: viewport.size.height)
                 .clipped()
             }
             .frame(minWidth: 360)
+            .background(palette.readerBackgroundColor.ignoresSafeArea())
+            .themedToolbarBackground(palette.toolbarBackgroundColor)
             // Keep the detail toolbar attached when the reader is replaced by its placeholder.
             .toolbar { mainToolbar }
         }
+        .background(palette.windowBackgroundColor.ignoresSafeArea())
         .background(SplitViewPersistence())
     }
 
 
     private func libraryList() -> some View {
+        let palette = theme.palette
         let rows = SidebarRowBuilder.rows(groups: library.groups, subscriptions: library.subscriptions,
                                           expandedGroupIDs: Set(library.groups.map(\.id)).subtracting(preferences.collapsedGroupIDs))
         let ordinaryIDs = SidebarRow.ordinarySubscriptionIDs(in: rows)
@@ -245,27 +269,27 @@ struct MainView: View {
             macScopeRow(.all) {
                 HStack(spacing: SidebarMetrics.iconTitleSpacing) {
                     Image(systemName: "tray.full")
-                        .foregroundStyle(.tint)
+                        .foregroundStyle(palette.accentColor)
                         .frame(width: SidebarMetrics.iconBoxWidth, alignment: .center)
                         .accessibilityHidden(true)
                     HStack {
-                        Text("全部订阅")
+                        Text("全部订阅").foregroundStyle(palette.primaryTextColor)
                         Spacer()
                         UnreadCount(count: library.unreadCount)
                     }
                 }
             }
-            .listRowBackground(sidebarBackground(active: selection == .all))
+            .modifier(ThemedSidebarRowModifier(isActive: selection == .all && sidebarSelection.selectedSubscriptionIDs.isEmpty, isBatch: false))
             macScopeRow(.starred) {
                 HStack(spacing: SidebarMetrics.iconTitleSpacing) {
                     Image(systemName: "star")
-                        .foregroundStyle(.tint)
+                        .foregroundStyle(palette.accentColor)
                         .frame(width: SidebarMetrics.iconBoxWidth, alignment: .center)
                         .accessibilityHidden(true)
-                    Text("收藏")
+                    Text("收藏").foregroundStyle(palette.primaryTextColor)
                 }
             }
-                .listRowBackground(sidebarBackground(active: selection == .starred))
+            .modifier(ThemedSidebarRowModifier(isActive: selection == .starred && sidebarSelection.selectedSubscriptionIDs.isEmpty, isBatch: false))
             Section {
                 // Every visible row is a sibling. A moved subscription gets a
                 // new identity from its destination instead of changing outline levels.
@@ -283,7 +307,7 @@ struct MainView: View {
                                          batchIDs: isBatchSelected ? selectedIDs : [],
                                          activate: { selectSubscription(subscription, visibleOrdinaryIDs: ordinaryIDs) },
                                          clearBatch: { sidebarSelection.clear() })
-                            .listRowBackground(sidebarBackground(active: active, batch: isBatchSelected))
+                            .modifier(ThemedSidebarRowModifier(isActive: active && sidebarSelection.selectedSubscriptionIDs.isEmpty, isBatch: isBatchSelected))
                     }
                 }
             } header: {
@@ -291,6 +315,9 @@ struct MainView: View {
             }
             libraryStatus
         }
+        .scrollContentBackground(.hidden)
+        .background(palette.sidebarBackgroundColor.ignoresSafeArea())
+        .background(MacTableThemeBridge())
         .navigationTitle("myrss")
         .refreshable { await sync() }
         .onChange(of: ordinaryIDs) { _, ids in sidebarSelection.retainVisibleSubscriptions(ids) }
@@ -299,12 +326,6 @@ struct MainView: View {
                 SidebarEscapeHandler { sidebarSelection.clear() }
             }
         }
-    }
-
-    private func sidebarBackground(active: Bool, batch: Bool = false) -> Color {
-        if batch { return .accentColor.opacity(0.24) }
-        if active && sidebarSelection.selectedSubscriptionIDs.isEmpty { return .accentColor.opacity(0.14) }
-        return .clear
     }
 
     private func macScopeRow<Content: View>(_ scope: LibrarySelection, @ViewBuilder label: () -> Content) -> some View {
@@ -321,6 +342,7 @@ struct MainView: View {
     }
 
     private func macGroupRow(_ group: FeedGroup, depth: Int) -> some View {
+        let palette = theme.palette
         let isExpanded = preferences.isGroupExpanded(group.id)
         let canOrganize = connection.requests.isOnline && !library.isMutating && !group.managed
         return HStack(spacing: SidebarMetrics.chevronSpacing) {
@@ -329,7 +351,7 @@ struct MainView: View {
             } label: {
                 Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryTextColor)
                     .frame(width: SidebarMetrics.chevronWidth, height: 20)
                     .contentShape(Rectangle())
             }
@@ -339,10 +361,12 @@ struct MainView: View {
             macScopeRow(.group(group.id)) {
                 HStack(spacing: SidebarMetrics.iconTitleSpacing) {
                     Image(systemName: "folder")
-                        .foregroundStyle(.tint)
+                        .foregroundStyle(palette.accentColor)
                         .frame(width: SidebarMetrics.iconBoxWidth, alignment: .center)
                         .accessibilityHidden(true)
-                    Text(group.name).lineLimit(1)
+                    Text(group.name)
+                        .foregroundStyle(palette.primaryTextColor)
+                        .lineLimit(1)
                 }
             }
         }
@@ -365,7 +389,7 @@ struct MainView: View {
                 .disabled(!canOrganize)
             }
         }
-        .listRowBackground(sidebarBackground(active: selection == .group(group.id)))
+        .modifier(ThemedSidebarRowModifier(isActive: selection == .group(group.id) && sidebarSelection.selectedSubscriptionIDs.isEmpty, isBatch: false))
     }
 
     private func selectSubscription(_ subscription: Subscription, visibleOrdinaryIDs: [String]) {
@@ -385,16 +409,23 @@ struct MainView: View {
     }
 
     @ViewBuilder private var libraryStatus: some View {
+        let palette = theme.palette
         if library.subscriptions.isEmpty && library.groups.isEmpty && !library.isLoading {
             Text(library.isIncomplete ? "订阅加载失败，请重试。" : "暂无订阅，请添加订阅或导入 OPML。")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondaryTextColor)
+                .listRowBackground(Color.clear)
         }
-        if library.isLoading { ProgressView("正在加载订阅…") }
+        if library.isLoading {
+            ProgressView("正在加载订阅…")
+                .foregroundStyle(palette.secondaryTextColor)
+                .listRowBackground(Color.clear)
+        }
     }
 
     private var groupsHeader: some View {
         let canOrganize = connection.requests.isOnline && !library.isMutating
         return Text("分组与订阅")
+            .foregroundStyle(theme.palette.secondaryTextColor)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .contextMenu {
@@ -510,16 +541,17 @@ struct MainView: View {
     }
 
     @ViewBuilder private var messages: some View {
+        let palette = theme.palette
         if hasMessages {
             VStack(alignment: .leading, spacing: 8) {
                 if !connection.requests.isOnline {
                     Text((connection.offlineCache?.pendingMutationCount ?? articles.pendingMutationCount) > 0
                          ? "当前离线，已保存的内容可继续阅读。\((connection.offlineCache?.pendingMutationCount ?? articles.pendingMutationCount)) 条已读或收藏将在联网后同步。"
                          : "当前离线，正在显示已保存的内容。")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(.footnote).foregroundStyle(palette.secondaryTextColor)
                 } else if isSyncingPendingChanges {
                     Text("已恢复联网，正在同步 \(articles.pendingMutationCount) 条变更…")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(.footnote).foregroundStyle(palette.secondaryTextColor)
                 }
                 if let message = library.message {
                     ErrorBanner(message: message, retry: { Task { await library.load() } })
@@ -541,7 +573,8 @@ struct MainView: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.regularMaterial)
+            .background(palette.cardBackgroundColor)
+            .overlay(alignment: .top) { ThemeDivider() }
         }
     }
 
@@ -553,6 +586,7 @@ struct MainView: View {
 
 struct SubscriptionLink: View {
     @Environment(ConnectionModel.self) private var connection
+    @Environment(\.readerTheme) private var theme
     let subscription: Subscription
     let library: LibraryModel
     let landscape: Bool
@@ -592,9 +626,12 @@ struct SubscriptionLink: View {
         if !subscription.managed && connection.requests.isOnline {
             if isBatchMove {
                 row.draggable(SubscriptionDragPayload.encode(ids: batchIDs)) {
+                    let palette = theme.palette
                     Label("移动 \(batchIDs.count) 个订阅", systemImage: "folder")
+                        .foregroundStyle(palette.primaryTextColor)
                         .padding(8)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                        .background(palette.cardBackgroundColor, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(palette.separatorColor))
                 }
             } else {
                 row.draggable(SubscriptionDragPayload.encode(id: subscription.id))
@@ -725,7 +762,36 @@ private struct SidebarEscapeHandler: NSViewRepresentable {
     }
 }
 
+private struct ThemedSidebarRowModifier: ViewModifier {
+    @Environment(\.readerTheme) private var theme
+    let isActive: Bool
+    let isBatch: Bool
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        let palette = theme.palette
+        let fill: Color = if isBatch {
+            palette.sidebarBatchSelectionColor
+        } else if isActive {
+            palette.sidebarSelectionColor
+        } else if isHovered {
+            palette.rowHoverColor
+        } else {
+            .clear
+        }
+        content
+            .onHover { isHovered = $0 }
+            .listRowBackground(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(fill)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+            )
+    }
+}
+
 private struct SubscriptionDropTarget: ViewModifier {
+    @Environment(\.readerTheme) private var theme
     let library: LibraryModel
     let groupId: String?
     let isEnabled: Bool
@@ -737,7 +803,7 @@ private struct SubscriptionDropTarget: ViewModifier {
         if acceptsSubscriptions {
             content
                 .contentShape(Rectangle())
-                .background(isEnabled && isTargeted ? Color.accentColor.opacity(0.14) : .clear,
+                .background(isEnabled && isTargeted ? theme.palette.sidebarSelectionColor : .clear,
                             in: RoundedRectangle(cornerRadius: 5))
                 .dropDestination(for: String.self) { items, _ in
                     isTargeted = false

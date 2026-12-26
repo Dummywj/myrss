@@ -42,6 +42,10 @@ public final class ClientPreferences {
         didSet { defaults.set(storedSize, forKey: Key.readerFontSize) }
     }
 
+    public var preferredThemeColorScheme: ThemeColorScheme? {
+        readerFollowsSystemAppearance ? nil : readerTheme.colorScheme
+    }
+
     public func effectiveTheme(systemDark: Bool) -> ReaderTheme {
         guard readerFollowsSystemAppearance else { return readerTheme }
         return systemDark ? readerDarkTheme : readerLightTheme
@@ -59,7 +63,9 @@ public final class ClientPreferences {
     }
 
     public func changeReaderSize(by step: Int) {
-        readerFontSize = step == 0 ? 17 : readerFontSize + Double(step)
+        readerFontSize = step == 0
+            ? ReaderLayout.defaultFontSize
+            : ReaderLayout.clamp(readerFontSize + Double(step) * ReaderLayout.fontSizeStep)
     }
 
     public var unreadOnly: Bool {
@@ -80,7 +86,7 @@ public final class ClientPreferences {
         readerDarkTheme = defaults.string(forKey: Key.readerDarkTheme).flatMap(ReaderTheme.init(rawValue:)) ?? .charcoal
         readerTheme = defaults.string(forKey: Key.readerTheme).flatMap(ReaderTheme.init(rawValue:)) ?? .original
         readerFollowsSystemAppearance = defaults.object(forKey: Key.readerFollowsSystemAppearance) as? Bool ?? true
-        storedSize = ReaderLayout.clamp(defaults.object(forKey: Key.readerFontSize) as? Double ?? 17)
+        storedSize = Self.loadFontSize(from: defaults)
         unreadOnly = defaults.object(forKey: Key.unreadOnly) as? Bool ?? false
         collapsedGroupIDs = Set(defaults.stringArray(forKey: Key.collapsedGroupIDs) ?? [])
         lastScope = Self.loadLastScope(from: defaults)
@@ -104,6 +110,15 @@ public final class ClientPreferences {
         if let data = try? JSONEncoder().encode(scope) {
             defaults.set(data, forKey: Key.lastScope)
         }
+    }
+
+    private static func loadFontSize(from defaults: UserDefaults) -> Double {
+        guard let raw = defaults.object(forKey: Key.readerFontSize) else { return ReaderLayout.defaultFontSize }
+        if raw is Bool { return ReaderLayout.defaultFontSize }
+        if let value = raw as? Double { return ReaderLayout.clamp(value) }
+        if let value = raw as? Int { return ReaderLayout.clamp(Double(value)) }
+        if let number = raw as? NSNumber { return ReaderLayout.clamp(number.doubleValue) }
+        return ReaderLayout.defaultFontSize
     }
 
     private static func loadLastScope(from defaults: UserDefaults) -> ArticleScope {

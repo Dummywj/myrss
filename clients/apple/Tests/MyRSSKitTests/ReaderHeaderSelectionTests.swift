@@ -161,6 +161,17 @@ struct ReaderHeaderSelectionTests {
             let titleView = try #require(textViews.first { $0.accessibilityIdentifier == "readerHeaderTitle" })
             let bylineView = try #require(textViews.first { $0.accessibilityIdentifier == "readerHeaderByline" })
 
+            // Verify unified AppThemePalette tokens on the selectable header text views (sepia light theme).
+            let sepiaPalette = ReaderTheme.sepia.palette
+            let titleColor = try #require(titleView.attributedText?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+            let bylineColor = try #require(bylineView.attributedText?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+            #expect(colorsMatch(titleColor, UIColor(Color(hex: sepiaPalette.primaryText))))
+            #expect(colorsMatch(bylineColor, UIColor(Color(hex: sepiaPalette.secondaryText))))
+            #expect(colorsMatch(titleView.tintColor, UIColor(Color(hex: sepiaPalette.accent))))
+            #expect(colorsMatch(bylineView.tintColor, UIColor(Color(hex: sepiaPalette.accent))))
+            #expect(titleView.overrideUserInterfaceStyle == .light)
+            #expect(bylineView.overrideUserInterfaceStyle == .light)
+
             // Both title and byline must be read-only selectable UITextViews without internal scrolling.
             for (view, expectedText) in [(titleView, longTitle), (bylineView, meta)] {
                 #expect(!view.isEditable)
@@ -220,6 +231,56 @@ struct ReaderHeaderSelectionTests {
             container.endPresentation()
             #expect(host.web.scrollView.panGestureRecognizer.view === host.web.scrollView)
         }
+    }
+
+    @Test func selectableHeaderAppliesDarkPaletteTokens() async throws {
+        let model = ReaderHeaderView.Model(
+            title: "Dark mode selectable header title",
+            meta: "Source · Author",
+            isRead: false,
+            isStarred: false,
+            canOpen: true
+        )
+        let layout = ReaderLayout(viewportWidth: 744, fontSize: 17)
+        let rootView = ReaderHeaderView(model: model, layout: layout, titleSize: 24)
+            .readerAppearance(.black, size: 17)
+
+        let hosting = UIHostingController(rootView: rootView)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 744, height: 320))
+        window.rootViewController = hosting
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        window.layoutIfNeeded()
+
+        let textViews = descendants(of: window).compactMap { $0 as? SelectableHeaderTextView }
+        let titleView = try #require(textViews.first { $0.accessibilityIdentifier == "readerHeaderTitle" })
+        let bylineView = try #require(textViews.first { $0.accessibilityIdentifier == "readerHeaderByline" })
+
+        let blackPalette = ReaderTheme.black.palette
+        let titleColor = try #require(titleView.attributedText?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+        let bylineColor = try #require(bylineView.attributedText?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+        #expect(colorsMatch(titleColor, UIColor(Color(hex: blackPalette.primaryText))))
+        #expect(colorsMatch(bylineColor, UIColor(Color(hex: blackPalette.secondaryText))))
+        #expect(colorsMatch(titleView.tintColor, UIColor(Color(hex: blackPalette.accent))))
+        #expect(colorsMatch(bylineView.tintColor, UIColor(Color(hex: blackPalette.accent))))
+        #expect(titleView.overrideUserInterfaceStyle == .dark)
+        #expect(bylineView.overrideUserInterfaceStyle == .dark)
+        #expect(titleView.backgroundColor == .clear)
+        #expect(bylineView.backgroundColor == .clear)
+    }
+
+    private func colorsMatch(_ lhs: UIColor, _ rhs: UIColor) -> Bool {
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+        guard lhs.getRed(&r1, green: &g1, blue: &b1, alpha: &a1),
+              rhs.getRed(&r2, green: &g2, blue: &b2, alpha: &a2) else {
+            return lhs == rhs
+        }
+        let eps: CGFloat = 0.01
+        return abs(r1 - r2) < eps && abs(g1 - g2) < eps && abs(b1 - b2) < eps && abs(a1 - a2) < eps
     }
 
     private func descendants(of view: UIView) -> [UIView] {

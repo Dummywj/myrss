@@ -3,6 +3,7 @@ import SwiftUI
 
 package struct JobsView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.readerTheme) private var theme
     let jobs: JobsModel
     let library: LibraryModel
     @State private var continueInBackground = false
@@ -13,18 +14,25 @@ package struct JobsView: View {
     }
 
     package var body: some View {
+        let palette = theme.palette
         NavigationStack {
             List {
                 if jobs.trackedJobs.isEmpty {
                     ContentUnavailableView("暂无任务", systemImage: "list.bullet.rectangle",
                                            description: Text("导入 OPML 后，可在这里查看进度。"))
+                        .listRowBackground(palette.windowBackgroundColor)
                 }
                 ForEach(jobs.trackedJobs) { state in
                     Section {
                         JobProgressCard(state: state, jobs: jobs, library: library)
                     }
+                    .listRowBackground(palette.cardBackgroundColor)
+                    .themedListRowSeparator(palette.separatorColor)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(palette.windowBackgroundColor)
+            .themedToolbarBackground(palette.toolbarBackgroundColor)
             .navigationTitle("任务进度")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
