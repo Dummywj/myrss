@@ -17642,6 +17642,17 @@
               }
             ]
           },
+          "generation_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation Model"
+          },
           "content_html": {
             "anyOf": [
               {

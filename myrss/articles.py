@@ -143,7 +143,10 @@ def article_json(row, detail=False, *, summary=None):
         from myrss.translation import detail_translation
 
         value.update(
-            {k: getattr(article, k) for k in ("content_html", "content_text", "content_source")}
+            {
+                k: getattr(article, k)
+                for k in ("content_html", "content_text", "content_source", "generation_model")
+            }
         )
         value.update(detail_translation(article))
         value["ai_summary_html"] = article.ai_summary_html

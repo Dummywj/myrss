@@ -221,6 +221,7 @@ class Article(Base):
     title_zh: Mapped[str | None] = mapped_column(Text)
     summary_zh: Mapped[str | None] = mapped_column(Text)
     translation: Mapped[dict | None] = mapped_column(JSON)
+    generation_model: Mapped[str | None] = mapped_column(String(128))
     fulltext_error: Mapped[dict | None] = mapped_column(JSON)
     content_extent: Mapped[str | None] = mapped_column(String(16))
     stage: Mapped[str] = mapped_column(String(24), server_default="discovered")

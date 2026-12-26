@@ -46,7 +46,9 @@ def chronological_articles(db, auth):
 def test_article_detail_appends_ai_summary(client, auth, translated_article):
     response = client.get(f"/api/v1/articles/{translated_article.id}", headers=auth)
     assert response.status_code == 200
-    assert response.json()["content_html_zh"] == (
+    payload = response.json()
+    assert payload["generation_model"] is None
+    assert payload["content_html_zh"] == (
         f'{translated_article.content_html_zh}<section data-ai-summary="1">'
         f"<h2>AI 总结</h2>{translated_article.ai_summary_html}</section>"
     )

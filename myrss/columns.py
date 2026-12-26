@@ -220,7 +220,7 @@ def publish_lesson(
     db: Session, slug: str, lesson_number: int, *, markdown: str | None = None,
     body_html: str | None = None, title: str | None = None, summary: str | None = None,
     published_at: datetime | None = None, url: str | None = None, replace: bool = False,
-    owner_name: str = "owner", asset_dir: Path | None = None,
+    owner_name: str = "owner", asset_dir: Path | None = None, model: str | None = None,
 ) -> dict:
     series = _series(slug)
     lesson = next((lesson for lesson in series.lessons if lesson.number == lesson_number), None)
@@ -289,6 +289,8 @@ def publish_lesson(
             article.published_at = published_at
         if url is not None:
             article.url = url
+        if model is not None:
+            article.generation_model = model.strip() or None
         article.title = article.title_zh = title
         article.summary = article.summary_zh = summary
         article.content_html = article.content_html_zh = body

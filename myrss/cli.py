@@ -42,6 +42,7 @@ def run_column(args):
                 db, args.slug, args.lesson, markdown=markdown, body_html=body_html,
                 title=args.title, summary=args.summary, published_at=published_at,
                 url=args.url, replace=args.replace, owner_name=args.owner, asset_dir=asset_dir,
+                model=args.model,
             )
         db.commit()
         return result
@@ -181,6 +182,7 @@ def main():
     publish.add_argument("--summary")
     publish.add_argument("--published-at", help="ISO 8601 timestamp, defaulting to UTC without an offset")
     publish.add_argument("--url")
+    publish.add_argument("--model", help="Generation model name for the lesson")
     publish.add_argument("--replace", action="store_true")
     args = parser.parse_args()
     if args.command == "search":

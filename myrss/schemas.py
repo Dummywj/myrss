@@ -165,6 +165,7 @@ class ArticleDetail(ArticleOut):
     ai_summary_html: str | None = None
     content_html_zh: str | None = None
     translation: TranslationOut | None = None
+    generation_model: str | None = None
     content_html: str | None
     content_text: str | None
     content_source: Literal["feed", "web", "none"]

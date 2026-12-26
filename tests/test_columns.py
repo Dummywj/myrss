@@ -140,6 +140,53 @@ def test_markdown_publication_and_apple_api(db, client, auth):
     assert detail["summary"] == detail["summary_zh"] == article.summary
     assert detail["content_html"] == detail["content_html_zh"] == article.content_html
     assert detail["translation"] is None and detail["url"] is None
+    assert detail["generation_model"] is None
+
+
+@pytest.mark.pipeline
+def test_publish_lesson_generation_model_and_idempotent_update(db, client, auth):
+    created = publish_lesson(
+        db, SLUG, 1, markdown="# 模型测试\n\n内容。", owner_name="test",
+        model="  Gemini Helium  ",
+    )
+    db.commit()
+    article = db.get(Article, created["article_id"])
+    assert article.generation_model == "Gemini Helium"
+    assert article.translation is None
+
+    detail = client.get(f"/api/v1/articles/{article.id}", headers=auth)
+    assert detail.status_code == 200
+    payload = detail.json()
+    assert payload["generation_model"] == "Gemini Helium"
+    assert payload["translation"] is None
+
+    publish_lesson(
+        db, SLUG, 1, markdown="# 模型测试\n\n未传模型保持原值。", owner_name="test", replace=True,
+    )
+    db.commit()
+    db.refresh(article)
+    assert article.generation_model == "Gemini Helium"
+    assert article.translation is None
+
+    publish_lesson(
+        db, SLUG, 1, markdown="# 模型测试\n\n更新模型。", owner_name="test",
+        replace=True, model="Gemini Neon",
+    )
+    db.commit()
+    db.refresh(article)
+    assert article.generation_model == "Gemini Neon"
+    assert client.get(f"/api/v1/articles/{article.id}", headers=auth).json()["generation_model"] == "Gemini Neon"
+
+    publish_lesson(
+        db, SLUG, 1, markdown="# 模型测试\n\n清空模型。", owner_name="test",
+        replace=True, model="   ",
+    )
+    db.commit()
+    db.refresh(article)
+    assert article.generation_model is None
+    cleared = client.get(f"/api/v1/articles/{article.id}", headers=auth).json()
+    assert cleared["generation_model"] is None
+    assert cleared["translation"] is None
 
 
 def test_nested_fence_preserves_blank_lines_and_escaped_text(db):
@@ -505,7 +552,7 @@ def test_cli_column_commands(tmp_path):
     file.write_text("<p>更新后的内容。</p>", encoding="utf-8")
     updated = command(
         "publish", SLUG, "--owner", "cli", "--lesson", "1", "--html-file", str(file),
-        "--title", "已更新", "--replace",
+        "--title", "已更新", "--model", "  Gemini Helium  ", "--replace",
     )
     assert updated["article_id"] == result["article_id"] and updated["action"] == "updated"
     series, = command("list", "--owner", "cli")
@@ -515,9 +562,10 @@ def test_cli_column_commands(tmp_path):
     ]
     assert series["next_lesson"]["number"] == 2
     with Session(engine()) as db:
-        assert db.get(Article, updated["article_id"]).published_at == datetime(
-            2025, 1, 1, 19, 4, 5, tzinfo=UTC,
-        )
+        stored = db.get(Article, updated["article_id"])
+        assert stored.published_at == datetime(2025, 1, 1, 19, 4, 5, tzinfo=UTC)
+        assert stored.generation_model == "Gemini Helium"
+        assert stored.translation is None
     markdown = tmp_path / "lesson.md"
     markdown.write_text("## 主题\n\n![Diagram](diagram.png)\n", encoding="utf-8")
     image = tmp_path / "diagram.png"
