@@ -265,6 +265,8 @@ def extract_scheduled_articles(claimed, parsed):
     """Only scheduled jobs authorize network enrichment; manual refresh stays feed-only."""
     from datetime import timedelta
 
+    from myrss.article_identity import canonical_url
+    from myrss.feed_filter import apply as apply_filter
     from myrss.fulltext import extractor, summary_candidate
     from myrss.models import Article, FeedTask, JobItem
 
@@ -282,6 +284,8 @@ def extract_scheduled_articles(claimed, parsed):
         existing = {a.dedupe_key: a for a in db.scalars(
             select(Article).where(Article.feed_id == feed_id)
         )}
+        feed = db.get(Feed, feed_id)
+        filter_prompt = feed.filter_prompt if feed else None
         if parsed is None:
             parsed = {"title": db.get(Feed, feed_id).title, "entries": [
                 {column.name: getattr(article, column.name) for column in Article.__table__.columns
@@ -295,10 +299,19 @@ def extract_scheduled_articles(claimed, parsed):
                                  and entry["published_at"] >= since]
         full_keys = {key for key, old in existing.items()
                      if old.content_extent == "full" and old.content_source == "web"}
+        filtered_keys = {key for key, old in existing.items() if old.stage == "filtered"}
+        filtered_urls = {
+            canonical_url(old.url) for old in existing.values()
+            if old.stage == "filtered" and canonical_url(old.url)
+        }
         db.rollback()
         for index, entry in enumerate(parsed["entries"]):
-            if (entry["dedupe_key"] in full_keys
-                    or not summary_candidate(entry)):
+            key = entry["dedupe_key"]
+            entry_url = canonical_url(entry.get("url"))
+            if key in filtered_keys or (entry_url and entry_url in filtered_urls):
+                continue
+            needs_enrichment = summary_candidate(entry)
+            if key in full_keys or (not needs_enrichment and not filter_prompt):
                 continue
             # Page requests, robots checks and pacing occur outside a DB transaction.
             db.rollback()
@@ -307,7 +320,13 @@ def extract_scheduled_articles(claimed, parsed):
                 return None
             task.lease_until = now() + timedelta(seconds=180)
             db.commit()
-            parsed["entries"][index] = extractor.enrich(entry)
+            enriched = extractor.enrich(entry) if needs_enrichment else entry
+            # Existing rows are allowed to refresh their body, but an AI rule is
+            # applied only to unseen dedupe keys. This also prevents historical
+            # backfills after an operator enables a prompt.
+            if filter_prompt and key not in existing:
+                enriched = apply_filter(filter_prompt, enriched)
+            parsed["entries"][index] = enriched
         return parsed
 
 

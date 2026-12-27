@@ -72,17 +72,20 @@ class SubscriptionCreate(Write):
     feed_url: str
     display_title: Name | None = None
     group_id: str | None = None
+    filter_prompt: str | None = None
 
 
 class SubscriptionPatch(Write):
     display_title: Name | None = None
     group_id: str | None = None
     paused: StrictBool | None = None
+    filter_prompt: str | None = None
 
     @model_validator(mode="after")
     def validate_patch(self):
         if not self.model_fields_set or any(
-            getattr(self, k) is None for k in self.model_fields_set - {"group_id"}
+            getattr(self, k) is None
+            for k in self.model_fields_set - {"group_id", "filter_prompt"}
         ):
             raise ValueError("需要有效的更新字段")
         return self
@@ -243,6 +246,7 @@ def subscription_json(db, sub):
         "id": sub.id,
         "feed_id": feed.id,
         "feed_url": feed.feed_url,
+        "filter_prompt": feed.filter_prompt,
         "display_title": sub.display_title,
         "group_id": sub.group_id,
         "managed": feed.collection_mode != "rss",
@@ -296,6 +300,8 @@ def create_subscription(body: SubscriptionCreate, db: DB, owner: Owner):
         raise Problem(409, "managed_group", MANAGED_GROUP_SUBSCRIPTION_DETAIL)
     if not created:
         raise Problem(409, "subscription_exists", "该订阅已存在", subscription_id=sub.id)
+    if "filter_prompt" in body.model_fields_set:
+        db.get(Feed, sub.feed_id).filter_prompt = (body.filter_prompt or "").strip() or None
     db.commit()
     return {**subscription_json(db, sub), "initial_refresh_job_id": None}
 
@@ -313,7 +319,10 @@ def patch_subscription(subscription_id: str, body: SubscriptionPatch, db: DB, ow
             if not managed and is_managed_group(db, owner, body.group_id):
                 raise Problem(409, "managed_group", MANAGED_GROUP_SUBSCRIPTION_DETAIL)
     for key, value in body.model_dump(exclude_unset=True).items():
-        setattr(sub, key, value)
+        if key == "filter_prompt":
+            db.get(Feed, sub.feed_id).filter_prompt = (value or "").strip() or None
+        else:
+            setattr(sub, key, value)
     if body.paused is False:
         sub.next_refresh_at = next_refresh(preferences(db, owner))
     db.commit()

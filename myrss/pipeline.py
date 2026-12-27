@@ -23,7 +23,7 @@ from myrss.models import Article, now
 log = logging.getLogger("myrss.pipeline")
 
 ACTIVE = ("discovered", "body_ready", "assets_ready", "processed", "failed_retryable")
-TERMINAL = ("published", "failed_permanent")
+TERMINAL = ("published", "filtered", "failed_permanent")
 # From assets_ready on, the stored body is the localized one; collection must not overwrite it.
 LOCKED = ("assets_ready", "processed", "published")
 CONTENT_FIELDS = (

@@ -95,6 +95,9 @@ class Feed(Base):
     feed_url: Mapped[str] = mapped_column(Text, unique=True)
     collection_mode: Mapped[str] = mapped_column(String(16), default="rss", server_default="rss")
     collect_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Optional operator-authored instruction for pre-translation article filtering.
+    # NULL and an empty value both disable the extra model call.
+    filter_prompt: Mapped[str | None] = mapped_column(Text)
     title: Mapped[str | None] = mapped_column(Text)
     etag: Mapped[str | None] = mapped_column(Text)
     last_modified: Mapped[str | None] = mapped_column(Text)
@@ -193,7 +196,7 @@ class Article(Base):
         Index("articles_stage", "stage", "next_attempt_at"),
         CheckConstraint(
             "stage IN ('discovered','body_ready','assets_ready','processed','published',"
-            "'failed_retryable','failed_permanent')",
+            "'filtered','failed_retryable','failed_permanent')",
             name="articles_stage_valid",
         ),
     )
@@ -223,6 +226,7 @@ class Article(Base):
     translation: Mapped[dict | None] = mapped_column(JSON)
     generation_model: Mapped[str | None] = mapped_column(String(128))
     fulltext_error: Mapped[dict | None] = mapped_column(JSON)
+    filter_reason: Mapped[str | None] = mapped_column(Text)
     content_extent: Mapped[str | None] = mapped_column(String(16))
     stage: Mapped[str] = mapped_column(String(24), server_default="discovered")
     stage_attempts: Mapped[int] = mapped_column(default=0, server_default=text("0"))

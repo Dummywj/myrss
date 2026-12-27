@@ -46,6 +46,8 @@ from myrss.translation_prompts import (
     BATCH_TRANSLATE_SYSTEM_PROMPT,
     BATCH_TRANSLATE_TOOL_SCHEMA,
     BATCH_TRANSLATE_USER_TEMPLATE,
+    FEED_FILTER_PROMPT,
+    FEED_FILTER_TOOL_SCHEMA,
     GITHUB_DIGEST_TOOL_SCHEMA,
     PREPASS_SYSTEM_PROMPT,
     PREPASS_TOOL_SCHEMA,
@@ -410,6 +412,13 @@ def credentials():
 
 
 def request_data(batch):
+    if batch and batch[0].get("_feed_filter"):
+        return {
+            "filter_prompt": batch[0]["filter_prompt"],
+            "title": batch[0].get("article_title", ""),
+            "summary": batch[0].get("article_summary", ""),
+            "content_excerpt": batch[0].get("content_excerpt", ""),
+        }
     if batch and batch[0].get("_ai_summary"):
         return {"title": batch[0]["article_title"], "text": batch[0]["source_text"]}
     if batch and batch[0].get("_github_digest"):
@@ -466,6 +475,7 @@ _STRUCTURED_TASKS = {
     "_title_batch": (TITLE_PROMPT, TITLE_TOOL_SCHEMA, 4096, None),
     "_summary_batch": (SUMMARY_PROMPT, SUMMARY_TOOL_SCHEMA, 4096, None),
     "_ai_summary": (AI_SUMMARY_PROMPT, AI_SUMMARY_TOOL_SCHEMA, 4096, "translation_thinking_effort"),
+    "_feed_filter": (FEED_FILTER_PROMPT, FEED_FILTER_TOOL_SCHEMA, 256, None),
     "_github_digest": (
         HAIKU_PREAMBLE + GITHUB_DIGEST_PROMPT, GITHUB_DIGEST_TOOL_SCHEMA, 8192, "translation_thinking_effort",
     ),
@@ -560,7 +570,10 @@ def _openai_payload(batch, config):
             {"role": "user", "content": user_text},
         ],
     }
-    if config.openai_enable_thinking is not None:
+    if task == "_feed_filter":
+        # Filtering must never expose provider reasoning in its decision payload.
+        payload["enable_thinking"] = False
+    elif config.openai_enable_thinking is not None:
         payload["enable_thinking"] = config.openai_enable_thinking
     return payload
 

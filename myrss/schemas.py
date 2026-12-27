@@ -27,6 +27,7 @@ class SubscriptionOut(BaseModel):
     id: str
     feed_id: str
     feed_url: str
+    filter_prompt: str | None
     display_title: str
     group_id: str | None
     managed: bool = False

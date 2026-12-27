@@ -93,14 +93,14 @@ def _merge_article(db, winner, loser):
         "title", "summary", "content_html", "content_text", "content_source",
         "cover_image_url", "media_kind", "platform", "content_type", "content_html_zh",
         "ai_summary_html", "title_zh", "summary_zh", "translation", "fulltext_error",
-        "content_extent", "stage", "published_at", "author",
+        "content_extent", "filter_reason", "stage", "published_at", "author",
     ):
         current, incoming = getattr(winner, name), getattr(loser, name)
         if (current is None or current == "" or current == "none") and incoming not in (None, ""):
             setattr(winner, name, incoming)
     stage_rank = {
         "discovered": 0, "body_ready": 1, "assets_ready": 2,
-        "processed": 3, "published": 4,
+        "processed": 3, "filtered": 4, "published": 5,
     }
     if stage_rank.get(loser.stage, -1) > stage_rank.get(winner.stage, -1):
         winner.stage = loser.stage

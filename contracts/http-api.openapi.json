@@ -18809,6 +18809,17 @@
               }
             ],
             "title": "Group Id"
+          },
+          "filter_prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filter Prompt"
           }
         },
         "additionalProperties": false,
@@ -18831,6 +18842,17 @@
           "feed_url": {
             "type": "string",
             "title": "Feed Url"
+          },
+          "filter_prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filter Prompt"
           },
           "display_title": {
             "type": "string",
@@ -18920,6 +18942,7 @@
           "id",
           "feed_id",
           "feed_url",
+          "filter_prompt",
           "display_title",
           "group_id",
           "paused",
@@ -18946,6 +18969,17 @@
           "feed_url": {
             "type": "string",
             "title": "Feed Url"
+          },
+          "filter_prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filter Prompt"
           },
           "display_title": {
             "type": "string",
@@ -19024,6 +19058,7 @@
           "id",
           "feed_id",
           "feed_url",
+          "filter_prompt",
           "display_title",
           "group_id",
           "paused",
@@ -19073,6 +19108,17 @@
               }
             ],
             "title": "Paused"
+          },
+          "filter_prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filter Prompt"
           }
         },
         "additionalProperties": false,
