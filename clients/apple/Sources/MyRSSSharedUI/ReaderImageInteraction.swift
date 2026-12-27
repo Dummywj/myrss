@@ -28,6 +28,19 @@ public enum ReaderImageInteraction {
     public static let install = #"""
     (() => {
       window.__myrssActiveImage = null;
+      const imageOnlyLink = (link) => {
+        if (!link || link.querySelectorAll('img').length !== 1 ||
+            (link.textContent || '').trim() !== '' ||
+            link.querySelector('figcaption, video, svg, table')) return false;
+        const image = link.querySelector('img');
+        return image && image.closest('a') === link;
+      };
+      const markImageLinks = () => {
+        document.querySelectorAll('#content a').forEach(link => {
+          if (imageOnlyLink(link)) link.classList.add('myrss-image-link');
+        });
+      };
+      markImageLinks();
       if (window.myrssImageClickInstalled) return;
       window.myrssImageClickInstalled = true;
       window.__myrssSuppressImageClick = false;
@@ -52,11 +65,32 @@ public enum ReaderImageInteraction {
         let target = event.target;
         if (target && target.nodeType !== 1) target = target.parentElement;
         const image = target?.closest?.('#content img');
+        const link = target?.closest?.('#content a');
+        // An image-only link may still receive a click on its box when WebKit
+        // retargets a click from the surrounding line box.  Only the image's
+        // visible bounds may activate the image link.  Text-bearing links keep
+        // their normal navigation behavior.
+        if (link?.classList.contains('myrss-image-link')) {
+          const linkedImage = link.querySelector('img');
+          const targetIsImage = linkedImage && (target === linkedImage || linkedImage.contains(target));
+          if (linkedImage && !targetIsImage) {
+            const rect = linkedImage.getBoundingClientRect();
+            const x = event.clientX, y = event.clientY;
+            if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              return;
+            }
+          }
+        }
         if (!image || !window.webkit.messageHandlers.readerImage) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         if (window.__myrssSuppressImageClick) return;
-        const source = image.getAttribute('data-full') || image.src;
+        // Pass the resource currently painted in the reader.  If it is a
+        // placeholder, the native viewer can show its cached bytes immediately
+        // while fetching data-full in the background.
+        const source = image.getAttribute('src') || image.getAttribute('data-full') || image.src;
         window.webkit.messageHandlers.readerImage.postMessage(window.__myrssImageTap?.(image, source) ?? source);
       }, true);
     })();

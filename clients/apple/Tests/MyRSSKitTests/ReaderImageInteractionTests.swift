@@ -30,7 +30,7 @@ struct ReaderImageInteractionTests {
             for (index, dark) in [false, false, true].enumerated() {
                 let marker = "image-body-\(index)"
                 host.apply(.init(id: marker,
-                    html: "<p>\(marker)</p><a href=\"https://example.com/article\"><img src=\"/api/v1/images/\(index).png\"></a>",
+                    html: "<p>\(marker)</p><a href=\"https://example.com/article\"><img width=\"1200\" height=\"600\" src=\"/api/v1/images/\(index).png\"></a>",
                     baseURL: nil, fontSize: 17, theme: dark ? .charcoal : .original), paneWidth: 700)
                 try await wait { (try? await evaluate(host, "document.body.textContent.includes('\(marker)') && window.myrssImageClickInstalled === true")) as? Bool == true }
                 let cancelled = try await evaluate(host, "!document.querySelector('#content img').dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true}))") as? Bool
@@ -116,6 +116,43 @@ struct ReaderImageInteractionTests {
             #expect(!opened)
             _ = try await evaluate(host, "document.querySelector('#linked').dispatchEvent(new Event('pointerdown')); document.querySelector('#linked').click(); true")
             try await wait { opened }
+        }
+    }
+
+    @Test func imageOnlyLinkBoxesHugImagesAndWhitespaceClicksAreCancelled() async throws {
+        try await withSharedHost {
+            let host = ReaderWebHost.isolatedForTests()
+            var links: [URL] = []
+            host.open = { links.append($0) }
+            defer { host.open = { _ in } }
+            let window = mount(host)
+            defer { host.web.removeFromSuperview(); _ = window }
+            host.apply(.init(id: "image-link-bounds", html: """
+                <figure><a href="https://example.com/figure"><img id="figure-image" width="240" height="120" src="/api/v1/images/figure.png"></a><figcaption>图注</figcaption></figure>
+                <p><a href="https://example.com/paragraph"><img id="paragraph-image" width="240" height="120" src="/api/v1/images/paragraph.png"></a></p>
+                <p><a id="captioned" href="https://example.com/captioned"><img width="240" height="120" src="/api/v1/images/captioned.png">图片说明</a></p>
+                """, baseURL: nil, fontSize: 17, theme: .original), paneWidth: 700)
+            try await wait { (try? await evaluate(host, "window.myrssImageClickInstalled === true && document.querySelector('#paragraph-image').getBoundingClientRect().width > 0")) as? Bool == true }
+
+            let bounds = try await evaluate(host, """
+                (() => {
+                  const image = document.querySelector('#figure-image');
+                  const link = image.closest('a');
+                  const rect = image.getBoundingClientRect();
+                  const cancelled = !link.dispatchEvent(new MouseEvent('click', {
+                    bubbles: true, cancelable: true, clientX: rect.left - 2, clientY: rect.top + rect.height / 2
+                  }));
+                  return [link.classList.contains('myrss-image-link'), link.getBoundingClientRect().width,
+                          rect.width, cancelled, document.querySelector('#captioned').classList.contains('myrss-image-link')];
+                })()
+                """) as? [Any] ?? []
+            #expect(bounds.first as? Bool == true)
+            let linkWidth = bounds.dropFirst().first as? Double ?? 0
+            let imageWidth = bounds.dropFirst(2).first as? Double ?? 0
+            #expect(abs(linkWidth - imageWidth) <= 1)
+            #expect(bounds.dropFirst(3).first as? Bool == true)
+            #expect(bounds.dropFirst(4).first as? Bool == false)
+            #expect(links.isEmpty)
         }
     }
 

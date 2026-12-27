@@ -13,35 +13,98 @@ import UniformTypeIdentifiers
     private(set) lazy var window: NSWindow = makeWindow()
     private(set) var loadTask: Task<Void, Never>?
     private var originalData: Data?
+    private var requestID = UUID()
+    private var hasDisplayedImage = false
+    private let decodedImages: NSCache<NSString, DecodedImage>
+
+    private final class DecodedImage: NSObject {
+        let image: CGImage
+        let pixelSize: NSSize
+        let data: Data
+
+        init(image: CGImage, pixelSize: NSSize, data: Data) {
+            self.image = image
+            self.pixelSize = pixelSize
+            self.data = data
+        }
+    }
+
+    override init() {
+        decodedImages = NSCache<NSString, DecodedImage>()
+        decodedImages.countLimit = 8
+        decodedImages.totalCostLimit = 128 * 1024 * 1024
+        super.init()
+    }
 
     var magnification: CGFloat { scrollView.magnification }
     var imageFrame: NSRect { scrollView.imageView.frame }
 
     func open(source: String, client: APIClient?) {
         loadTask?.cancel()
-        guard let client else { loadTask = nil; return }
+        requestID = UUID()
+        let requestID = requestID
+        guard let client, let resolved = ReaderImageActions.resolveSource(source) else { loadTask = nil; return }
+        let canonical = resolved.canonicalSource
+        let preferred = resolved.fallbackVariantSource ?? canonical
         let initialScreen = NSApp.keyWindow?.screen ?? NSScreen.main
-        loadTask = Task { [weak self] in
-            defer { if !Task.isCancelled { self?.loadTask = nil } }
-            guard let (data, _) = try? await ReaderImageActions.loadImageData(client: client, source: source),
-                  !Task.isCancelled, let self, let image = NSImage(data: data), image.isValid else { return }
-            let pixelSize = Self.pixelSize(of: data) ?? image.size
-            guard pixelSize.width > 0, pixelSize.height > 0 else { return }
-            let screen = window.isVisible ? window.screen ?? initialScreen : initialScreen
-            if let screen { resizeWindow(for: pixelSize, on: screen) }
-            originalData = data
-            scrollView.display(image, pixelSize: pixelSize)
+        originalData = nil
+        hasDisplayedImage = false
+        if let cached = decodedImages.object(forKey: canonical as NSString) {
+            display(cached, on: initialScreen)
+        } else {
+            scrollView.display(nil, pixelSize: .zero)
             window.makeKeyAndOrderFront(nil)
+        }
+        loadTask = Task { [weak self] in
+            defer {
+                if !Task.isCancelled, self?.requestID == requestID { self?.loadTask = nil }
+            }
+            // A low-resolution image already painted in the reader is usually in the
+            // connection cache.  Decode and display that first while the original is
+            // fetched in the same task, so the window never waits on the network.
+            if let cached = await client.cachedImageData(for: preferred),
+               let decoded = await Self.decodeOffMain(cached.0), !Task.isCancelled {
+                self?.display(decoded, data: cached.0, source: canonical, requestID: requestID,
+                              initialScreen: initialScreen)
+            }
+            guard !Task.isCancelled,
+                  let loaded = try? await ReaderImageActions.loadImageData(client: client, source: source),
+                  !Task.isCancelled,
+                  let decoded = await Self.decodeOffMain(loaded.0),
+                  let self, self.requestID == requestID else { return }
+            self.display(decoded, data: loaded.0, source: canonical, requestID: requestID,
+                         initialScreen: initialScreen)
         }
     }
 
     func close() { window.close() }
 
     func windowWillClose(_ notification: Notification) {
+        requestID = UUID()
         loadTask?.cancel()
         loadTask = nil
         originalData = nil
+        hasDisplayedImage = false
         scrollView.display(nil, pixelSize: .zero)
+    }
+
+    private func display(_ cached: DecodedImage, on initialScreen: NSScreen?) {
+        let image = NSImage(cgImage: cached.image, size: cached.pixelSize)
+        let screen = window.isVisible ? window.screen ?? initialScreen : initialScreen
+        if let screen { resizeWindow(for: cached.pixelSize, on: screen) }
+        originalData = cached.data
+        scrollView.display(image, pixelSize: cached.pixelSize)
+        hasDisplayedImage = true
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func display(_ decoded: DecodedViewerImage, data: Data, source: String,
+                         requestID: UUID, initialScreen: NSScreen?) {
+        guard self.requestID == requestID else { return }
+        let cached = DecodedImage(image: decoded.image, pixelSize: decoded.pixelSize, data: data)
+        let cost = data.count + decoded.image.bytesPerRow * decoded.image.height
+        decodedImages.setObject(cached, forKey: source as NSString, cost: cost)
+        display(cached, on: initialScreen)
     }
 
     private func makeWindow() -> NSWindow {
@@ -70,22 +133,41 @@ import UniformTypeIdentifiers
         let contentSize = NSSize(width: max(Self.minimumSize.width, (pixels.width * scale).rounded()),
                                  height: max(Self.minimumSize.height, (pixels.height * scale).rounded()))
         var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: contentSize))
-        let center = window.isVisible ? NSPoint(x: window.frame.midX, y: window.frame.midY)
-                                      : NSPoint(x: visible.midX, y: visible.midY)
+        let center = hasDisplayedImage && window.isVisible ? NSPoint(x: window.frame.midX, y: window.frame.midY)
+                                                          : NSPoint(x: visible.midX, y: visible.midY)
         frame.origin = NSPoint(x: center.x - frame.width / 2, y: center.y - frame.height / 2)
-        let containment = window.isVisible ? visible : safeFrame
+        let containment = hasDisplayedImage && window.isVisible ? visible : safeFrame
         frame.origin.x = max(containment.minX, min(frame.minX, containment.maxX - frame.width))
         frame.origin.y = max(containment.minY, min(frame.minY, containment.maxY - frame.height))
         window.setFrame(frame, display: true)
     }
 
-    private static func pixelSize(of data: Data) -> NSSize? {
+    private struct DecodedViewerImage: Sendable {
+        let image: CGImage
+        let pixelSize: NSSize
+    }
+
+    private nonisolated static func decode(_ data: Data) -> DecodedViewerImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Double,
-              let height = properties[kCGImagePropertyPixelHeight] as? Double else { return nil }
-        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
-        return (5...8).contains(orientation) ? NSSize(width: height, height: width) : NSSize(width: width, height: height)
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return nil }
+        let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+        let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        guard width > 0, height > 0 else { return nil }
+        let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        let transformedSize = (5...8).contains(orientation) ? NSSize(width: height, height: width) : NSSize(width: width, height: height)
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(width, height),
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+                ?? CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { return nil }
+        return DecodedViewerImage(image: image, pixelSize: transformedSize)
+    }
+
+    private nonisolated static func decodeOffMain(_ data: Data) async -> DecodedViewerImage? {
+        await Task.detached(priority: .userInitiated) { decode(data) }.value
     }
 
     func toggleZoom(at point: NSPoint, animated: Bool = true) {

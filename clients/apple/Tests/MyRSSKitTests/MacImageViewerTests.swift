@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 @testable import MyRSSKit
 @testable import MyRSSMacUI
 
-@Suite("Standalone Mac image viewer")
+@Suite("Standalone Mac image viewer", .serialized)
 @MainActor
 struct MacImageViewerTests {
     @Test func opensAndReusesStandaloneWindowForDifferentAspectRatios() async throws {
@@ -82,6 +82,32 @@ struct MacImageViewerTests {
         #expect(!window.isVisible)
         #expect(viewer.imageFrame.isEmpty)
         #expect(viewer.loadTask == nil)
+    }
+
+    @Test func showsWindowBeforeNetworkAndUsesDecodedCacheOnRepeat() async throws {
+        let image = try png(width: 1200, height: 700)
+        let fixture = HTTPFixture { _ in
+            (200, ["Content-Type": "image/png"], image)
+        }
+        defer { fixture.close() }
+        _ = NSApplication.shared
+        let viewer = MacImageViewer()
+        defer { if viewer.window.isVisible { viewer.close() } }
+
+        _ = try await fixture.client.imageData(for: "/api/v1/images/cached.png")
+        let requestsBeforeOpen = fixture.requests.count
+        viewer.open(source: "/api/v1/images/cached.png", client: fixture.client)
+        #expect(viewer.window.isVisible)
+        await viewer.loadTask?.value
+        #expect(fixture.requests.count == requestsBeforeOpen)
+        #expect(!viewer.imageFrame.isEmpty)
+
+        viewer.close()
+        viewer.open(source: "/api/v1/images/cached.png", client: fixture.client)
+        #expect(viewer.window.isVisible)
+        #expect(!viewer.imageFrame.isEmpty)
+        await viewer.loadTask?.value
+        #expect(fixture.requests.count == requestsBeforeOpen)
     }
 
     private func expectFit(_ viewer: MacImageViewer, ratio: CGFloat) {

@@ -531,6 +531,8 @@ public enum ArticleHTML {
         em, i, cite, dfn, var, address { font-style: normal; } em, i { font-weight: 600; } strong, b { font-weight: 650; color: var(--ink-strong); }
         img, video, svg { max-width: 100%; height: auto; }
         img { max-width: \(imageWidth)% !important; height: auto !important; display: block; margin: 1.4em auto; border-radius: 10px; box-shadow: 0 2px 12px rgba(0, 0, 0, .06); -webkit-touch-callout: default; -webkit-user-select: none; user-select: none; }
+        #content a.myrss-image-link { display: block; width: fit-content; max-width: \(imageWidth)%; margin: 1.4em auto; border-bottom: 0; }
+        #content a.myrss-image-link > img { max-width: 100% !important; margin: 0 auto; }
         figure { margin-left: 0; margin-right: 0; } figure > img, figure > picture { margin-bottom: .8em; }
         figcaption { width: \(imageWidth)%; margin: -.4em auto 1.4em; color: var(--muted); font-size: .85em; line-height: 1.5; text-align: center; }
         table { display: block; max-width: 100%; width: max-content; overflow-x: auto; border-collapse: separate; border-spacing: 0; border: 1px solid var(--hairline); border-radius: 10px; overflow-y: hidden; font-size: .94em; -webkit-overflow-scrolling: touch; }
