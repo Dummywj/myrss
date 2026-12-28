@@ -176,6 +176,7 @@ struct ReaderHeaderSelectionTests {
             for (view, expectedText) in [(titleView, longTitle), (bylineView, meta)] {
                 #expect(!view.isEditable)
                 #expect(view.isSelectable)
+                #expect(view.isUserInteractionEnabled)
                 #expect(!view.isScrollEnabled)
                 #expect(view.backgroundColor == .clear)
                 #expect(view.textContainerInset == .zero)

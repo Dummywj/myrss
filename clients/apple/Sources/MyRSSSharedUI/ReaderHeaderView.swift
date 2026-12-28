@@ -226,6 +226,9 @@ package final class SelectableHeaderTextView: UITextView {
         super.init(frame: .zero, textContainer: nil)
         isEditable = false
         isSelectable = true
+        // Keep the native selection recognizers in the hit-testing chain. The enclosing reader
+        // installs its scroll pan recognizer on the container, so this must remain interactive.
+        isUserInteractionEnabled = true
         isScrollEnabled = false
         backgroundColor = .clear
         isOpaque = false
