@@ -1,5 +1,6 @@
 import MyRSSKit
 import MyRSSSharedUI
+import SwiftUI
 import UIKit
 import WebKit
 
@@ -25,7 +26,9 @@ final class ImageZoomController: UIViewController {
     required init?(coder: NSCoder) { nil }
 
     override func loadView() { view = zoomView }
-    override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        zoomView.theme.isDark ? .lightContent : .darkContent
+    }
     override var keyCommands: [UIKeyCommand]? {
         [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(close))]
     }
@@ -36,6 +39,7 @@ final class ImageZoomController: UIViewController {
 @MainActor
 final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate {
     let articleID: String
+    let theme: ReaderTheme
     var onClose: (() -> Void)?
     var resolveDestination: ((@escaping (ImageZoomSource?) -> Void) -> Void)?
     var isPresentingAction: () -> Bool = { false }
@@ -67,16 +71,22 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
     private lazy var drag = UIPanGestureRecognizer(target: self, action: #selector(dragChanged(_:)))
 
     init(articleID: String, source: String, variant: String?, client: APIClient?, preview image: UIImage?,
-         imageSize: CGSize?) {
+         imageSize: CGSize?, theme: ReaderTheme = .original) {
         self.articleID = articleID
+        self.theme = theme
         self.imageSize = imageSize ?? image?.size
-        renderer = ZoomImageRenderer(source: source, variant: variant, client: client)
+        let palette = theme.imageViewerPalette
+        renderer = ZoomImageRenderer(source: source, variant: variant, client: client,
+                                     background: palette.background, isDark: palette.colorScheme == .dark)
         actionSource = variant ?? source
         self.client = client
         super.init(frame: .zero)
         clipsToBounds = true
         accessibilityViewIsModal = true
-        backdrop.backgroundColor = .white
+        let background = UIColor(Color(hex: palette.background))
+        let controlBackground = UIColor(Color(hex: palette.controlBackground))
+        let controlForeground = UIColor(Color(hex: palette.controlForeground))
+        backdrop.backgroundColor = background
         backdrop.alpha = 0
         addSubview(backdrop)
         addSubview(clip)
@@ -93,7 +103,7 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
         scroll.maximumZoomScale = 8
         scroll.bouncesZoom = true
         scroll.clipsToBounds = false
-        canvas.backgroundColor = .white
+        canvas.backgroundColor = background
         canvas.accessibilityLabel = "完整图片"
         canvas.accessibilityTraits = .image
         canvas.addInteraction(UIContextMenuInteraction(delegate: self))
@@ -116,16 +126,16 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
         }
 
         // Pinch and pan can move image pixels behind the status bar.
-        statusBackground.backgroundColor = .white
+        statusBackground.backgroundColor = background
         statusBackground.alpha = 0
         statusBackground.isUserInteractionEnabled = false
         addSubview(statusBackground)
 
         closeButton.setImage(UIImage(systemName: "xmark",
                                      withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)), for: .normal)
-        closeButton.tintColor = .black
-        closeButton.backgroundColor = .white
-        closeButton.layer.borderColor = UIColor(white: 0.8, alpha: 1).cgColor
+        closeButton.tintColor = controlForeground
+        closeButton.backgroundColor = controlBackground
+        closeButton.layer.borderColor = UIColor(Color(hex: palette.controlBorder)).cgColor
         closeButton.layer.borderWidth = 1
         closeButton.layer.cornerRadius = 22
         closeButton.accessibilityLabel = "关闭"
@@ -134,21 +144,21 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
         addSubview(closeButton)
 
         errorLabel.text = "图片加载失败，请关闭后重试"
-        errorLabel.textColor = .black
+        errorLabel.textColor = controlForeground
         errorLabel.textAlignment = .center
         errorLabel.numberOfLines = 0
         errorLabel.isHidden = true
         addSubview(errorLabel)
-        spinner.color = .darkGray
+        spinner.color = controlForeground
         addSubview(spinner)
-        feedbackBackground.backgroundColor = UIColor.black.withAlphaComponent(0.85)
+        feedbackBackground.backgroundColor = controlBackground
         feedbackBackground.layer.cornerRadius = 16
         feedbackBackground.isUserInteractionEnabled = false
         feedbackBackground.isHidden = true
         addSubview(feedbackBackground)
         feedbackLabel.font = .preferredFont(forTextStyle: .subheadline)
         feedbackLabel.adjustsFontForContentSizeCategory = true
-        feedbackLabel.textColor = .white
+        feedbackLabel.textColor = UIColor(Color(hex: palette.feedbackForeground))
         feedbackLabel.numberOfLines = 0
         feedbackLabel.textAlignment = .center
         feedbackBackground.addSubview(feedbackLabel)
@@ -464,9 +474,14 @@ private final class ZoomImageRenderer: NSObject, WKScriptMessageHandler {
     private let source: String
     private let variant: String?
 
-    init(source: String, variant: String?, client: APIClient?) {
+    private let background: String
+    private let isDark: Bool
+
+    init(source: String, variant: String?, client: APIClient?, background: String, isDark: Bool) {
         self.source = source
         self.variant = variant
+        self.background = background
+        self.isDark = isDark
         let configuration = WKWebViewConfiguration()
         let handler = ImageSchemeHandler()
         handler.client = client
@@ -490,10 +505,11 @@ private final class ZoomImageRenderer: NSObject, WKScriptMessageHandler {
     }
 
     func load() {
+        let colorScheme = isDark ? "dark" : "light"
         let html = """
         <html><head><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none';img-src myrss-image:;style-src 'unsafe-inline'">
-        <style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#fff;color-scheme:light}
+        <style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:\(background);color-scheme:\(colorScheme)}
         img{display:block;width:100%;height:100%;object-fit:contain;-webkit-user-select:none;user-select:none}</style></head>
         <body id="content"><img src="\(Self.proxy(source))" data-variant="\(variant.map(Self.proxy) ?? "")" alt="完整图片"></body></html>
         """

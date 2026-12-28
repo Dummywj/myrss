@@ -386,7 +386,13 @@ public enum ArticleHTML {
         if (target === document || target === root || target === document.body) return;
         scheduleIfSelected();
       }, true);
-      new ResizeObserver(scheduleIfSelected).observe(document.body, { box: 'border-box' });
+      let bodySize = document.body.getBoundingClientRect();
+      new ResizeObserver(() => {
+        const next = document.body.getBoundingClientRect();
+        if (next.width === bodySize.width && next.height === bodySize.height) return;
+        bodySize = next;
+        scheduleIfSelected();
+      }).observe(document.body, { box: 'border-box' });
       window.addEventListener('resize', scheduleIfSelected);
     })();
     """

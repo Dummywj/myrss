@@ -650,8 +650,9 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         let preview = data.flatMap { UIImage(data: $0 as Data) }
         let geometry = tap.flatMap { imageGeometry($0, in: window) }
         let owner = documentOwner
+        let theme = lastContent?.theme ?? appliedTheme ?? .original
         let overlay = ImageZoomView(articleID: articleID, source: resolved.canonicalSource, variant: variant,
-                                    client: client, preview: preview, imageSize: tap?.imageSize)
+                                    client: client, preview: preview, imageSize: tap?.imageSize, theme: theme)
         let controller = ImageZoomController(zoomView: overlay)
         lightbox = controller
         overlay.onClose = { [weak self, weak controller] in

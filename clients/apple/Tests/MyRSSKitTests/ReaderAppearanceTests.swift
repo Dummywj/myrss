@@ -109,6 +109,25 @@ struct ReaderAppearanceTests {
         }
     }
 
+    @Test(arguments: ReaderTheme.allCases)
+    func imageViewerPaletteFollowsReaderSurfaceAndKeepsControlsLegible(theme: ReaderTheme) throws {
+        let reader = theme.palette
+        let viewer = theme.imageViewerPalette
+        #expect(viewer.background == reader.readerBackground)
+        #expect(viewer.controlBackground == reader.cardSubtleBackground)
+        #expect(viewer.controlForeground == reader.primaryText)
+        #expect(viewer.controlBorder == reader.separator)
+        #expect(viewer.feedbackBackground == reader.controlBackground)
+        #expect(viewer.feedbackForeground == reader.primaryText)
+        #expect(viewer.colorScheme == reader.colorScheme)
+
+        for surface in [viewer.controlBackground, viewer.feedbackBackground] {
+            let contrast = try #require(ThemeColorMetrics.contrastRatio(
+                foreground: viewer.controlForeground, background: surface))
+            #expect(contrast >= 4.5, "Low image viewer control contrast \(contrast) in \(theme.rawValue)")
+        }
+    }
+
     @Test func sizeHalfPointSteppingFormattingAndLegacyIntCompatibility() throws {
         let name = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))

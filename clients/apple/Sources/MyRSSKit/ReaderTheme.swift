@@ -58,6 +58,31 @@ public struct AppThemePalette: Equatable, Sendable {
     }
 }
 
+/// Semantic colors used by the article image viewer. Keeping this mapping beside the reader
+/// palette prevents the full-screen viewer from falling back to a platform-white surface when
+/// the article is using a paper or dark reading theme.
+public struct ReaderImageViewerPalette: Equatable, Sendable {
+    public let background: String
+    public let controlBackground: String
+    public let controlForeground: String
+    public let controlBorder: String
+    public let feedbackBackground: String
+    public let feedbackForeground: String
+    public let colorScheme: ThemeColorScheme
+
+    public init(background: String, controlBackground: String, controlForeground: String,
+                controlBorder: String, feedbackBackground: String, feedbackForeground: String,
+                colorScheme: ThemeColorScheme) {
+        self.background = background
+        self.controlBackground = controlBackground
+        self.controlForeground = controlForeground
+        self.controlBorder = controlBorder
+        self.feedbackBackground = feedbackBackground
+        self.feedbackForeground = feedbackForeground
+        self.colorScheme = colorScheme
+    }
+}
+
 public enum ReaderTheme: String, CaseIterable, Sendable {
     case original, sepia, gray, charcoal, black
 
@@ -197,6 +222,22 @@ public enum ReaderTheme: String, CaseIterable, Sendable {
                 colorScheme: .dark
             )
         }
+    }
+
+    /// The image viewer uses the same reading surface as the article and semantic chrome colors
+    /// for its controls. This keeps close, error, loading and feedback states legible in every
+    /// light, paper, gray and dark theme.
+    public var imageViewerPalette: ReaderImageViewerPalette {
+        let palette = self.palette
+        return ReaderImageViewerPalette(
+            background: palette.readerBackground,
+            controlBackground: palette.cardSubtleBackground,
+            controlForeground: palette.primaryText,
+            controlBorder: palette.separator,
+            feedbackBackground: palette.controlBackground,
+            feedbackForeground: palette.primaryText,
+            colorScheme: palette.colorScheme
+        )
     }
 
     var colors: [String: String] {

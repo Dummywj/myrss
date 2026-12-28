@@ -302,7 +302,7 @@ import Testing
 
 @Suite("iOS fallback reader header selection")
 struct ReaderFallbackHeaderSelectionTests {
-    @Test func nonWebReaderMetaLineEnablesTextSelection() throws {
+    @Test func nonWebReaderTitleAndMetaLineEnableTextSelection() throws {
         let sources = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -310,6 +310,8 @@ struct ReaderFallbackHeaderSelectionTests {
             .appendingPathComponent("Sources")
         let reader = try String(contentsOf: sources.appendingPathComponent("MyRSSiOSUI/Reader/ArticleReaderView.swift"),
                                 encoding: .utf8)
+        let titlePattern = #"Text\(title\(article\)\)\s*\.font\([^\n]+\)\.lineSpacing\(4\)\.textSelection\(\.enabled\)"#
+        #expect(reader.range(of: titlePattern, options: .regularExpression) != nil)
         let pattern = #"Text\(metaLine\(article\)\)\.lineLimit\(2\)\s*\.textSelection\(\.enabled\)"#
         #expect(reader.range(of: pattern, options: .regularExpression) != nil)
     }
