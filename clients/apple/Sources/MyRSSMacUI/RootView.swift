@@ -25,6 +25,9 @@ public struct RootView: View {
         .background(palette.windowBackgroundColor.ignoresSafeArea())
         .appTheme(theme, preferredColorScheme: preferences.preferredColorScheme)
         .background(MacWindowThemeBridge(palette: palette, preferredColorScheme: preferences.preferredColorScheme))
+#if os(macOS)
+        .background(MainWindowTitlebarZoom())
+#endif
     }
 
     private func content(theme: ReaderTheme, palette: AppThemePalette) -> some View {

@@ -3,6 +3,251 @@ import MyRSSKit
 import MyRSSSharedUI
 import SwiftUI
 
+#if os(macOS)
+/// The state kept while the main window is expanded to its screen's visible frame.
+///
+/// This is deliberately separate from `NSWindow` so the frame transitions can be
+/// exercised without creating a window or relying on AppKit's standard zoom
+/// implementation. A window that starts out filling the screen has no saved frame,
+/// so the first restore uses the same normal size as the main scene's default size.
+struct MainWindowZoomState {
+    static let edgeTolerance: CGFloat = 2
+    static let defaultFrameSize = CGSize(width: 1_100, height: 720)
+
+    private(set) var savedFrame: NSRect?
+    private(set) var isZoomed = false
+
+    mutating func toggle(currentFrame: NSRect, visibleFrame: NSRect, minimumSize: CGSize,
+                         isFullScreen: Bool) -> NSRect? {
+        guard !isFullScreen, visibleFrame.width > 0, visibleFrame.height > 0 else { return nil }
+
+        if isZoomed || Self.matches(currentFrame, visibleFrame) {
+            let target = Self.clampedRestoreFrame(savedFrame, visibleFrame: visibleFrame, minimumSize: minimumSize)
+            savedFrame = nil
+            isZoomed = false
+            return target
+        }
+
+        savedFrame = currentFrame
+        isZoomed = true
+        return visibleFrame
+    }
+
+    /// A drag or live resize after the animated transition means the old restore
+    /// frame no longer describes what the user considers their normal window.
+    mutating func noteManualFrameChange(currentFrame: NSRect, visibleFrame: NSRect) {
+        guard isZoomed, !Self.matches(currentFrame, visibleFrame) else { return }
+        savedFrame = nil
+        isZoomed = false
+    }
+
+    static func matches(_ lhs: NSRect, _ rhs: NSRect, tolerance: CGFloat = edgeTolerance) -> Bool {
+        abs(lhs.minX - rhs.minX) <= tolerance &&
+        abs(lhs.minY - rhs.minY) <= tolerance &&
+        abs(lhs.maxX - rhs.maxX) <= tolerance &&
+        abs(lhs.maxY - rhs.maxY) <= tolerance
+    }
+
+    static func clampedRestoreFrame(_ frame: NSRect?, visibleFrame: NSRect, minimumSize: CGSize) -> NSRect {
+        let minimumWidth = min(max(minimumSize.width, 0), visibleFrame.width)
+        let minimumHeight = min(max(minimumSize.height, 0), visibleFrame.height)
+        let width: CGFloat
+        let height: CGFloat
+        let origin: NSPoint
+        if let frame {
+            width = min(max(frame.width, minimumWidth), visibleFrame.width)
+            height = min(max(frame.height, minimumHeight), visibleFrame.height)
+            origin = frame.origin
+        } else {
+            width = min(max(defaultFrameSize.width, minimumWidth), visibleFrame.width)
+            height = min(max(defaultFrameSize.height, minimumHeight), visibleFrame.height)
+            origin = NSPoint(x: visibleFrame.midX - width / 2, y: visibleFrame.midY - height / 2)
+        }
+        let x = min(max(origin.x, visibleFrame.minX), visibleFrame.maxX - width)
+        let y = min(max(origin.y, visibleFrame.minY), visibleFrame.maxY - height)
+        return NSRect(x: x, y: y, width: width, height: height)
+    }
+}
+
+/// Keeps event-shape checks independent of private AppKit view class names.
+struct MainWindowTitlebarHitPolicy {
+    static func accepts(leftMouseDown: Bool, clickCount: Int, buttonNumber: Int,
+                        inTitlebar: Bool, hitInteractiveControl: Bool,
+                        hitTrafficLight: Bool, isFullScreen: Bool) -> Bool {
+        leftMouseDown && clickCount == 2 && buttonNumber == 0 && inTitlebar &&
+            !hitInteractiveControl && !hitTrafficLight && !isFullScreen
+    }
+}
+
+/// Installs the titlebar monitor on the main `WindowGroup` window. The native
+/// standard zoom is not used because SwiftUI's split-view toolbar can consume the
+/// titlebar double click before `performZoom` sees it.
+struct MainWindowTitlebarZoom: NSViewRepresentable {
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) { view.attachIfNeeded() }
+
+    @MainActor
+    final class Probe: NSView {
+        private weak var observedWindow: NSWindow?
+        private var eventMonitor: Any?
+        private var notificationTokens: [NSObjectProtocol] = []
+        private var state = MainWindowZoomState()
+        private var transitionID = 0
+        private var transitionActive = false
+        private var lastVisibleFrame: NSRect?
+        private var trackingTitlebarDrag = false
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            detach()
+            attachIfNeeded()
+        }
+
+        isolated deinit { detach() }
+
+        func attachIfNeeded() {
+            guard let window else { return }
+            if observedWindow === window { return }
+            detach()
+            observedWindow = window
+            lastVisibleFrame = visibleFrame(for: window)
+
+            let center = NotificationCenter.default
+            notificationTokens = [
+                center.addObserver(forName: NSWindow.didMoveNotification, object: window, queue: .main) {
+                    [weak self] _ in Task { @MainActor in self?.windowFrameChanged() }
+                },
+                center.addObserver(forName: NSWindow.didEndLiveResizeNotification, object: window, queue: .main) {
+                    [weak self] _ in Task { @MainActor in self?.windowFrameChanged() }
+                },
+            ]
+            let mouseMask = NSEvent.EventTypeMask.leftMouseDown.union(.leftMouseDragged).union(.leftMouseUp)
+            eventMonitor = NSEvent.addLocalMonitorForEvents(matching: mouseMask) { [weak self] event in
+                guard let self, let window = self.observedWindow, event.window === window else { return event }
+                if event.type == .leftMouseDragged {
+                    if self.trackingTitlebarDrag, let visible = self.visibleFrame(for: window) {
+                        self.state.noteManualFrameChange(currentFrame: window.frame, visibleFrame: visible)
+                    }
+                    return event
+                }
+                if event.type == .leftMouseUp {
+                    self.trackingTitlebarDrag = false
+                    return event
+                }
+                let inTitlebar = self.isInTitlebar(event.locationInWindow, window: window)
+                let hitControl = self.hitInteractiveControl(at: event.locationInWindow, in: window)
+                let hitTrafficLight = self.hitTrafficLight(at: event.locationInWindow, in: window)
+                if event.clickCount == 1 {
+                    self.trackingTitlebarDrag = inTitlebar && !hitControl && !hitTrafficLight
+                }
+                let accepts = MainWindowTitlebarHitPolicy.accepts(
+                    leftMouseDown: event.type == .leftMouseDown,
+                    clickCount: event.clickCount,
+                    buttonNumber: event.buttonNumber,
+                    inTitlebar: inTitlebar,
+                    hitInteractiveControl: hitControl,
+                    hitTrafficLight: hitTrafficLight,
+                    isFullScreen: window.styleMask.contains(.fullScreen)
+                )
+                guard accepts else { return event }
+                self.trackingTitlebarDrag = false
+                self.toggle(window)
+                // Do not let the second mouse-down reach a titlebar button or begin
+                // a competing native zoom. The first click remains untouched, so a
+                // single click followed by a drag keeps standard window movement.
+                return nil
+            }
+        }
+
+        private func detach() {
+            if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
+            eventMonitor = nil
+            let center = NotificationCenter.default
+            notificationTokens.forEach(center.removeObserver)
+            notificationTokens.removeAll()
+            observedWindow = nil
+            state = MainWindowZoomState()
+            transitionID += 1
+            transitionActive = false
+            lastVisibleFrame = nil
+            trackingTitlebarDrag = false
+        }
+
+        private func visibleFrame(for window: NSWindow) -> NSRect? {
+            (window.screen ?? NSScreen.main)?.visibleFrame
+        }
+
+        private func toggle(_ window: NSWindow) {
+            guard !window.styleMask.contains(.fullScreen), let visible = visibleFrame(for: window) else { return }
+            guard let target = state.toggle(currentFrame: window.frame, visibleFrame: visible,
+                                            minimumSize: window.minSize, isFullScreen: false) else { return }
+            transitionActive = true
+            transitionID += 1
+            let id = transitionID
+            window.setFrame(target, display: true, animate: true)
+            // AppKit does not expose the duration used by setFrame(_:animate:),
+            // but this covers its standard titlebar animation and leaves enough
+            // time for the final didMove notification to settle.
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(350)) { [weak self] in
+                guard let self, self.transitionID == id else { return }
+                self.transitionActive = false
+            }
+        }
+
+        private func windowFrameChanged() {
+            guard !transitionActive, let window = observedWindow, let visible = visibleFrame(for: window) else { return }
+            if let lastVisibleFrame, !MainWindowZoomState.matches(lastVisibleFrame, visible) {
+                // A display arrangement or resolution change can make a formerly
+                // expanded frame look smaller without any user drag. Keep the
+                // saved normal frame so restore can clamp it to this screen.
+                self.lastVisibleFrame = visible
+                return
+            }
+            lastVisibleFrame = visible
+            state.noteManualFrameChange(currentFrame: window.frame, visibleFrame: visible)
+        }
+
+        private func hitTrafficLight(at point: NSPoint, in window: NSWindow) -> Bool {
+            for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                guard let button = window.standardWindowButton(kind) else { continue }
+                let frame = button.convert(button.bounds, to: nil)
+                if frame.contains(point) { return true }
+            }
+            return false
+        }
+
+        private func hitInteractiveControl(at point: NSPoint, in window: NSWindow) -> Bool {
+            guard let content = window.contentView else { return false }
+            let localPoint = content.convert(point, from: nil)
+            guard let hit = content.hitTest(localPoint) else { return false }
+            var current: NSView? = hit
+            while let view = current {
+                if view is NSControl || view is NSText || view is NSScrollView { return true }
+                let name = String(describing: type(of: view)).lowercased()
+                if name.contains("button") || name.contains("textfield") || name.contains("searchfield") ||
+                    name.contains("segmented") || name.contains("menubutton") || name.contains("toolbaritem") {
+                    return true
+                }
+                current = view.superview
+            }
+            return false
+        }
+
+        private func isInTitlebar(_ point: NSPoint, window: NSWindow) -> Bool {
+            let frameBounds = NSRect(origin: .zero, size: window.frame.size)
+            guard frameBounds.contains(point) else { return false }
+            // contentLayoutRect is in the window's base coordinate system. Its top
+            // edge is below the native titlebar and toolbar area, including any
+            // titlebar accessories installed by SwiftUI.
+            let titlebarTop = window.contentLayoutRect.maxY
+            return point.y >= titlebarTop - MainWindowZoomState.edgeTolerance
+        }
+    }
+}
+#endif
+
 /// Tabbed Settings and sheets can keep a nonresizable NSWindow even when their
 /// SwiftUI content has flexible frames. Apply the same minimum to the native window.
 struct ResizableWindow: NSViewRepresentable {
