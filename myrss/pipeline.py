@@ -395,6 +395,10 @@ def step_process(ident):
             # pre-rendered Chinese body through the normal asset/publish gate.
             article.content_html = normalize_structure(article.content_html)
             article.content_html_zh = article.content_html
+            from myrss.html_lint import repair_html
+
+            article.content_html = repair_html(article.content_html, article.url or "")
+            article.content_html_zh = repair_html(article.content_html_zh, article.url or "")
             db.commit()
             set_stage(ident, "assets_ready", "processed")
             return
@@ -405,12 +409,24 @@ def step_process(ident):
             article.content_html = normalize(article.content_html)
             article.content_html_zh = None
             article.translation = None
+            from myrss.html_lint import repair_html
+
+            article.content_html = repair_html(article.content_html, article.url or "")
             db.commit()
     if needs_translation:
         with Session(engine()) as db:
             article = db.get(Article, ident)
             old_html = article.content_html
             new_html = normalize_structure(old_html)
+            # Repair the source before translating it so the translation
+            # fingerprint is calculated over the final deterministic DOM.
+            # A cached completed translation is immutable here.  If its source
+            # is malformed, the publish gate must reject it rather than change
+            # the source underneath its cache.
+            if not (article.translation and article.translation.get("status") == "done"):
+                from myrss.html_lint import repair_html
+
+                new_html = repair_html(new_html, article.url or "")
             if new_html != old_html:
                 article.content_html = new_html
                 retarget_translation(article, old_html, new_html)
@@ -461,12 +477,27 @@ def step_process(ident):
         if state != "done":
             raise StageFailure({"code": "ai_summary_" + state,
                                 "message": "AI 总结未完成"}, TRANSLATION_RETRY_HOURS)
+    # The translation and summary passes are complete.  Repair both sides once
+    # before entering the publish gate, keeping this deterministic and bounded.
+    with Session(engine()) as db:
+        article = db.get(Article, ident)
+        from myrss.html_lint import repair_html
+
+        old_html = article.content_html
+        cached = article.translation or {}
+        new_html = old_html if cached.get("status") == "done" else repair_html(old_html, article.url or "")
+        if new_html != old_html:
+            retarget_translation(article, old_html, new_html)
+        article.content_html = new_html
+        article.content_html_zh = repair_html(article.content_html_zh, article.url or "")
+        db.commit()
     set_stage(ident, "assets_ready", "processed")
 
 
 def publish_violations(article, pending_images):
     import re
 
+    from myrss.html_lint import lint_article
     from myrss.translation import english, english_title, needs_summary
     from myrss.translation_dom import fingerprint, prepare
 
@@ -494,6 +525,8 @@ def publish_violations(article, pending_images):
         problems.append("untranslated_summary")
     if not body_complete(article):
         problems.append("body_incomplete")
+    for violation in lint_article(article):
+        problems.append("html_lint:" + violation["code"])
     return problems
 
 

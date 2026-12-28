@@ -20,6 +20,7 @@ from myrss.column_markdown import render_markdown
 from myrss.config import settings
 from myrss.cover_thumbnails import prewarm_cover
 from myrss.display import first_image, is_local_image_url, sanitize_html
+from myrss.html_lint import lint_html, repair_html
 from myrss.models import (
     COLUMN_LESSON_CONTENT_TYPE,
     Article,
@@ -246,6 +247,11 @@ def publish_lesson(
     if _ingest_local_images(document, asset_dir) or markdown is None:
         body_html = serialize(document)
     body = sanitize_html(body_html, url or "", strip_promotional_links=False)
+    body = repair_html(body, url or "")
+    violations = lint_html(body, base=url or "")
+    if violations:
+        details = ",".join(item["code"] for item in violations)
+        raise ValueError(f"HTML lint failed: {details}")
     document = html.fragment_fromstring(body or "", create_parent="div")
     plain_text = document.text_content()
     if not plain_text.strip() and not document.xpath(".//img"):
