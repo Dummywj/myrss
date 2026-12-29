@@ -126,7 +126,7 @@ struct ArticleReaderView: View {
 
     private var reader: some View {
         let detail = model.detail
-        let embed = model.article.flatMap { ArticleHTML.videoEmbed(for: $0.url) }
+        let embed = self.embed
         let html = detail.flatMap { webHTML($0, embed: embed) }
         let showsWebBody = html != nil
         let lead = detail.flatMap {
@@ -338,9 +338,13 @@ struct ArticleReaderView: View {
         let background: Bool
     }
 
+    private var embed: VideoEmbed? {
+        model.article.flatMap { ArticleHTML.videoEmbed(for: $0.url, bilibiliMobilePlayer: true) }
+    }
+
     private var webMode: Bool {
         guard let detail = model.detail else { return false }
-        return webHTML(detail, embed: model.article.flatMap { ArticleHTML.videoEmbed(for: $0.url) }) != nil
+        return webHTML(detail, embed: embed) != nil
     }
 
     private func updateChrome(offset: Double, maxOffset: Double?) {

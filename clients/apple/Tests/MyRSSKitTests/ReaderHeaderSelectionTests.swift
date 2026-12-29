@@ -9,6 +9,22 @@ import MyRSSSharedUI
 @Suite("Reader header selection")
 @MainActor
 struct ReaderHeaderSelectionTests {
+    @Test func translatedBylineGrowsAtNarrowWidths() {
+        let meta = "B站稍后再看 · 静夜星火 · 2026-12-29 21:01"
+        func height(width: Double, translationModel: String?) -> CGFloat {
+            let model = ReaderHeaderView.Model(title: "Reader title", meta: meta, badge: "视频",
+                                               isRead: false, isStarred: false, canOpen: true)
+            let layout = ReaderLayout(viewportWidth: width, fontSize: 17)
+            return NSHostingView(rootView: ReaderHeaderView(model: model, layout: layout, titleSize: 24,
+                                                            translationModel: translationModel)).fittingSize.height
+        }
+        let translationModel = "DeepSeek V4.1 Flash with a long model name for narrow reader columns"
+        let narrowIncrease = height(width: 300, translationModel: translationModel) - height(width: 300, translationModel: nil)
+        let wideIncrease = height(width: 700, translationModel: translationModel) - height(width: 700, translationModel: nil)
+        #expect(narrowIncrease > 10)
+        #expect(wideIncrease < 1)
+    }
+
     @Test func titleAndMetadataOfferCopyAndPassWheelInputToWebKit() async throws {
         try await withSharedHost {
             _ = NSApplication.shared
@@ -232,6 +248,29 @@ struct ReaderHeaderSelectionTests {
             container.endPresentation()
             #expect(host.web.scrollView.panGestureRecognizer.view === host.web.scrollView)
         }
+    }
+
+    @Test func translatedBylineWrapsAndKeepsAllTextSelectableOnPhone() throws {
+        let meta = "B站稍后再看 · 静夜星火 · 2026-12-29 21:01"
+        let translationModel = "DeepSeek V4.1 Flash"
+        let model = ReaderHeaderView.Model(title: "Reader title", meta: meta, badge: "视频",
+                                           isRead: false, isStarred: false, canOpen: true)
+        let layout = ReaderLayout(viewportWidth: 320, fontSize: 17)
+        let hosting = UIHostingController(rootView: ReaderHeaderView(model: model, layout: layout, titleSize: 24,
+                                                                      translationModel: translationModel))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        window.rootViewController = hosting
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+
+        let byline = try #require(descendants(of: hosting.view).compactMap { $0 as? SelectableHeaderTextView }
+            .first { $0.accessibilityIdentifier == "readerHeaderByline" })
+        #expect(byline.text == "\(meta) · \(translationModel)")
+        #expect(byline.isSelectable)
+        #expect(byline.textContainer.maximumNumberOfLines == 0)
+        #expect(byline.textContainer.lineBreakMode == .byWordWrapping)
+        #expect(byline.bounds.height > UIFont.preferredFont(forTextStyle: .footnote).lineHeight * 1.5)
     }
 
     @Test func selectableHeaderAppliesDarkPaletteTokens() async throws {

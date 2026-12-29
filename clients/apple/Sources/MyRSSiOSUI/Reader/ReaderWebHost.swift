@@ -849,7 +849,9 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
                  preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
         // Article scripts stay blocked by the document CSP; JavaScript is enabled only so a framed player can run.
         preferences.allowsContentJavaScript = embed != nil
-        preferences.preferredContentMode = embed != nil ? .desktop : .recommended
+        if let embed {
+            preferences.preferredContentMode = embed.usesBilibiliMobilePlayer ? .mobile : .desktop
+        }
         let decision = ArticleHTML.navigation(url: action.request.url,
             userActivated: action.navigationType == .linkActivated, initialDocument: initialDocument,
             mainFrame: action.targetFrame?.isMainFrame == true, embedding: embed != nil,

@@ -104,8 +104,6 @@ package struct ReaderHeaderView: View {
                 text: displayTitle,
                 font: .system(size: titleSize * 1.04, weight: .bold),
                 lineSpacing: 3,
-                lineLimit: 0,
-                lineBreakMode: .byWordWrapping,
                 colorHex: palette.primaryText,
                 tintHex: palette.accent,
                 isDark: palette.colorScheme == .dark,
@@ -138,10 +136,9 @@ package struct ReaderHeaderView: View {
 
     @ViewBuilder private var byline: some View {
         #if os(macOS)
-        if translationModel != nil {
-            Text(verbatim: displayByline).lineLimit(1).truncationMode(.middle)
-        } else {
-            Text(model.meta).lineLimit(2)
+        if !displayByline.isEmpty {
+            Text(verbatim: displayByline)
+                .fixedSize(horizontal: false, vertical: true)
         }
         #else
         if !displayByline.isEmpty {
@@ -150,8 +147,6 @@ package struct ReaderHeaderView: View {
                 text: displayByline,
                 font: .textStyle(.footnote),
                 lineSpacing: 0,
-                lineLimit: translationModel != nil ? 1 : 2,
-                lineBreakMode: translationModel != nil ? .byTruncatingMiddle : .byTruncatingTail,
                 colorHex: palette.secondaryText,
                 tintHex: palette.accent,
                 isDark: palette.colorScheme == .dark,
@@ -211,8 +206,6 @@ package final class SelectableHeaderTextView: UITextView {
         let text: String
         let font: FontSpec
         let lineSpacing: CGFloat
-        let lineLimit: Int
-        let lineBreakMode: NSLineBreakMode
         let colorHex: String
         let tintHex: String
         let isDark: Bool
@@ -234,6 +227,8 @@ package final class SelectableHeaderTextView: UITextView {
         isOpaque = false
         textContainerInset = .zero
         textContainer.lineFragmentPadding = 0
+        textContainer.maximumNumberOfLines = 0
+        textContainer.lineBreakMode = .byWordWrapping
         dataDetectorTypes = []
         showsHorizontalScrollIndicator = false
         showsVerticalScrollIndicator = false
@@ -257,9 +252,6 @@ package final class SelectableHeaderTextView: UITextView {
             if isFirstResponder { resignFirstResponder() }
         }
 
-        textContainer.maximumNumberOfLines = configuration.lineLimit
-        textContainer.lineBreakMode = configuration.lineBreakMode
-
         let resolvedFont: UIFont = switch configuration.font {
         case .system(let size, let weight):
             UIFont.systemFont(ofSize: size, weight: weight)
@@ -269,9 +261,7 @@ package final class SelectableHeaderTextView: UITextView {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = configuration.lineSpacing
         paragraph.alignment = .natural
-        // Setting tail truncation on NSParagraphStyle truncates at line 1 in TextKit;
-        // keep word wrapping on the paragraph and let textContainer enforce multi-line limits.
-        paragraph.lineBreakMode = configuration.lineLimit == 1 ? configuration.lineBreakMode : .byWordWrapping
+        paragraph.lineBreakMode = .byWordWrapping
 
         let resolvedColor = UIColor(Color(hex: configuration.colorHex))
         tintColor = UIColor(Color(hex: configuration.tintHex))
@@ -292,8 +282,6 @@ package final class SelectableHeaderTextView: UITextView {
             text: current.text,
             font: current.font,
             lineSpacing: current.lineSpacing,
-            lineLimit: current.lineLimit,
-            lineBreakMode: current.lineBreakMode,
             colorHex: current.colorHex,
             tintHex: current.tintHex,
             isDark: current.isDark,
@@ -308,8 +296,6 @@ private struct SelectableHeaderText: UIViewRepresentable {
     let text: String
     let font: SelectableHeaderTextView.Configuration.FontSpec
     let lineSpacing: CGFloat
-    let lineLimit: Int
-    let lineBreakMode: NSLineBreakMode
     let colorHex: String
     let tintHex: String
     let isDark: Bool
@@ -338,7 +324,7 @@ private struct SelectableHeaderText: UIViewRepresentable {
             let unbounded = uiView.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: maxHeight))
             let targetWidth = min(ceil(unbounded.width), proposedWidth)
             let fitting = uiView.sizeThatFits(CGSize(width: targetWidth, height: maxHeight))
-            return CGSize(width: min(ceil(fitting.width), proposedWidth), height: ceil(fitting.height))
+            return CGSize(width: targetWidth, height: ceil(fitting.height))
         }
         let unbounded = uiView.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: maxHeight))
         return CGSize(width: ceil(unbounded.width), height: ceil(unbounded.height))
@@ -350,8 +336,6 @@ private struct SelectableHeaderText: UIViewRepresentable {
             text: text,
             font: font,
             lineSpacing: lineSpacing,
-            lineLimit: lineLimit,
-            lineBreakMode: lineBreakMode,
             colorHex: colorHex,
             tintHex: tintHex,
             isDark: isDark,

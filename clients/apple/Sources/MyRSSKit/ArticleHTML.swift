@@ -4,6 +4,16 @@ import Foundation
 public struct VideoEmbed: Equatable, Sendable {
     public let url: URL
     public let sourceURL: URL
+    fileprivate static let bilibiliMobilePath = "/blackboard/html5mobileplayer.html"
+
+    package var usesBilibiliMobilePlayer: Bool {
+        url.host == "www.bilibili.com" && url.path == Self.bilibiliMobilePath
+    }
+
+    fileprivate var frameSource: String {
+        usesBilibiliMobilePlayer ? frameOrigin + Self.bilibiliMobilePath : frameOrigin
+    }
+
     public var frameOrigin: String { "https://\(url.host ?? "")" }
 }
 
@@ -131,6 +141,7 @@ public enum ArticleHTML {
         guard let url, let embed else { return false }
         return url.scheme?.lowercased() == "https" && url.host?.lowercased() == embed.url.host
             && (url.port == nil || url.port == 443)
+            && (!embed.usesBilibiliMobilePlayer || url.path == VideoEmbed.bilibiliMobilePath)
     }
 
     private static func videoDestination(_ url: URL, playerFrameURL: URL?, embed: VideoEmbed?) -> URL? {
@@ -138,18 +149,20 @@ public enum ArticleHTML {
         if components.scheme == nil, components.host != nil { components.scheme = "https" }
         let host = components.host?.lowercased()
         if components.scheme?.lowercased() == "bilibili" {
-            guard isPlayerFrame(playerFrameURL, embed: embed), embed?.url.host == "player.bilibili.com" else {
+            guard let embed, isPlayerFrame(playerFrameURL, embed: embed),
+                  embed.url.host == "player.bilibili.com" || embed.usesBilibiliMobilePlayer else {
                 return nil
             }
             if host == "video" {
                 let id = String(components.path.dropFirst())
                 if let videoID = bilibiliVideoID(id) { return bilibiliWatchURL(videoID, from: components) }
             }
-            return embed?.sourceURL
+            return embed.sourceURL
         }
         guard let destination = components.url, isWebURL(destination), let host,
               !imageExtensions.contains(destination.pathExtension.lowercased()) else { return nil }
-        if host == "player.bilibili.com", destination.path == "/player.html" {
+        if (host == "player.bilibili.com" && destination.path == "/player.html")
+            || (host == "www.bilibili.com" && destination.path == VideoEmbed.bilibiliMobilePath) {
             let items = components.queryItems ?? []
             let bvid = items.first { $0.name == "bvid" }?.value.flatMap(bilibiliVideoID)
             let aid = items.first { $0.name == "aid" }?.value.flatMap(bilibiliVideoID)
@@ -200,7 +213,7 @@ public enum ArticleHTML {
     }
 
     /// Player page for a video article URL, or nil when the platform has no known embeddable player.
-    public static func videoEmbed(for raw: String?) -> VideoEmbed? {
+    public static func videoEmbed(for raw: String?, bilibiliMobilePlayer: Bool = false) -> VideoEmbed? {
         guard let url = browserURL(raw), let host = url.host?.lowercased() else { return nil }
         func make(_ base: String, _ items: [(String, String)]) -> VideoEmbed? {
             var c = URLComponents(string: base)
@@ -213,8 +226,15 @@ public enum ArticleHTML {
         if host == "bilibili.com" || host.hasSuffix(".bilibili.com") {
             guard let range = url.path.range(of: #"/video/(BV[0-9A-Za-z]+)"#, options: .regularExpression) else { return nil }
             let bvid = String(url.path[range].dropFirst("/video/".count))
+            let part = query("p").flatMap { Int($0) == nil ? nil : ("p", $0) }
+            if bilibiliMobilePlayer {
+                // The mobile player can show its cover before requesting media. Any autoplay value enables autoplay.
+                var items = [("bvid", bvid), ("posterFirst", "1")]
+                if let part { items.append(part) }
+                return make("https://www.bilibili.com" + VideoEmbed.bilibiliMobilePath, items)
+            }
             var items = [("isOutside", "true"), ("autoplay", "false"), ("danmaku", "true"), ("highQuality", "true"), ("bvid", bvid)]
-            if let part = query("p"), Int(part) != nil { items.append(("p", part)) }
+            if let part { items.append(part) }
             return make("https://player.bilibili.com/player.html", items)
         }
         var youtubeID: String?
@@ -589,7 +609,7 @@ public enum ArticleHTML {
         """
         return """
         <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src myrss-image: data:; style-src 'unsafe-inline'\(embed.map { "; frame-src \($0.frameOrigin)" } ?? "")">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src myrss-image: data:; style-src 'unsafe-inline'\(embed.map { "; frame-src \($0.frameSource)" } ?? "")">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <style>
         /* Layout contract: docs/reader-typography.md. One template for iPhone and Mac. */

@@ -122,6 +122,31 @@ struct ArticleDetailTests {
         #expect(ArticleHTML.videoEmbed(for: "https://news.test/post") == nil)
     }
 
+    @Test func mobileBilibiliEmbedUsesCoverFirstAndKeepsBrowserLinks() throws {
+        let source = "https://www.bilibili.com/video/BV1vKSNz7EG8/?p=2"
+        let embed = try #require(ArticleHTML.videoEmbed(for: source, bilibiliMobilePlayer: true))
+        #expect(embed.url.absoluteString == "https://www.bilibili.com/blackboard/html5mobileplayer.html?bvid=BV1vKSNz7EG8&posterFirst=1&p=2")
+        #expect(embed.sourceURL.absoluteString == source)
+        let html = ArticleHTML.document(body: "", fontSize: 17, dark: false, embed: embed)
+        #expect(html.contains("frame-src https://www.bilibili.com/blackboard/html5mobileplayer.html"))
+        #expect(html.contains("<iframe src=\"https://www.bilibili.com/blackboard/html5mobileplayer.html?"))
+        #expect(html.contains("href=\"\(source)\""))
+        #expect(ArticleHTML.navigation(url: embed.url, userActivated: false, initialDocument: false,
+                                       mainFrame: false, embedding: true, embed: embed) == .allowEmbed)
+        #expect(ArticleHTML.navigation(url: embed.sourceURL, userActivated: true, initialDocument: false,
+                                       mainFrame: true, embedding: true, embed: embed) == .openVideoExternally(embed.sourceURL))
+        let deepLink = try #require(URL(string: "bilibili://video/BV1vKSNz7EG8?p=2"))
+        #expect(ArticleHTML.videoPopupURL(deepLink, userActivated: false, playerFrameURL: embed.url, embed: embed)
+            == embed.sourceURL)
+        #expect(ArticleHTML.videoPopupURL(deepLink, userActivated: false, playerFrameURL: embed.sourceURL, embed: embed)
+            == nil)
+        let playerLink = try #require(URL(string: "https://www.bilibili.com/blackboard/html5mobileplayer.html?bvid=BV1vKSNz7EG8&p=2"))
+        #expect(ArticleHTML.videoPopupURL(playerLink, userActivated: false, playerFrameURL: embed.url, embed: embed)
+            == embed.sourceURL)
+        let youtube = "https://youtu.be/abc"
+        #expect(ArticleHTML.videoEmbed(for: youtube, bilibiliMobilePlayer: true) == ArticleHTML.videoEmbed(for: youtube))
+    }
+
     @Test func embedDocumentFramesOnlyThePlayerOrigin() throws {
         let embed = try #require(ArticleHTML.videoEmbed(for: "https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=393"))
         let html = ArticleHTML.document(body: "<p>x</p>", fontSize: 17, dark: false, embed: embed)
