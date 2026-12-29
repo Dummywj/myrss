@@ -172,7 +172,86 @@ struct ArticleReaderView: View {
         let showsWebBody = html != nil
         let waitingForBody = detail == nil && model.message == nil
         let mountsWebBody = showsWebBody || (hasWebBody && waitingForBody)
-        return VStack(spacing: 0) {
+        let presentation = readerPresentation(
+            html: html, body: body, showsWebBody: showsWebBody,
+            mountsWebBody: mountsWebBody, waitingForBody: waitingForBody
+        )
+        .onChange(of: scenePhase) { _, phase in
+            ReaderWebHost.shared.sceneChanged(active: phase == .active, background: phase == .background)
+        }
+        .onChange(of: id) { _, id in
+            closeFind()
+            ReaderWebHost.shared.toc.reset()
+            model.cancelLoading()
+            chrome.reset()
+            shareTask?.cancel()
+            shareFeedback = nil
+            translationOverride = nil
+            model = ArticleDetailModel(id: id, articles: model.articles)
+        }
+
+        let loadKey = LoadKey(id: model.id, revision: model.articles.detailRevision)
+        let loadingReader = presentation.task(id: loadKey) { [model] in
+            await loadReaderDetail(model)
+        }
+        return loadingReader.onDisappear {
+            closeFind()
+            model.cancelLoading()
+            shareTask?.cancel()
+        }
+    }
+
+    private func loadReaderDetail(_ model: ArticleDetailModel) async {
+        guard !Task.isCancelled else { return }
+        model.cancelLoading()
+        await model.load()
+        if !Task.isCancelled, model.detail != nil {
+            model.articles.scheduleDetailWarmup(after: model.id)
+        }
+    }
+
+    private func readerPresentation(
+        html: String?, body: ReaderBodyCache.Value?, showsWebBody: Bool,
+        mountsWebBody: Bool, waitingForBody: Bool
+    ) -> some View {
+        readerLayout(html: html, body: body, showsWebBody: showsWebBody, mountsWebBody: mountsWebBody)
+        .onChange(of: findQuery) {
+            webFindResult = nil
+            plainFindIndex = 1
+        }
+        .onChange(of: showingTranslation) {
+            webFindResult = nil
+            plainFindIndex = 1
+        }
+        .onChange(of: showsWebBody, initial: true) { _, showsWebBody in
+            // While a cold detail is loading, leave the same representable in its
+            // slot under the loading UI. The outgoing DOM still owns its offset.
+            if showsWebBody || !waitingForBody { hasWebBody = showsWebBody }
+            if !showsWebBody {
+                ReaderWebHost.shared.clearFind(session: findSession)
+                ReaderWebHost.shared.toc.reset()
+                webFindResult = nil
+            }
+        }
+        .onChange(of: waitingForBody) { _, waiting in
+            if !waiting && !showsWebBody { hasWebBody = false }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if model.article?.publishedAt != nil {
+                publicationDate
+                    .padding(.horizontal, Theme.readerInset).padding(.vertical, 8)
+                    .background(theme.palette.readerBackgroundColor)
+                    .overlay(alignment: .top) { ThemeDivider(opacity: 0.75) }
+            }
+        }
+        .background(theme.palette.readerBackgroundColor)
+        .navigationTitle("阅读")
+    }
+
+    private func readerLayout(
+        html: String?, body: ReaderBodyCache.Value?, showsWebBody: Bool, mountsWebBody: Bool
+    ) -> some View {
+        VStack(spacing: 0) {
             if showsWebBody && (model.message != nil || model.stateMessage != nil) {
                 errors
                     .padding(.horizontal, Theme.readerInset).padding(.vertical, 20)
@@ -225,61 +304,6 @@ struct ArticleReaderView: View {
                 .padding(.top, showsWebBody && compactBarVisible ? Self.compactFindTopPadding : Self.findTopPadding)
                 .animation(chromeAnimation, value: compactBarVisible)
             }
-        }
-        .onChange(of: findQuery) {
-            webFindResult = nil
-            plainFindIndex = 1
-        }
-        .onChange(of: showingTranslation) {
-            webFindResult = nil
-            plainFindIndex = 1
-        }
-        .onChange(of: showsWebBody, initial: true) { _, showsWebBody in
-            // While a cold detail is loading, leave the same representable in its
-            // slot under the loading UI. The outgoing DOM still owns its offset.
-            if showsWebBody || !waitingForBody { hasWebBody = showsWebBody }
-            if !showsWebBody {
-                ReaderWebHost.shared.clearFind(session: findSession)
-                ReaderWebHost.shared.toc.reset()
-                webFindResult = nil
-            }
-        }
-        .onChange(of: waitingForBody) { _, waiting in
-            if !waiting && !showsWebBody { hasWebBody = false }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if model.article?.publishedAt != nil {
-                publicationDate
-                    .padding(.horizontal, Theme.readerInset).padding(.vertical, 8)
-                    .background(theme.palette.readerBackgroundColor)
-                    .overlay(alignment: .top) { ThemeDivider(opacity: 0.75) }
-            }
-        }
-        .background(theme.palette.readerBackgroundColor)
-        .navigationTitle("阅读")
-        .onChange(of: scenePhase) { _, phase in
-            ReaderWebHost.shared.sceneChanged(active: phase == .active, background: phase == .background)
-        }
-        .onChange(of: id) { _, id in
-            closeFind()
-            ReaderWebHost.shared.toc.reset()
-            model.cancelLoading()
-            chrome.reset()
-            shareTask?.cancel()
-            shareFeedback = nil
-            translationOverride = nil
-            model = ArticleDetailModel(id: id, articles: model.articles)
-        }
-        .task(id: LoadKey(id: model.id, revision: model.articles.detailRevision)) { [model] in
-            guard !Task.isCancelled else { return }
-            model.cancelLoading()
-            await model.load()
-            if !Task.isCancelled, model.detail != nil { model.articles.scheduleDetailWarmup(after: model.id) }
-        }
-        .onDisappear {
-            closeFind()
-            model.cancelLoading()
-            shareTask?.cancel()
         }
     }
 
