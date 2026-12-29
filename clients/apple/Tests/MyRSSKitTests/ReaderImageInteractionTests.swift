@@ -80,6 +80,28 @@ struct ReaderImageInteractionTests {
         }
     }
 
+    @Test func videoNewWindowOpensExactlyOnceWithoutNavigatingTheReader() async throws {
+        try await withSharedHost {
+            let host = ReaderWebHost.isolatedForTests()
+            var videoURLs: [URL] = []
+            var ordinaryURLs: [URL] = []
+            host.openVideo = { videoURLs.append($0) }
+            host.open = { ordinaryURLs.append($0) }
+            let window = mount(host)
+            defer { host.web.removeFromSuperview(); _ = window }
+            host.apply(.init(id: "video-popup", html: """
+                <p id="reader-marker">正文</p>
+                <a target="_blank" href="https://www.bilibili.com/video/BV123/?p=2&amp;t=393">视频</a>
+                """, baseURL: nil, fontSize: 17, theme: .original), paneWidth: 700)
+            try await wait { (try? await evaluate(host, "window.myrssImageClickInstalled === true")) as? Bool == true }
+            _ = try await evaluate(host, "document.querySelector('#content a').click(); true")
+            try await wait { !videoURLs.isEmpty }
+            #expect(videoURLs.map(\.absoluteString) == ["https://www.bilibili.com/video/BV123/?p=2&t=393"])
+            #expect(ordinaryURLs.isEmpty)
+            #expect(try await evaluate(host, "document.querySelector('#reader-marker').textContent") as? String == "正文")
+        }
+    }
+
     @Test func activeImageTracksBothKindsOfImagesAndClearsForText() async throws {
         try await withSharedHost {
             let host = ReaderWebHost.isolatedForTests()

@@ -51,7 +51,7 @@ final class ImageSchemeHandler: NSObject, WKURLSchemeHandler {
 /// One long-lived `WKWebView` shared by every article. The stylesheet is loaded once; opening another
 /// article replaces only the body by script, so there is no new view, no new document and no flash.
 @MainActor
-final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+final class ReaderWebHost: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     static let shared = ReaderWebHost()
 
     let web: WKWebView
@@ -75,7 +75,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     private(set) var documentMutationCount = 0
     private(set) var restoreApplyCount = 0
     private var initialDocument = true
-    private var embedding = false
+    private var embed: VideoEmbed?
     private var templateReady = false
     private var loadedTemplate: String?
     private var documentKey: String?
@@ -113,6 +113,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(imageHandler, forURLScheme: "myrss-image")
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.userContentController.addUserScript(WKUserScript(source: ArticleHTML.selectionScript,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.userContentController.addUserScript(WKUserScript(source: ReaderFindScript.install,
@@ -212,9 +213,10 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             trace("queue-content")
             return
         }
-        embedding = content.embed != nil
+        embed = content.embed
         let key = [content.id, String(content.html.count), String(content.html.hashValue),
-                   content.lead ?? "", content.embed?.url.absoluteString ?? "", content.baseURL?.absoluteString ?? ""].joined(separator: "|")
+                   content.lead ?? "", content.embed?.url.absoluteString ?? "",
+                   content.embed?.sourceURL.absoluteString ?? "", content.baseURL?.absoluteString ?? ""].joined(separator: "|")
         if templateReady, appliedSize != content.fontSize {
             run(ArticleHTML.fontSizeScript(content.fontSize))
             appliedSize = content.fontSize
@@ -829,20 +831,35 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         if let navigation, navigation === activeNavigation { documentFailed() }
     }
 
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if action.targetFrame == nil, let requestedURL = action.request.url,
+           let url = ArticleHTML.videoPopupURL(requestedURL, userActivated: action.navigationType == .linkActivated,
+                                              playerFrameURL: playerFrameURL(for: action), embed: embed) {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
+        return nil
+    }
+
+    private func playerFrameURL(for action: WKNavigationAction) -> URL? {
+        action.sourceFrame.isMainFrame ? nil : action.sourceFrame.request.url
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
         // Article scripts stay blocked by the document CSP; JavaScript is enabled only so a framed player can run.
-        preferences.allowsContentJavaScript = embedding
-        preferences.preferredContentMode = embedding ? .desktop : .recommended
+        preferences.allowsContentJavaScript = embed != nil
+        preferences.preferredContentMode = embed != nil ? .desktop : .recommended
         let decision = ArticleHTML.navigation(url: action.request.url,
             userActivated: action.navigationType == .linkActivated, initialDocument: initialDocument,
-            mainFrame: action.targetFrame?.isMainFrame == true, embedding: embedding)
+            mainFrame: action.targetFrame?.isMainFrame == true, embedding: embed != nil,
+            newWindow: action.targetFrame == nil, playerFrameURL: playerFrameURL(for: action), embed: embed)
         trace("navigation-\(decision)")
         switch decision {
         case .allowInitialDocument:
             initialDocument = false
             return (.allow, preferences)
-        case .allowEmbed: return (.allow, preferences)
+        case .allowEmbed, .allowVideoPopup: return (.allow, preferences)
         case .openVideoExternally(let url):
             UIApplication.shared.open(url, options: [:], completionHandler: nil)
             return (.cancel, preferences)
@@ -950,5 +967,3 @@ public enum ReaderPositionLifecycle {
         }
     }
 }
-
-extension ReaderWebHost: WKUIDelegate {}

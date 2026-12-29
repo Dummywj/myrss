@@ -123,10 +123,11 @@ struct ArticleDetailTests {
     }
 
     @Test func embedDocumentFramesOnlyThePlayerOrigin() throws {
-        let embed = try #require(ArticleHTML.videoEmbed(for: "https://www.bilibili.com/video/BV1xx411c7mD"))
+        let embed = try #require(ArticleHTML.videoEmbed(for: "https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=393"))
         let html = ArticleHTML.document(body: "<p>x</p>", fontSize: 17, dark: false, embed: embed)
         #expect(html.contains("frame-src https://player.bilibili.com"))
         #expect(html.contains("<iframe src=\"https://player.bilibili.com/player.html?"))
+        #expect(html.contains("href=\"https://www.bilibili.com/video/BV1xx411c7mD/?p=2&amp;t=393\""))
         let plain = ArticleHTML.document(body: "<p>x</p>", fontSize: 17, dark: false)
         #expect(!plain.contains("frame-src"))
         #expect(!plain.contains("<iframe"))
@@ -195,6 +196,51 @@ struct ArticleDetailTests {
     func anchorAndUnsupportedSchemeDoNotOpenExternally(raw: String) {
         #expect(ArticleHTML.navigation(url: URL(string: raw), userActivated: true,
                                        initialDocument: false, mainFrame: true) == .cancel)
+    }
+
+    @Test(arguments: [
+        ("https://www.bilibili.com/video/BV123/?p=2&t=120", "https://www.bilibili.com/video/BV123/?p=2&t=120"),
+        ("//www.bilibili.com/video/BV456/?t=393", "https://www.bilibili.com/video/BV456/?t=393"),
+        ("bilibili://video/BV456?p=2&t=40", "https://www.bilibili.com/video/BV456/?p=2&t=40"),
+        ("bilibili://video/123?t=40", "https://www.bilibili.com/video/av123/?t=40"),
+        ("bilibili://home", "https://www.bilibili.com/video/BV123/?t=393&from=reader"),
+        ("https://player.bilibili.com/player.html?bvid=BV456&t=120", "https://www.bilibili.com/video/BV456/?t=120"),
+    ])
+    func playerLinksAndScriptPopupsUseWebDestinations(raw: String, expected: String) throws {
+        let embed = try #require(ArticleHTML.videoEmbed(for: "https://www.bilibili.com/video/BV123/?t=393&from=reader"))
+        let url = try #require(URL(string: raw))
+        let destination = try #require(URL(string: expected))
+        #expect(ArticleHTML.navigation(url: url, userActivated: true, initialDocument: false,
+                                       mainFrame: false, embedding: true, playerFrameURL: embed.url,
+                                       embed: embed) == .openVideoExternally(destination))
+        #expect(ArticleHTML.navigation(url: url, userActivated: false, initialDocument: false,
+                                       mainFrame: false, embedding: true, newWindow: true,
+                                       playerFrameURL: embed.url, embed: embed) == .allowVideoPopup)
+        #expect(ArticleHTML.videoPopupURL(url, userActivated: false, playerFrameURL: embed.url,
+                                         embed: embed)?.absoluteString == expected)
+    }
+
+    @Test func youtubePlayerPopupsKeepTheirWatchParameters() throws {
+        let embed = try #require(ArticleHTML.videoEmbed(for: "https://www.youtube.com/watch?v=abc&t=84s"))
+        let url = try #require(URL(string: "https://www.youtube-nocookie.com/embed/xyz?start=84"))
+        #expect(ArticleHTML.videoPopupURL(url, userActivated: false, playerFrameURL: embed.url, embed: embed)?
+            .absoluteString == "https://www.youtube.com/watch?v=xyz&start=84")
+        let share = try #require(URL(string: "https://youtu.be/xyz?t=84s"))
+        #expect(ArticleHTML.videoPopupURL(share, userActivated: false, playerFrameURL: embed.url, embed: embed) == share)
+    }
+
+    @Test func onlyPlayerFramesCanRequestScriptPopupsAndBilibiliDeepLinks() throws {
+        let embed = try #require(ArticleHTML.videoEmbed(for: "https://www.bilibili.com/video/BV123/"))
+        let wrongFrame = URL(string: "https://player.bilibili.com.example.test")
+        let video = try #require(URL(string: "https://www.bilibili.com/video/BV456/"))
+        let deepLink = try #require(URL(string: "bilibili://video/BV456"))
+        #expect(ArticleHTML.videoPopupURL(video, userActivated: false, playerFrameURL: wrongFrame, embed: embed) == nil)
+        #expect(ArticleHTML.videoPopupURL(video, userActivated: false, playerFrameURL: nil, embed: embed) == nil)
+        #expect(ArticleHTML.videoPopupURL(deepLink, userActivated: true, playerFrameURL: nil, embed: embed) == nil)
+        for raw in ["https://evil-bilibili.com/video/BV456/", "about:blank", "javascript:alert(1)"] {
+            let url = try #require(URL(string: raw))
+            #expect(ArticleHTML.videoPopupURL(url, userActivated: false, playerFrameURL: embed.url, embed: embed) == nil)
+        }
     }
 
     @Test(arguments: ["javascript:alert(1)", "data:text/html,body", "file:///tmp/file", "mailto:person@example.test", "about:blank"])

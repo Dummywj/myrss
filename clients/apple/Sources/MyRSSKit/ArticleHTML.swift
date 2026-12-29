@@ -3,12 +3,14 @@ import Foundation
 /// A third-party player page that may be framed inside the reader, as Folo does for Bilibili and YouTube.
 public struct VideoEmbed: Equatable, Sendable {
     public let url: URL
+    public let sourceURL: URL
     public var frameOrigin: String { "https://\(url.host ?? "")" }
 }
 
 public enum ArticleNavigationDecision: Equatable, Sendable {
     case allowEmbed
     case allowInitialDocument
+    case allowVideoPopup
     case openInBrowser
     case openVideoExternally(URL)
     case cancel
@@ -92,8 +94,18 @@ public enum ArticleHTML {
     }
 
     public static func navigation(url: URL?, userActivated: Bool, initialDocument: Bool, mainFrame: Bool,
-                                  embedding: Bool = false) -> ArticleNavigationDecision {
+                                  embedding: Bool = false, newWindow: Bool = false,
+                                  playerFrameURL: URL? = nil, embed: VideoEmbed? = nil) -> ArticleNavigationDecision {
         guard let url else { return .cancel }
+        if newWindow {
+            if videoPopupURL(url, userActivated: userActivated, playerFrameURL: playerFrameURL, embed: embed) != nil {
+                return .allowVideoPopup
+            }
+            return userActivated && isWebURL(url) ? .openInBrowser : .cancel
+        }
+        if userActivated, let destination = videoDestination(url, playerFrameURL: playerFrameURL, embed: embed) {
+            return .openVideoExternally(destination)
+        }
         if embedding, !mainFrame, !userActivated {
             if url.scheme?.lowercased() == "about" { return .allowEmbed }
             if url.scheme?.lowercased() == "https", isEmbedHost(url.host) { return .allowEmbed }
@@ -101,15 +113,78 @@ public enum ArticleHTML {
         if initialDocument, mainFrame, !userActivated, url.absoluteString == "about:blank" {
             return .allowInitialDocument
         }
-        if userActivated, ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
-            if let host = url.host?.lowercased(),
-               videoLinkHosts.contains(where: { host == $0 || host.hasSuffix("." + $0) }),
-               !imageExtensions.contains(url.pathExtension.lowercased()) {
-                return .openVideoExternally(url)
+        return userActivated && isWebURL(url) ? .openInBrowser : .cancel
+    }
+
+    /// WebKit can report a script-created window as .other even when opened by a player control.
+    public static func videoPopupURL(_ url: URL, userActivated: Bool, playerFrameURL: URL?,
+                                     embed: VideoEmbed?) -> URL? {
+        guard userActivated || isPlayerFrame(playerFrameURL, embed: embed) else { return nil }
+        return videoDestination(url, playerFrameURL: playerFrameURL, embed: embed)
+    }
+
+    private static func isWebURL(_ url: URL) -> Bool {
+        ["http", "https"].contains(url.scheme?.lowercased() ?? "") && url.host != nil
+    }
+
+    private static func isPlayerFrame(_ url: URL?, embed: VideoEmbed?) -> Bool {
+        guard let url, let embed else { return false }
+        return url.scheme?.lowercased() == "https" && url.host?.lowercased() == embed.url.host
+            && (url.port == nil || url.port == 443)
+    }
+
+    private static func videoDestination(_ url: URL, playerFrameURL: URL?, embed: VideoEmbed?) -> URL? {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return nil }
+        if components.scheme == nil, components.host != nil { components.scheme = "https" }
+        let host = components.host?.lowercased()
+        if components.scheme?.lowercased() == "bilibili" {
+            guard isPlayerFrame(playerFrameURL, embed: embed), embed?.url.host == "player.bilibili.com" else {
+                return nil
             }
-            return .openInBrowser
+            if host == "video" {
+                let id = String(components.path.dropFirst())
+                if let videoID = bilibiliVideoID(id) { return bilibiliWatchURL(videoID, from: components) }
+            }
+            return embed?.sourceURL
         }
-        return .cancel
+        guard let destination = components.url, isWebURL(destination), let host,
+              !imageExtensions.contains(destination.pathExtension.lowercased()) else { return nil }
+        if host == "player.bilibili.com", destination.path == "/player.html" {
+            let items = components.queryItems ?? []
+            let bvid = items.first { $0.name == "bvid" }?.value.flatMap(bilibiliVideoID)
+            let aid = items.first { $0.name == "aid" }?.value.flatMap(bilibiliVideoID)
+            if let id = bvid ?? aid {
+                components.percentEncodedQueryItems?.removeAll { ["bvid", "aid"].contains($0.name) }
+                return bilibiliWatchURL(id, from: components)
+            }
+            if isPlayerFrame(playerFrameURL, embed: embed), embed?.url.host == host { return embed?.sourceURL }
+        }
+        if host == "www.youtube-nocookie.com", destination.path.hasPrefix("/embed/") {
+            let id = String(destination.path.dropFirst("/embed/".count))
+            guard id.range(of: #"^[-\w]+$"#, options: .regularExpression) != nil else { return nil }
+            components.host = "www.youtube.com"
+            components.path = "/watch"
+            components.percentEncodedQueryItems = [URLQueryItem(name: "v", value: id)] + (components.percentEncodedQueryItems ?? [])
+            return components.url
+        }
+        guard videoLinkHosts.contains(where: { host == $0 || host.hasSuffix("." + $0) }) else { return nil }
+        return url.scheme == nil ? destination : url
+    }
+
+    private static func bilibiliVideoID(_ id: String) -> String? {
+        if id.range(of: #"^(BV[0-9A-Za-z]+|av[0-9]+)$"#, options: .regularExpression) != nil { return id }
+        if id.range(of: #"^[0-9]+$"#, options: .regularExpression) != nil { return "av" + id }
+        return nil
+    }
+
+    private static func bilibiliWatchURL(_ id: String, from source: URLComponents) -> URL? {
+        var destination = URLComponents()
+        destination.scheme = "https"
+        destination.host = "www.bilibili.com"
+        destination.path = "/video/" + id + "/"
+        destination.percentEncodedQuery = source.percentEncodedQuery
+        destination.percentEncodedFragment = source.percentEncodedFragment
+        return destination.url
     }
 
     private static let videoLinkHosts = ["bilibili.com", "b23.tv", "youtube.com", "youtu.be"]
@@ -130,7 +205,7 @@ public enum ArticleHTML {
         func make(_ base: String, _ items: [(String, String)]) -> VideoEmbed? {
             var c = URLComponents(string: base)
             c?.queryItems = items.map { URLQueryItem(name: $0.0, value: $0.1) }
-            return c?.url.map(VideoEmbed.init(url:))
+            return c?.url.map { VideoEmbed(url: $0, sourceURL: url) }
         }
         func query(_ name: String) -> String? {
             URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == name }?.value
@@ -569,7 +644,8 @@ public enum ArticleHTML {
         pre code { background: none; color: var(--ink); border: 0; padding: 0; font-size: .85em; }
         blockquote { margin: 1.4em 0; padding: .85em 1.15em; border-left: 3.5px solid var(--quote-line); background: var(--quote-bg); border-radius: 0 10px 10px 0; color: var(--ink); font-size: .97em; }
         blockquote > :first-child { margin-top: 0; } blockquote > :last-child { margin-bottom: 0; }
-        .video { position: relative; aspect-ratio: 16 / 9; margin: 0 0 1.6em; border-radius: 10px; overflow: hidden; background: #000; }
+        .video { position: relative; aspect-ratio: 16 / 9; margin: 0 0 .5em; border-radius: 10px; overflow: hidden; background: #000; }
+        .video-source { margin: 0 0 1.6em; }
         .video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
         dt { font-weight: 600; } dd { margin: 0 0 .5em 1.4em; }
         kbd { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .8em; padding: .1em .45em; border: 1px solid var(--hairline); border-bottom-width: 2px; border-radius: 5px; }
@@ -581,7 +657,7 @@ public enum ArticleHTML {
         .hn-meta { font-size: .8em; color: var(--muted); border-top: 1px solid var(--hairline); padding-top: 1em; margin-top: 2.4em; }
         .hn-meta a { color: inherit; }
         \(fillsPane ? ":root { --pad: clamp(20px, 4.5vw, 40px); } body { overflow-wrap: anywhere; } pre { overflow-wrap: normal; }" : "")
-        </style></head><body>\(embed.map { "<div class=\"video\"><iframe src=\"\(escape($0.url.absoluteString))\" allowfullscreen allow=\"fullscreen; picture-in-picture; encrypted-media\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></div>" } ?? "")\(lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "")<div id="content">\(body)</div></body></html>
+        </style></head><body>\(embed.map { "<div class=\"video\"><iframe src=\"\(escape($0.url.absoluteString))\" allowfullscreen allow=\"fullscreen; picture-in-picture; encrypted-media\" referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></div><p class=\"video-source\"><a href=\"\(escape($0.sourceURL.absoluteString))\">在浏览器中打开原视频</a></p>" } ?? "")\(lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "")<div id="content">\(body)</div></body></html>
         """
     }
 }
