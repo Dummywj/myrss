@@ -143,7 +143,7 @@ struct ArticleDetailTests {
         #expect(decide("https://tracker.test/x", embedding: true) == .cancel)
         #expect(decide("http://player.bilibili.com/x", embedding: true) == .cancel)
         #expect(decide("https://player.bilibili.com/x", embedding: true, mainFrame: true) == .cancel)
-        #expect(decide("https://player.bilibili.com/x", embedding: true, userActivated: true) == .openInBrowser)
+        #expect(decide("https://player.bilibili.com/x", embedding: true, userActivated: true) == .openVideoExternally(URL(string: "https://player.bilibili.com/x")!))
     }
 
     @Test(arguments: ["https://example.test/page", "http://example.test/page"])
@@ -151,6 +151,50 @@ struct ArticleDetailTests {
         let url = URL(string: raw)!
         #expect(ArticleHTML.navigation(url: url, userActivated: true, initialDocument: false, mainFrame: false) == .openInBrowser)
         #expect(ArticleHTML.browserURL(raw) == url)
+    }
+
+    @Test(arguments: [
+        "https://bilibili.com/video/BV123/",
+        "https://www.bilibili.com/video/BV123/?t=393",
+        "https://m.bilibili.com/video/BV123/?p=2&t=120",
+        "https://b23.tv/abc?t=393",
+        "https://youtube.com/watch?v=abc&t=84s",
+        "https://www.youtube.com/watch?v=abc",
+        "https://m.youtube.com/watch?v=abc",
+        "http://youtu.be/abc?t=84s&ref=a%2Bb",
+        "https://WWW.BILIBILI.COM/video/BV123/?t=393#player",
+    ])
+    func clickedVideoLinksKeepTheirFullURL(raw: String) throws {
+        let url = try #require(URL(string: raw))
+        for mainFrame in [true, false] {
+            let decision = ArticleHTML.navigation(url: url, userActivated: true, initialDocument: false,
+                                                  mainFrame: mainFrame, embedding: true)
+            guard case .openVideoExternally(let destination) = decision else {
+                Issue.record("Expected system opening for \(raw), got \(decision)")
+                continue
+            }
+            #expect(destination.absoluteString == raw)
+        }
+    }
+
+    @Test(arguments: [
+        "https://notbilibili.com/video/BV123/",
+        "https://evil-bilibili.com/video/BV123/",
+        "https://evil-youtube.com/watch?v=abc",
+        "https://youtube.com.example.test/watch?v=abc",
+        "https://b23.tv.example.test/abc",
+        "https://preview.bilibili.com/cover.JPG?size=large",
+        "https://i.ytimg.com/vi/abc/default.jpg",
+    ])
+    func otherWebLinksUseTheirExistingHandler(raw: String) {
+        #expect(ArticleHTML.navigation(url: URL(string: raw), userActivated: true,
+                                       initialDocument: false, mainFrame: true) == .openInBrowser)
+    }
+
+    @Test(arguments: ["#anchor", "about:blank#anchor", "ftp://bilibili.com/video/BV123/"])
+    func anchorAndUnsupportedSchemeDoNotOpenExternally(raw: String) {
+        #expect(ArticleHTML.navigation(url: URL(string: raw), userActivated: true,
+                                       initialDocument: false, mainFrame: true) == .cancel)
     }
 
     @Test(arguments: ["javascript:alert(1)", "data:text/html,body", "file:///tmp/file", "mailto:person@example.test", "about:blank"])

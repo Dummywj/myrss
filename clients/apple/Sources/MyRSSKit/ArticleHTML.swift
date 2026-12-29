@@ -10,6 +10,7 @@ public enum ArticleNavigationDecision: Equatable, Sendable {
     case allowEmbed
     case allowInitialDocument
     case openInBrowser
+    case openVideoExternally(URL)
     case cancel
 }
 
@@ -101,10 +102,20 @@ public enum ArticleHTML {
             return .allowInitialDocument
         }
         if userActivated, ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
+            if let host = url.host?.lowercased(),
+               videoLinkHosts.contains(where: { host == $0 || host.hasSuffix("." + $0) }),
+               !imageExtensions.contains(url.pathExtension.lowercased()) {
+                return .openVideoExternally(url)
+            }
             return .openInBrowser
         }
         return .cancel
     }
+
+    private static let videoLinkHosts = ["bilibili.com", "b23.tv", "youtube.com", "youtu.be"]
+    private static let imageExtensions: Set<String> = [
+        "apng", "avif", "bmp", "gif", "heic", "ico", "jpeg", "jpg", "png", "svg", "tif", "tiff", "webp",
+    ]
 
     private static let embedHostSuffixes = ["bilibili.com", "hdslb.com", "youtube-nocookie.com", "youtube.com"]
 

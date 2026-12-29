@@ -1,6 +1,7 @@
 import MyRSSKit
 import MyRSSSharedUI
 import SwiftUI
+import UIKit
 import WebKit
 
 struct ReaderWebContent: Equatable {
@@ -842,6 +843,9 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             initialDocument = false
             return (.allow, preferences)
         case .allowEmbed: return (.allow, preferences)
+        case .openVideoExternally(let url):
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            return (.cancel, preferences)
         case .openInBrowser:
             if let url = action.request.url { open(url) }
             return (.cancel, preferences)
