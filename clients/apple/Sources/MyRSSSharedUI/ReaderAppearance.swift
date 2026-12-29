@@ -25,7 +25,11 @@ extension View {
                 .toolbarBackground(.visible, for: .windowToolbar)
         }
         #else
-        if #available(iOS 18.0, *) {
+        if #available(iOS 26.0, *) {
+            // Forcing a custom background visible at the scroll edge can suppress
+            // the native large title in Liquid Glass. Let SwiftUI manage visibility.
+            toolbarBackground(color, for: .navigationBar)
+        } else if #available(iOS 18.0, *) {
             toolbarBackground(color, for: .navigationBar)
                 .toolbarBackgroundVisibility(.visible, for: .navigationBar)
         } else {

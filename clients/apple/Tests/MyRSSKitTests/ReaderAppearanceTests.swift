@@ -28,6 +28,22 @@ struct ReaderAppearanceTests {
         #expect(host.contains("scrollView.verticalScrollIndicatorInsets = insets"))
     }
 
+    @Test func liquidGlassNavigationKeepsAutomaticBackgroundVisibility() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
+        let appearance = try String(
+            contentsOf: sources.appendingPathComponent("MyRSSSharedUI/ReaderAppearance.swift"),
+            encoding: .utf8
+        )
+        // The macOS test runner can guard the modifier; the title itself renders in UIKit.
+        let liquidGlass = try #require(appearance.range(of: "if #available(iOS 26.0, *) {"))
+        let olderIOS = try #require(appearance.range(of: "} else if #available(iOS 18.0, *) {",
+                                                     range: liquidGlass.upperBound..<appearance.endIndex))
+        let modifier = appearance[liquidGlass.upperBound..<olderIOS.lowerBound]
+        #expect(modifier.contains("toolbarBackground(color, for: .navigationBar)"))
+        #expect(!modifier.contains(".visible"))
+    }
+
     @Test(arguments: ReaderTheme.allCases)
     func selectionAndPersistence(theme: ReaderTheme) throws {
         let name = UUID().uuidString
