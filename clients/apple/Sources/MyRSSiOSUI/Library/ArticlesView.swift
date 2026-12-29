@@ -103,8 +103,10 @@ struct ArticleListView: View {
             model.scheduleDetailWarmup()
         }
         .task(id: CoverPrewarmTrigger(first: rows.first?.id, last: rows.last?.id,
-                                      count: rows.count, filter: filter, start: coverStart), priority: .utility) {
-            guard let client = connection.client else { return }
+                                      count: rows.count, filter: filter, start: coverStart,
+                                      clientID: connection.client.map(ObjectIdentifier.init),
+                                      isOnline: connection.requests.isOnline), priority: .utility) {
+            guard let client = connection.client, connection.requests.isOnline else { return }
             await ArticleCoverCache.shared.prefetch(rows, from: coverStart, using: client)
         }
     }
@@ -134,6 +136,8 @@ struct ArticleListView: View {
         let count: Int
         let filter: ArticleFilter
         let start: Int
+        let clientID: ObjectIdentifier?
+        let isOnline: Bool
     }
 
     @ViewBuilder private func row(_ article: Article) -> some View {
@@ -234,8 +238,19 @@ private struct ArticleRow: View {
 
     private var displayTitle: String { ArticlePresentation.displayTitle(for: article, showTranslation: true) }
 
+    private struct CoverLoadKey: Equatable {
+        let url: String
+        let clientID: ObjectIdentifier?
+        let isOnline: Bool
+    }
+
     @ViewBuilder private var cover: some View {
         if let thumbnailURL = ArticlePresentation.coverThumbnailURL(for: article) {
+            let loadKey = CoverLoadKey(
+                url: thumbnailURL,
+                clientID: connection.client.map(ObjectIdentifier.init),
+                isOnline: connection.requests.isOnline
+            )
             Group {
                 if let image = ArticleCoverCache.shared.image(for: thumbnailURL)
                     ?? (coverImage?.url == thumbnailURL ? coverImage?.image : nil) {
@@ -243,16 +258,20 @@ private struct ArticleRow: View {
                 }
                 else { theme.palette.controlBackgroundColor }
             }
-            .task(id: thumbnailURL) {
+            .task(id: loadKey) {
                 let cache = ArticleCoverCache.shared
                 if let image = cache.image(for: thumbnailURL) {
                     coverImage = (thumbnailURL, image)
                     return
                 }
-                guard let client = connection.client,
-                      await cache.load(thumbnailURL, using: client),
-                      !Task.isCancelled, let image = cache.image(for: thumbnailURL) else { return }
-                coverImage = (thumbnailURL, image)
+                guard let client = connection.client else { return }
+                await cache.loadWithRecovery(
+                    thumbnailURL,
+                    using: client,
+                    isOnline: loadKey.isOnline
+                ) { image in
+                    coverImage = (thumbnailURL, image)
+                }
             }
             .accessibilityHidden(true)
         } else { Color.clear }

@@ -205,4 +205,111 @@ struct APIClientTests {
         _ = await task.value
         #expect(fixture.requests.count == 1)
     }
+
+    @Test(arguments: [URLError.Code.networkConnectionLost, .timedOut, .cannotConnectToHost])
+    func imageFetchRetriesTransientNetworkErrorAndSucceeds(code: URLError.Code) async throws {
+        let attempts = RequestCounter()
+        let bytes = Data([0x89, 0x50, 0x4E, 0x47])
+        let fixture = HTTPFixture { _ in
+            if attempts.next() == 1 { throw URLError(code) }
+            return (200, ["Content-Type": "image/png"], bytes)
+        }
+        defer { fixture.close() }
+        let (data, mime) = try await fixture.client.imageData(for: "https://covers.test/retry-\(UUID().uuidString).png")
+        #expect(data == bytes)
+        #expect(mime == "image/png")
+        #expect(fixture.requests.count == 2)
+    }
+
+    @Test func imageFetchDoesNotRetryHTTP404() async {
+        let fixture = HTTPFixture { _ in json(404, problem(404, code: "not_found", detail: "missing")) }
+        defer { fixture.close() }
+        do {
+            _ = try await fixture.client.imageData(for: "https://covers.test/missing-\(UUID().uuidString).png")
+            Issue.record("Expected HTTP 404")
+        } catch let error as APIError {
+            #expect(error.status == 404)
+        } catch {
+            Issue.record(error)
+        }
+        #expect(fixture.requests.count == 1)
+    }
+
+    @Test func imageFetchDoesNotRetryCancellation() async {
+        let fixture = HTTPFixture { _ in throw URLError(.cancelled) }
+        defer { fixture.close() }
+        await #expect(throws: APIError.cancelled) {
+            _ = try await fixture.client.imageData(for: "https://covers.test/cancel-\(UUID().uuidString).png")
+        }
+        #expect(fixture.requests.count == 1)
+
+        let cancelledTaskFixture = HTTPFixture { _ in (200, ["Content-Type": "image/png"], Data([1, 2, 3])) }
+        defer { cancelledTaskFixture.close() }
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            do {
+                _ = try await cancelledTaskFixture.client.imageData(for: "https://covers.test/precancel-\(UUID().uuidString).png")
+                Issue.record("Expected cancellation error")
+            } catch is CancellationError {
+            } catch let error as APIError {
+                #expect(error == .cancelled)
+            } catch {
+                Issue.record(error)
+            }
+        }
+        await task.value
+        #expect(cancelledTaskFixture.requests.isEmpty)
+    }
+
+    @Test func imageFetchDoesNotRetryInvalidMimeType() async {
+        let fixture = HTTPFixture { _ in (200, ["Content-Type": "text/html"], Data("<html></html>".utf8)) }
+        defer { fixture.close() }
+        do {
+            _ = try await fixture.client.imageData(for: "https://covers.test/html-\(UUID().uuidString).png")
+            Issue.record("Expected invalid image response")
+        } catch let error as APIError {
+            if case .transport(let message) = error {
+                #expect(message.contains("text/html"))
+            } else {
+                Issue.record("Unexpected error: \(error)")
+            }
+        } catch {
+            Issue.record(error)
+        }
+        #expect(fixture.requests.count == 1)
+    }
+
+    @Test func imageStorePostsNotificationAndHitsCanonicalMemoryCache() async throws {
+        let bytes = Data([1, 2, 3, 4])
+        let fixture = HTTPFixture { _ in (200, ["Content-Type": "image/png"], bytes) }
+        defer { fixture.close() }
+        let canonical = "/api/v1/images/notify-\(UUID().uuidString).png"
+        let thumbnail = "\(canonical)?w=240"
+
+        var observer: NSObjectProtocol?
+        defer { if let observer { NotificationCenter.default.removeObserver(observer) } }
+        let notified = AsyncStream<String> { continuation in
+            observer = NotificationCenter.default.addObserver(
+                forName: APIClient.didStoreImageNotification,
+                object: fixture.client,
+                queue: nil
+            ) { notification in
+                if let value = notification.userInfo?[APIClient.storedImageCanonicalKey] as? String {
+                    continuation.yield(value)
+                }
+            }
+        }
+
+        _ = try await fixture.client.imageData(for: canonical)
+        var observedCanonical: String?
+        for await value in notified {
+            observedCanonical = value
+            break
+        }
+        #expect(observedCanonical == canonical)
+        let cached = await fixture.client.cachedImageData(for: thumbnail)
+        #expect(cached?.0 == bytes)
+        #expect(cached?.1 == "image/png")
+        #expect(fixture.requests.count == 1)
+    }
 }

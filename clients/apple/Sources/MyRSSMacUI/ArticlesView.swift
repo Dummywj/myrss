@@ -25,7 +25,8 @@ struct ArticleListView: View {
         let client = connection.client
         let coverTrigger = CoverPrewarmTrigger(first: rows.first?.id, last: rows.last?.id,
                                                count: rows.count, filter: filter,
-                                               clientID: client.map(ObjectIdentifier.init))
+                                               clientID: client.map(ObjectIdentifier.init),
+                                               isOnline: connection.requests.isOnline)
         let listSelection = nativeSelection
         let selectedArticleID = listSelection.wrappedValue
         return List(selection: listSelection) {
@@ -183,6 +184,7 @@ struct ArticleListView: View {
         let count: Int
         let filter: ArticleFilter
         let clientID: ObjectIdentifier?
+        var isOnline: Bool = true
     }
 
     /// Prefetch has no visual state. Row appearances can move its window without rebuilding the List.
@@ -206,7 +208,7 @@ struct ArticleListView: View {
             position = ArticleCoverPrefetchPosition(rowIndex: start, filter: trigger.filter, firstID: trigger.first)
             let previous = task
             previous?.cancel()
-            guard let client, !rows.isEmpty else { return }
+            guard let client, !rows.isEmpty, trigger.isOnline else { return }
             task = Task(priority: .utility) { [cache] in
                 // Let the cancelled prefetch detach its cache waiters before choosing candidates.
                 await previous?.value
@@ -448,8 +450,19 @@ private struct ArticleRow: View {
 
     private var displayTitle: String { ArticlePresentation.displayTitle(for: article, showTranslation: true) }
 
+    private struct CoverLoadKey: Equatable {
+        let url: String
+        let clientID: ObjectIdentifier?
+        let isOnline: Bool
+    }
+
     @ViewBuilder private var cover: some View {
         if let thumbnailURL = ArticlePresentation.coverThumbnailURL(for: article) {
+            let loadKey = CoverLoadKey(
+                url: thumbnailURL,
+                clientID: connection.client.map(ObjectIdentifier.init),
+                isOnline: connection.requests.isOnline
+            )
             Group {
                 if let image = ArticleCoverCache.shared.image(for: thumbnailURL)
                     ?? (coverImage?.url == thumbnailURL ? coverImage?.image : nil) {
@@ -457,16 +470,20 @@ private struct ArticleRow: View {
                 }
                 else { theme.palette.controlBackgroundColor }
             }
-            .task(id: thumbnailURL) {
+            .task(id: loadKey) {
                 let cache = ArticleCoverCache.shared
                 if let image = cache.image(for: thumbnailURL) {
                     coverImage = (thumbnailURL, image)
                     return
                 }
-                guard let client = connection.client,
-                      await cache.load(thumbnailURL, using: client),
-                      !Task.isCancelled, let image = cache.image(for: thumbnailURL) else { return }
-                coverImage = (thumbnailURL, image)
+                guard let client = connection.client else { return }
+                await cache.loadWithRecovery(
+                    thumbnailURL,
+                    using: client,
+                    isOnline: loadKey.isOnline
+                ) { image in
+                    coverImage = (thumbnailURL, image)
+                }
             }
             .accessibilityHidden(true)
         } else { Color.clear }

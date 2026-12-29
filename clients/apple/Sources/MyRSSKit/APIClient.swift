@@ -56,6 +56,10 @@ public struct APIResponse: Sendable {
 }
 
 public final class APIClient: Sendable {
+    public static let didStoreImageNotification = Notification.Name("app.myrss.apiClient.didStoreImage")
+    public static let storedImageSourceKey = "source"
+    public static let storedImageCanonicalKey = "canonical"
+
     public let endpoint: ServerEndpoint
     public let requests: RequestControl
     private let images = ImageCache()
@@ -93,18 +97,25 @@ public final class APIClient: Sendable {
 
     /// Looks up cached image bytes without starting a network request.
     public func cachedImageData(for source: String) async -> (Data, String)? {
-        if let cached = await images.value(for: source) { return cached }
+        if let cached = await images.value(for: source) { return (cached.data, cached.mime) }
         let canonical = ImageVariants.original(source)
         let wantedWidth = ImageVariants.width(of: source)
         let online = await requests.isOnline
+        if canonical != source, let cached = await images.value(for: canonical),
+           Self.imageCacheHit(width: cached.width, wantedWidth: wantedWidth, offline: !online) {
+            await images.insert(cached.data, mime: cached.mime, width: cached.width, for: source)
+            return (cached.data, cached.mime)
+        }
         if let stored = await imageDisk?.value(forKey: canonical), Self.imageCacheHit(tag: stored.tag, wantedWidth: wantedWidth, offline: !online) {
             let mime = Self.imageMime(stored.tag)
-            await images.insert(stored.data, mime: mime, for: source)
+            let width = Self.imageWidth(stored.tag)
+            await images.insert(stored.data, mime: mime, width: width, for: source)
             return (stored.data, mime)
         }
         if canonical != source, let stored = await imageDisk?.value(forKey: source), Self.imageCacheHit(tag: stored.tag, wantedWidth: wantedWidth, offline: !online) {
             let mime = Self.imageMime(stored.tag)
-            await images.insert(stored.data, mime: mime, for: source)
+            let width = Self.imageWidth(stored.tag)
+            await images.insert(stored.data, mime: mime, width: width, for: source)
             return (stored.data, mime)
         }
         return nil
@@ -130,15 +141,25 @@ public final class APIClient: Sendable {
     }
 
     private func store(_ image: (Data, String), for source: String) async {
-        await images.insert(image.0, mime: image.1, for: source)
         let canonical = ImageVariants.original(source)
         let newWidth = ImageVariants.width(of: source)
+        await images.insert(image.0, mime: image.1, width: newWidth, for: source)
         let existingTag = await imageDisk?.tag(forKey: canonical)
         let existingWidth = existingTag.flatMap(Self.imageWidth)
         let existingIsOriginal = existingTag.map { Self.imageWidth($0) == nil } ?? false
-        let shouldReplace = existingTag == nil || (newWidth == nil ? true : (!existingIsOriginal && (existingWidth ?? 0) < newWidth!))
-        if shouldReplace { await imageDisk?.insert(image.0, tag: Self.imageTag(mime: image.1, width: newWidth), forKey: canonical) }
-        if canonical != source { await imageDisk?.remove(key: source) }
+        let shouldReplaceDisk = existingTag == nil || (newWidth == nil ? true : (!existingIsOriginal && (existingWidth ?? 0) < newWidth!))
+        if shouldReplaceDisk { await imageDisk?.insert(image.0, tag: Self.imageTag(mime: image.1, width: newWidth), forKey: canonical) }
+        if canonical != source {
+            await imageDisk?.remove(key: source)
+        }
+        NotificationCenter.default.post(
+            name: Self.didStoreImageNotification,
+            object: self,
+            userInfo: [
+                Self.storedImageSourceKey: source,
+                Self.storedImageCanonicalKey: canonical,
+            ]
+        )
     }
 
     private static func imageTag(mime: String, width: Int?) -> String { "\(mime)|\(width.map(String.init) ?? "orig")" }
@@ -149,8 +170,10 @@ public final class APIClient: Sendable {
         return Int(parts[1])
     }
     private static func imageCacheHit(tag: String, wantedWidth: Int?, offline: Bool) -> Bool {
+        imageCacheHit(width: imageWidth(tag), wantedWidth: wantedWidth, offline: offline)
+    }
+    private static func imageCacheHit(width stored: Int?, wantedWidth: Int?, offline: Bool) -> Bool {
         guard !offline else { return true }
-        let stored = imageWidth(tag)
         return stored == nil || (wantedWidth != nil && stored! >= wantedWidth!)
     }
 
@@ -169,6 +192,18 @@ public final class APIClient: Sendable {
     public var imageCacheBytes: Int { get async { await imageDisk?.totalBytes ?? 0 } }
     public func clearImageDiskCache() async { await imageDisk?.removeAll(); await images.removeAll() }
 
+    private static func isRetryableNetworkError(_ code: URLError.Code, includeNoInternet: Bool = true) -> Bool {
+        switch code {
+        case .networkConnectionLost, .timedOut,
+             .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
+            return true
+        case .notConnectedToInternet:
+            return includeNoInternet
+        default:
+            return false
+        }
+    }
+
     private func fetchImage(_ source: String) async throws -> (Data, String) {
         var request: URLRequest
         let authenticated: Bool
@@ -183,17 +218,47 @@ public final class APIClient: Sendable {
                 : URLRequest(url: sourceURL)
         } else { throw APIError.transport("无效图片地址") }
         request.setValue("image/*", forHTTPHeaderField: "Accept")
-        try await requests.check(authenticated: authenticated)
-        let (data, response) = try await session.data(for: request, delegate: authenticated ? EndpointRedirectGuard(endpoint: endpoint) : nil)
-        guard let http = response as? HTTPURLResponse else { throw APIError.transport("非 HTTP 响应") }
-        guard (200..<300).contains(http.statusCode) else {
-            let error = Self.error(status: http.statusCode, data: data, response: http)
-            if authenticated { await requests.receive(error) }
-            throw error
+        let delegate = authenticated ? EndpointRedirectGuard(endpoint: endpoint) : nil
+        var attempt = 0
+        while true {
+            if Task.isCancelled { throw APIError.cancelled }
+            try await requests.check(authenticated: authenticated)
+            do {
+                try Task.checkCancellation()
+                let (data, response) = try await session.data(for: request, delegate: delegate)
+                try Task.checkCancellation()
+                guard let http = response as? HTTPURLResponse else { throw APIError.transport("非 HTTP 响应") }
+                guard (200..<300).contains(http.statusCode) else {
+                    let error = Self.error(status: http.statusCode, data: data, response: http)
+                    if authenticated { await requests.receive(error) }
+                    throw error
+                }
+                let mime = http.mimeType ?? ""
+                guard mime.hasPrefix("image/"), data.count <= 20 * 1024 * 1024 else {
+                    let mimeLabel = mime.isEmpty ? "empty" : mime
+                    throw APIError.transport("无效图片响应（mime=\(mimeLabel), bytes=\(data.count)）")
+                }
+                return (data, mime)
+            } catch let error as APIError {
+                throw error
+            } catch is CancellationError {
+                throw APIError.cancelled
+            } catch let error as URLError {
+                let mapped = APIError.from(urlError: error)
+                if Task.isCancelled { throw APIError.cancelled }
+                guard Self.isRetryableNetworkError(error.code, includeNoInternet: false), attempt < maxNetworkRetries else {
+                    throw mapped
+                }
+            } catch {
+                throw APIError.transport(error.localizedDescription)
+            }
+            attempt += 1
+            do {
+                try await Task.sleep(for: retryBaseDelay * (1 << (attempt - 1)))
+            } catch {
+                throw APIError.cancelled
+            }
         }
-        let mime = http.mimeType ?? ""
-        guard mime.hasPrefix("image/"), data.count <= 20 * 1024 * 1024 else { throw APIError.transport("无效图片响应") }
-        return (data, mime)
     }
 
     /// Resolves a server-localized image source against the configured server, or nil for any other source.
@@ -284,11 +349,7 @@ public final class APIClient: Sendable {
             } catch let error as URLError {
                 let mapped = APIError.from(urlError: error)
                 if Task.isCancelled { throw APIError.cancelled }
-                switch error.code {
-                case .networkConnectionLost, .timedOut, .notConnectedToInternet,
-                     .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
-                    guard request.isRetrySafe, attempt < maxNetworkRetries else { throw mapped }
-                default:
+                guard Self.isRetryableNetworkError(error.code), request.isRetrySafe, attempt < maxNetworkRetries else {
                     throw mapped
                 }
             } catch {
@@ -354,19 +415,23 @@ public enum IdempotencyKey {
 private actor ImageCache {
     private let cache = NSCache<NSString, CachedImage>()
     init() { cache.totalCostLimit = 48 * 1024 * 1024 }
-    func value(for key: String) -> (Data, String)? {
-        guard let value = cache.object(forKey: key as NSString) else { return nil }
-        return (value.data, value.mime)
+    func value(for key: String) -> CachedImage? {
+        cache.object(forKey: key as NSString)
     }
-    func insert(_ data: Data, mime: String, for key: String) {
-        cache.setObject(CachedImage(data: data, mime: mime), forKey: key as NSString, cost: data.count)
+    func insert(_ data: Data, mime: String, width: Int?, for key: String) {
+        cache.setObject(CachedImage(data: data, mime: mime, width: width), forKey: key as NSString, cost: data.count)
     }
     func removeAll() { cache.removeAllObjects() }
 }
-private final class CachedImage {
+private final class CachedImage: Sendable {
     let data: Data
     let mime: String
-    init(data: Data, mime: String) { self.data = data; self.mime = mime }
+    let width: Int?
+    init(data: Data, mime: String, width: Int?) {
+        self.data = data
+        self.mime = mime
+        self.width = width
+    }
 }
 
 /// URLSession may retain Authorization on same-origin redirects outside the configured base path.
