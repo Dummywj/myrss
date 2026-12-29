@@ -1,5 +1,6 @@
 """Authenticated image endpoints that serve only from local content-addressed storage."""
 
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Header, Query, Response
@@ -10,6 +11,7 @@ from myrss.auth import DB, Owner
 from myrss.errors import Problem
 from myrss.models import ArticleImage
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1")
 HEADERS = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=31536000, immutable"}
 IMAGE_RESPONSES = {
@@ -26,7 +28,11 @@ IMAGE_RESPONSES = {
 
 def serve(name, width=None, if_none_match=None):
     source = imagestore.path_for(name)
-    if source is None or not source.is_file():
+    if source is None:
+        log.warning("image_serve_error status=404 reason=invalid_name width=%s", width)
+        raise Problem(404, "image_not_found", "图片不存在")
+    if not source.is_file():
+        log.warning("image_serve_error status=404 reason=not_found name=%s width=%s", name, width)
         raise Problem(404, "image_not_found", "图片不存在")
     sha, ext = name.rsplit(".", 1)
     etag = f'"{sha}"'
@@ -45,6 +51,7 @@ def serve(name, width=None, if_none_match=None):
     if data is None:
         data = variant_path.read_bytes() if variant_path else imagestore.read(name)
         if data is None:
+            log.warning("image_serve_error status=404 reason=read_failed name=%s width=%s", name, width)
             raise Problem(404, "image_not_found", "图片不存在")
     kind = imagestore.MEDIA_TYPES[ext]
     if kind == "image/svg+xml":
@@ -65,6 +72,7 @@ def image_proxy(
         .limit(1)
     )
     if row is None:
+        log.warning("image_proxy_error status=404 reason=not_localized")
         raise Problem(404, "image_not_found", "图片尚未本地化")
     return serve(f"{row.sha256}.{row.ext}", if_none_match=if_none_match)
 

@@ -212,7 +212,10 @@ def sanitize_html(value, base, *, strip_promotional_links=True):
 def first_image(html):
     parser = HTMLImages()
     parser.feed(html or "")
-    return next(iter(parser.images), None)
+    return next(
+        (src for src in parser.images if not urlsplit(src).path.lower().endswith(".svg")),
+        None,
+    )
 
 
 def display_metadata(url, source="", *, video=False, content_type=None, activity_title=None):

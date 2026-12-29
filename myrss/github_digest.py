@@ -275,7 +275,7 @@ def _meaningful_image(src: str, alt: str = "", width: str = "", height: str = ""
     image_path_and_alt = f"{urlparse(src).path} {alt}"
     if SPONSOR_IMAGE_RE.search(image_path_and_alt):
         return False
-    if src.lower().split("?", 1)[0].endswith(".svg"):
+    if urlparse(src).path.lower().endswith(".svg"):
         return False
     try:
         if width and int(width) < 120 or height and int(height) < 80:

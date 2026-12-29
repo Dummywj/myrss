@@ -1,9 +1,10 @@
 import io
 import json
+import logging
 from pathlib import Path
 
 import pytest
-from PIL import Image
+from PIL import Image, UnidentifiedImageError, features
 
 from myrss import imagestore
 from myrss.cli import main
@@ -212,3 +213,146 @@ def test_prewarm_covers_cli_is_idempotent(db, monkeypatch, capsys):
     main()
     assert json.loads(capsys.readouterr().out) == summary | {"already_cached": 3, "generated": 0}
     assert all(path.stat().st_mtime_ns == stamp for path, stamp in mtimes.items())
+
+
+def make_animated_gif(size, colors=("red", "blue")):
+    frames = [Image.new("RGB", size, color) for color in colors]
+    out = io.BytesIO()
+    frames[0].save(out, format="GIF", save_all=True, append_images=frames[1:], duration=100, loop=0)
+    return out.getvalue()
+
+
+def test_animated_gif_variant_returns_static_frame0_and_preserves_original(client, auth):
+    raw = make_animated_gif((600, 400), ("red", "blue"))
+    name, sha = put(raw, "image/gif")
+
+    thumb = client.get(f"/api/v1/images/{name}?w=240", headers=auth)
+    assert thumb.status_code == 200
+    assert thumb.headers["content-type"] in {"image/jpeg", "image/png"}
+    assert thumb.headers["etag"] != f'"{sha}"'
+    with Image.open(io.BytesIO(thumb.content)) as img:
+        assert getattr(img, "n_frames", 1) == 1
+        assert img.size == (240, 160)
+        r, g, b = img.convert("RGB").getpixel((10, 10))
+        assert r > 200 and g < 50 and b < 50
+
+    assert list((root() / sha[:2]).glob(f"{sha}.w240.*"))
+
+    original = client.get(f"/api/v1/images/{name}", headers=auth)
+    assert original.status_code == 200
+    assert original.headers["content-type"] == "image/gif"
+    assert original.content == raw
+    with Image.open(io.BytesIO(original.content)) as img:
+        assert img.n_frames == 2
+
+
+def test_small_animated_gif_variant_still_emits_static_thumbnail(client, auth):
+    raw = make_animated_gif((200, 100), ("green", "yellow"))
+    name, _ = put(raw, "image/gif")
+
+    thumb = client.get(f"/api/v1/images/{name}?w=240", headers=auth)
+    assert thumb.status_code == 200
+    assert thumb.headers["content-type"] in {"image/jpeg", "image/png"}
+    with Image.open(io.BytesIO(thumb.content)) as img:
+        assert getattr(img, "n_frames", 1) == 1
+        assert img.size == (200, 100)
+
+    original = client.get(f"/api/v1/images/{name}", headers=auth)
+    assert original.headers["content-type"] == "image/gif"
+    assert original.content == raw
+
+
+def test_transparent_gif_variant_preserves_alpha_as_png(client, auth):
+    frame0 = Image.new("P", (480, 240), 0)
+    frame0.putpalette([0, 0, 0, 255, 0, 0] + [0] * (254 * 3))
+    frame0.paste(1, (100, 50, 380, 190))
+    frame1 = frame0.copy()
+    out = io.BytesIO()
+    frame0.save(
+        out, format="GIF", save_all=True, append_images=[frame1],
+        duration=100, loop=0, transparency=0, disposal=2,
+    )
+    name, _ = put(out.getvalue(), "image/gif")
+
+    thumb = client.get(f"/api/v1/images/{name}?w=240", headers=auth)
+    assert thumb.status_code == 200
+    assert thumb.headers["content-type"] == "image/png"
+    with Image.open(io.BytesIO(thumb.content)) as img:
+        assert getattr(img, "n_frames", 1) == 1
+        assert img.mode == "RGBA"
+        assert img.size == (240, 120)
+        assert img.getpixel((5, 5))[3] == 0
+
+
+def test_avif_variant_resizes_or_degrades_gracefully(client, auth, monkeypatch, caplog):
+    if features.check("avif"):
+        raw = make((600, 400), "AVIF", "RGB", "navy")
+        name, _ = put(raw, "image/avif")
+        thumb = client.get(f"/api/v1/images/{name}?w=240", headers=auth)
+        assert thumb.status_code == 200
+        assert thumb.headers["content-type"] in {"image/jpeg", "image/png"}
+        with Image.open(io.BytesIO(thumb.content)) as img:
+            assert img.size == (240, 160)
+
+        original = client.get(f"/api/v1/images/{name}", headers=auth)
+        assert original.status_code == 200
+        assert original.headers["content-type"] == "image/avif"
+        assert original.content == raw
+
+        alpha_raw = make((600, 400), "AVIF", "RGBA", (255, 0, 0, 128))
+        alpha_name, _ = put(alpha_raw, "image/avif")
+        alpha_thumb = client.get(f"/api/v1/images/{alpha_name}?w=240", headers=auth)
+        assert alpha_thumb.status_code == 200
+        assert alpha_thumb.headers["content-type"] == "image/png"
+        with Image.open(io.BytesIO(alpha_thumb.content)) as img:
+            assert img.mode == "RGBA"
+            assert img.size == (240, 160)
+    else:
+        raw = b"fake-avif-without-codec"
+        name, _ = put(raw, "image/avif")
+        fallback = client.get(f"/api/v1/images/{name}?w=240", headers=auth)
+        assert fallback.status_code == 200
+        assert fallback.headers["content-type"] == "image/avif"
+        assert fallback.content == raw
+
+    # Verify graceful degradation even when AVIF decoding fails at runtime.
+    broken_avif, _ = put(b"corrupt-avif", "image/avif")
+
+    def fail_open(*args, **kwargs):
+        raise UnidentifiedImageError("codec unavailable")
+
+    monkeypatch.setattr(Image, "open", fail_open)
+    with caplog.at_level(logging.WARNING, logger="myrss.imagestore"):
+        degraded = client.get(f"/api/v1/images/{broken_avif}?w=240", headers=auth)
+    assert degraded.status_code == 200
+    assert degraded.headers["content-type"] == "image/avif"
+    assert degraded.content == b"corrupt-avif"
+    assert any("image_variant_failed" in record.message for record in caplog.records)
+
+
+def test_image_serve_logs_warnings_only_on_errors(client, auth, caplog):
+    name, sha = put(make((600, 400), "JPEG"), "image/jpeg")
+    with caplog.at_level(logging.WARNING, logger="myrss"):
+        ok = client.get(f"/api/v1/images/{name}?w=240", headers=auth)
+        assert ok.status_code == 200
+        not_modified = client.get(
+            f"/api/v1/images/{name}?w=240",
+            headers=auth | {"If-None-Match": ok.headers["etag"]},
+        )
+        assert not_modified.status_code == 304
+    assert not [r for r in caplog.records if r.name in {"myrss.images", "myrss.imagestore"}]
+
+    with caplog.at_level(logging.WARNING, logger="myrss"):
+        missing = client.get(f"/api/v1/images/{'f' * 64}.png", headers=auth)
+        invalid = client.get("/api/v1/images/not-a-hash.png", headers=auth)
+        assert missing.status_code == 404
+        assert invalid.status_code == 404
+    assert any("reason=not_found" in r.message for r in caplog.records)
+    assert any("reason=invalid_name" in r.message for r in caplog.records)
+
+    broken, _ = put(b"not-an-image", "image/jpeg")
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="myrss.imagestore"):
+        resp = client.get(f"/api/v1/images/{broken}?w=240", headers=auth)
+        assert resp.status_code == 200 and resp.content == b"not-an-image"
+    assert any("image_variant_failed" in r.message for r in caplog.records)

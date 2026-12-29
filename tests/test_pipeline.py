@@ -528,3 +528,86 @@ def test_bodies_at_the_minimum_length_pass(db, feed):
     assert pipeline.body_complete(article)
     article.content_text = text[:-1]
     assert not pipeline.body_complete(article)
+
+
+def test_fallback_cover_skips_svg_and_marks_is_cover(db, feed, downloads):
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>'
+    svg_url = "https://img.example.com/logo.svg"
+    png_url = "https://img.example.com/photo.png"
+    downloads.responses[svg_url] = (svg, "image/svg+xml")
+    downloads.responses[png_url] = large_jpeg()
+    article = make(db, feed, f'<p>{ZH}</p><img src="{svg_url}"><img src="{png_url}">')
+
+    pipeline.advance(article.id)
+    db.expire_all()
+    article = db.get(Article, article.id)
+    rows = {r.source_url: r for r in db.scalars(select(ArticleImage))}
+
+    assert article.cover_image_url == pipeline.local_of(rows[png_url])
+    assert article.cover_image_url.endswith(".jpg")
+    assert rows[png_url].is_cover is True
+    assert rows[svg_url].is_cover is False
+    assert pipeline.local_of(rows[svg_url]) in article.content_html
+    assert pipeline.local_of(rows[png_url]) in article.content_html
+
+
+def test_svg_initial_cover_falls_back_to_first_raster_image(db, feed, downloads):
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>'
+    svg_url = "https://img.example.com/logo.svg"
+    png_url = "https://img.example.com/photo.png"
+    downloads.responses[svg_url] = (svg, "image/svg+xml")
+    downloads.responses[png_url] = large_jpeg()
+    article = make(
+        db, feed, f'<p>{ZH}</p><img src="{svg_url}"><img src="{png_url}">',
+        cover_image_url=svg_url,
+    )
+
+    pipeline.advance(article.id)
+    db.expire_all()
+    article = db.get(Article, article.id)
+    rows = {r.source_url: r for r in db.scalars(select(ArticleImage))}
+
+    assert article.cover_image_url == pipeline.local_of(rows[png_url])
+    assert rows[png_url].is_cover is True
+    assert rows[svg_url].is_cover is False
+
+
+def test_fallback_cover_skips_svg_detected_by_content_type(db, feed, downloads):
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>'
+    first_url = "https://img.example.com/asset?id=1"
+    second_url = "https://img.example.com/asset?id=2"
+    downloads.responses[first_url] = (svg, "image/svg+xml")
+    downloads.responses[second_url] = large_jpeg()
+    article = make(db, feed, f'<p>{ZH}</p><img src="{first_url}"><img src="{second_url}">')
+
+    pipeline.advance(article.id)
+    db.expire_all()
+    article = db.get(Article, article.id)
+    rows = {r.source_url: r for r in db.scalars(select(ArticleImage))}
+
+    assert article.cover_image_url == pipeline.local_of(rows[second_url])
+    assert rows[second_url].is_cover is True
+    assert rows[first_url].is_cover is False
+
+
+def test_svg_only_article_leaves_cover_empty(db, feed, downloads):
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>'
+    svg_url = "https://img.example.com/only.svg"
+    downloads.responses[svg_url] = (svg, "image/svg+xml")
+    article = make(db, feed, f'<p>{ZH}</p><img src="{svg_url}">')
+
+    pipeline.advance(article.id)
+    db.expire_all()
+    article = db.get(Article, article.id)
+    row = db.scalar(select(ArticleImage))
+
+    assert article.cover_image_url is None
+    assert row.is_cover is False
+    assert pipeline.local_of(row) in article.content_html
+
+
+def test_first_image_skips_svg():
+    from myrss.display import first_image
+
+    assert first_image('<img src="https://a/b.svg"><img src="https://a/c.png">') == "https://a/c.png"
+    assert first_image('<img src="https://a/b.svg?raw=1#dark">') is None

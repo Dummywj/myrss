@@ -305,6 +305,7 @@ def retarget_translation(article, old_html, new_html):
 
 def step_assets(ident):
     from myrss.cover_thumbnails import prewarm_cover
+    from myrss.imagestore import RASTER_EXTENSIONS
     from myrss.models import ArticleImage
 
     with Session(engine()) as db:
@@ -343,18 +344,37 @@ def step_assets(ident):
             soonest = min((r.next_attempt_at for r in waiting if r.next_attempt_at),
                           default=now() + timedelta(seconds=60))
             raise Deferred(max(30, (soonest - now()).total_seconds()), "images_pending")
-        mapping = {r.source_url: local_of(r) for r in rows if r.status == "stored"}
+        stored_by_source = {r.source_url: r for r in rows if r.status == "stored"}
+        mapping = {source: local_of(r) for source, r in stored_by_source.items()}
         article = db.get(Article, ident)
         old_html = article.content_html
         new_html = rewrite_images(old_html, base, mapping)
         article.content_html = new_html
         if article.content_type == "github-digest":
             article.content_html_zh = rewrite_images(article.content_html_zh, base, mapping)
+        chosen_cover_source = None
         if cover_source:
-            article.cover_image_url = mapping.get(cover_source)
+            cover_row = stored_by_source.get(cover_source)
+            if cover_row and cover_row.ext in RASTER_EXTENSIONS:
+                article.cover_image_url = mapping[cover_source]
+                chosen_cover_source = cover_source
+            else:
+                article.cover_image_url = None
         if not article.cover_image_url:
-            first = next((s for s in sources if s in mapping), None)
-            article.cover_image_url = mapping.get(first) if first else None
+            first_raster = next(
+                (s for s in sources
+                 if (row := stored_by_source.get(s)) is not None
+                 and row.ext in RASTER_EXTENSIONS),
+                None,
+            )
+            if first_raster:
+                article.cover_image_url = mapping[first_raster]
+                chosen_cover_source = first_raster
+        if chosen_cover_source is not None or (cover_source and not article.cover_image_url):
+            for r in rows:
+                want_cover = r.source_url == chosen_cover_source
+                if r.is_cover != want_cover:
+                    r.is_cover = want_cover
         cover_args = (article.cover_image_url, article.media_kind, article.platform,
                       article.content_type, article.url)
         retarget_translation(article, old_html, new_html)
