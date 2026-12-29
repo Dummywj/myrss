@@ -57,18 +57,15 @@ Anthropic 来源使用 `rsshub/routes-user/anthropic-sources.mjs` 私有路由�
 ## 自动化验证
 
 ```bash
-.venv/bin/pytest -q
-.venv/bin/ruff check myrss tests migrations
-.venv/bin/alembic check
+./scripts/ci.sh
 ```
 
-依赖版本及其下载哈希固定在 `requirements.lock`，包含开发验证工具。修改 `pyproject.toml` 的依赖后，使用 `uv pip compile --generate-hashes --extra dev --python-version 3.12 --constraint requirements.lock --no-annotate --output-file requirements.lock pyproject.toml` 更新锁文件并保留现有版本；镜像构建会检查依赖关系并导入所有运行依赖。测试使用独立的 `myrss_test` 数据库并在每个用例前清空该测试库中的业务表，不清空运行库。可用 `MYRSS_TEST_DATABASE_URL` 指定专用数据库，但库名必须以 `_test` 结尾。
+脚本默认启动临时 PostgreSQL，数据库配置及可选 Git hook 见[开发验证](development.md#验证)。
+依赖版本及其下载哈希固定在 `requirements.lock`，包含开发验证工具。修改 `pyproject.toml` 的依赖后，使用 `uv pip compile --generate-hashes --extra dev --python-version 3.12 --constraint requirements.lock --no-annotate --output-file requirements.lock pyproject.toml` 更新锁文件并保留现有版本；镜像构建也会检查依赖关系并导入所有运行依赖。
 
 当前检查覆盖健康状态、OpenAPI、认证与撤销、Worker 心跳、OPML 导入与去重、分组、任务复用、定时调度、夏令时、RSS / Atom 解析、正文净化、增量更新、条件请求、重试、部分失败、租约恢复与过期结果隔离、文章分页、阅读状态和用户权限。
 
 采集测试在网络边界注入可控响应，不依赖外部网站可用性，也不会为测试关闭生产内网访问限制。
-
-在功能 worktree 中验证时，`.env` 的 `MYRSS_DATABASE_URL` 也应指向 `myrss_test`，以便单独执行的 `alembic check` 使用测试库；只在测试库执行迁移升级、降级与往返测试，不对运行库执行验证迁移。不要将包含连接信息的 `.env` 提交到 Git。
 
 ## 手动验收闭环
 

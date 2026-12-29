@@ -1,0 +1,93 @@
+name: CI
+
+'on':
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: myrss
+          POSTGRES_PASSWORD: myrss_ci
+          POSTGRES_DB: myrss_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U myrss -d myrss_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - name: Install locked dependencies
+        run: |
+          python -m pip install -r requirements.lock
+          python -m pip install --no-deps -e .
+      - name: Run backend checks
+        env:
+          MYRSS_TEST_DATABASE_URL: postgresql+psycopg://myrss:myrss_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/myrss_test
+        run: ./scripts/ci.sh
+
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      apple: ${{ steps.paths.outputs.apple }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check for Apple client changes
+        id: paths
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          apple=false
+          if [[ -f clients/apple/Package.swift ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+              changed=$(git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA" -- clients/apple/)
+            elif [[ "$BASE_SHA" == 0000000000000000000000000000000000000000 ]]; then
+              changed=$(git ls-tree "$HEAD_SHA" -- clients/apple/)
+            else
+              changed=$(git diff --name-only --no-renames "$BASE_SHA" "$HEAD_SHA" -- clients/apple/)
+            fi
+            if [[ -n "$changed" ]]; then
+              apple=true
+            fi
+          fi
+          echo "apple=$apple" >> "$GITHUB_OUTPUT"
+
+  apple:
+    needs: changes
+    if: needs.changes.outputs.apple == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Run Swift package tests
+        run: swift test --package-path clients/apple

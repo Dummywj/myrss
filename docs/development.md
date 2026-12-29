@@ -56,15 +56,19 @@ Apple 客户端（按改动范围分级执行，始终复用固定 DerivedData �
 
 仅在涉及冷启动、窗口布局和滚动回归且确实需要桌面验收时，再启动实际构建检查；macOS 当前默认使用 `Application Support/MyRSS/credentials.json` 的私有文件存储，不自动读取或迁移旧钥匙串。
 
-服务端：
+服务端使用 Python 3.12 和 `requirements.lock` 中的依赖（见[本地开发安装步骤](running.md#本地开发)）。
+启动 Docker 后，在仓库根目录运行：
 
 ```sh
-.venv/bin/pytest -q
-.venv/bin/ruff check myrss tests migrations
-.venv/bin/alembic check
+./scripts/ci.sh
 ```
 
-数据库测试和迁移检查使用专用测试库，不能清空生产库。HTTP API 或 Agent 契约变更同时验证对应快照和调用方。
+脚本运行 Ruff、依赖检查、完整 pytest 套件和 Alembic 检查。默认启动临时 PostgreSQL；也可通过
+环境变量 `MYRSS_TEST_DATABASE_URL` 指定专用 PostgreSQL 库。库名须以 `_test` 结尾，pytest 会清空其中的业务表。
+HTTP API 或 Agent 契约变更同时验证对应快照和调用方。
+
+可选执行 `./scripts/install-hooks.sh`，让 `pre-push` 在推送前运行同一脚本。已有自定义 hook 时，可在其中调用 `./scripts/ci.sh`。
+GitHub Actions 在 `main` 推送及 PR 上运行后端检查，仅在 `clients/apple/` 有变更时启动 macOS 测试。
 
 ## 中文排版修复
 
