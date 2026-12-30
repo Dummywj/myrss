@@ -96,6 +96,7 @@ package struct ArticleSearchResults: View {
                     Button(article.isStarred ? "取消收藏" : "收藏") {
                         Task { await model.articles.setStarred(id: hit.id, isStarred: !article.isStarred) }
                     }
+                    ArticleTitleMenu.copyButton(for: article)
                 }
                 .onAppear { model.loadMoreIfNeeded(visibleID: hit.id) }
                 if let message = model.articles.stateMessages[hit.id] {
@@ -150,7 +151,6 @@ private struct SearchResultRow: View {
     var body: some View {
         let article = hit.article
         let palette = theme.palette
-        let title = ArticlePresentation.displayTitle(for: article, showTranslation: true)
         HStack(alignment: .firstTextBaseline, spacing: 7) {
             Circle()
                 .fill(article.isRead ? Color.clear : palette.accentColor)
@@ -158,7 +158,7 @@ private struct SearchResultRow: View {
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
                 .accessibilityLabel(article.isRead ? "已读" : "未读")
             VStack(alignment: .leading, spacing: 4) {
-                Text(title.isEmpty ? "无标题" : title)
+                Text(ArticleTitleMenu.displayedTitle(for: article))
                     .font(.body.weight(article.isRead ? .regular : .semibold))
                     .foregroundStyle(article.isRead ? palette.secondaryTextColor : palette.primaryTextColor)
                     .lineLimit(2)

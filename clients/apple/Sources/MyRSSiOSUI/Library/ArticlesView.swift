@@ -32,7 +32,10 @@ struct ArticleListView: View {
                             await model.loadMoreIfNeeded(currentID: article.id)
                         }
                     }
-                    .contextMenu { stateButtons(article) }
+                    .contextMenu {
+                        stateButtons(article)
+                        ArticleTitleMenu.copyButton(for: article)
+                    }
                     .swipeActions(edge: .leading) {
                         Button(article.isRead ? "标记未读" : "标记已读") {
                             Task { await model.setRead(id: article.id, isRead: !article.isRead) }
@@ -211,7 +214,7 @@ private struct ArticleRow: View {
                 Circle().fill(article.isRead ? Color.clear : palette.accentColor).frame(width: 7, height: 7)
                     .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
                     .accessibilityLabel(article.isRead ? "已读" : "未读")
-                Text(displayTitle.isEmpty ? "无标题" : displayTitle)
+                Text(ArticleTitleMenu.displayedTitle(for: article))
                     .font(rowFont.weight(article.isRead ? .regular : .semibold))
                     .foregroundStyle(article.isRead ? palette.secondaryTextColor : palette.primaryTextColor)
                     .lineLimit(2)
@@ -235,8 +238,6 @@ private struct ArticleRow: View {
             .font(.caption).foregroundStyle(palette.secondaryTextColor).padding(.leading, 13)
         }
     }
-
-    private var displayTitle: String { ArticlePresentation.displayTitle(for: article, showTranslation: true) }
 
     private struct CoverLoadKey: Equatable {
         let url: String
