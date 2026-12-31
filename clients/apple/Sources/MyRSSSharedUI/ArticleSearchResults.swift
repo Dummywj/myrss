@@ -90,14 +90,9 @@ package struct ArticleSearchResults: View {
                 .themedListRowSeparator(palette.separatorColor)
                 .accessibilityAddTraits(selectedID == hit.id ? .isSelected : [])
                 .contextMenu {
-                    Button(article.isRead ? "标记未读" : "标记已读") {
-                        Task { await model.articles.setRead(id: hit.id, isRead: !article.isRead) }
-                    }
-                    Button(article.isStarred ? "取消收藏" : "收藏") {
-                        Task { await model.articles.setStarred(id: hit.id, isStarred: !article.isStarred) }
-                    }
-                    ArticleTitleMenu.copyButton(for: article)
+                    ArticleContextMenu(article: article, articleID: hit.id, model: model.articles)
                 }
+                .menuOrder(.fixed)
                 .onAppear { model.loadMoreIfNeeded(visibleID: hit.id) }
                 if let message = model.articles.stateMessages[hit.id] {
                     ErrorBanner(message: message, retry: { Task { await model.articles.retryState(id: hit.id) } })

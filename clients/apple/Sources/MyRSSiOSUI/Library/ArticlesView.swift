@@ -33,9 +33,9 @@ struct ArticleListView: View {
                         }
                     }
                     .contextMenu {
-                        stateButtons(article)
-                        ArticleTitleMenu.copyButton(for: article)
+                        ArticleContextMenu(article: article, articleID: article.id, model: model)
                     }
+                    .menuOrder(.fixed)
                     .swipeActions(edge: .leading) {
                         Button(article.isRead ? "标记未读" : "标记已读") {
                             Task { await model.setRead(id: article.id, isRead: !article.isRead) }
@@ -160,15 +160,6 @@ struct ArticleListView: View {
             }
             .listRowBackground(palette.listBackgroundColor)
             .listRowSeparatorTint(palette.separatorColor)
-        }
-    }
-
-    @ViewBuilder private func stateButtons(_ article: Article) -> some View {
-        Button(article.isRead ? "标记未读" : "标记已读") {
-            Task { await model.setRead(id: article.id, isRead: !article.isRead) }
-        }
-        Button(article.isStarred ? "取消收藏" : "收藏") {
-            Task { await model.setStarred(id: article.id, isStarred: !article.isStarred) }
         }
     }
 
