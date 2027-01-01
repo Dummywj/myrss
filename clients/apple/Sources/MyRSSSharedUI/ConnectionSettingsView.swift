@@ -143,6 +143,9 @@ struct ConnectionStatusLabel: View {
             }
         case .unauthorized:
             Label(prefix + "令牌无效或已失效，请输入新令牌。", systemImage: "key.slash").foregroundStyle(.red)
+        case .unavailable:
+            Label(prefix + "暂时无法连接服务器，请检查网络或服务地址。", systemImage: "wifi.slash")
+                .foregroundStyle(.secondary)
         case .failed(let message):
             Label(prefix + message, systemImage: "xmark.octagon").foregroundStyle(.red)
         }

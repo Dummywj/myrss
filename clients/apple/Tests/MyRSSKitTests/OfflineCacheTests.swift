@@ -76,6 +76,122 @@ private final class OfflineFixture {
 
 @MainActor
 struct OfflineCacheTests {
+    @Test func proxyOutagePreservesCachedReadingSearchAndImageVariants() async throws {
+        let fixture = OfflineFixture { request in
+            if request.url?.query == "w=960" { return imageResponse(request) }
+            return (503, ["Content-Type": "text/html"], Data("<h1>Service Unavailable</h1>".utf8))
+        }
+        defer { fixture.close() }
+        let source = "/api/v1/images/a"
+        _ = try await fixture.client.imageData(for: source + "?w=960")
+        #expect(try await fixture.client.imageData(for: source).0 == Data("960".utf8))
+        #expect(await fixture.client.cachedImageData(for: source) == nil, "Online reads can upgrade the fallback")
+        #expect(!fixture.client.requests.prefersCachedContent, "An isolated image failure is not an API outage")
+        try await fixture.seedBody("cached")
+        let cached = try decodedArticle(offlineArticle("cached", starred: true))
+        await fixture.store.saveArticleIndex(OfflineArticleIndex(articles: [cached]))
+        await fixture.articles.hydrateFromOfflineStore()
+        let search = ArticleSearchModel(articles: fixture.articles, defaults: fixture.defaults)
+        search.rerun("测试文章")
+        await waitForArticleRequest { !search.isLoading }
+        #expect(search.isOffline && search.message == nil && search.hits.map(\.id) == ["cached"])
+        #expect(fixture.client.requests.isOnline && fixture.client.requests.prefersCachedContent)
+        let count = fixture.requests.count
+        await fixture.articles.setFilter(ArticleFilter(scope: .starred))
+        #expect(fixture.articles.articles.map(\.id) == ["cached"] && fixture.articles.message == nil)
+        let reader = ArticleDetailModel(id: "cached", articles: fixture.articles)
+        await reader.load()
+        #expect(reader.detail != nil && reader.message == nil)
+        let missing = ArticleDetailModel(id: "missing", articles: fixture.articles)
+        await missing.load()
+        #expect(missing.isMissingOffline && !missing.isLoading)
+        #expect(try await fixture.client.imageData(for: source + "?w=1600").0 == Data("960".utf8))
+        #expect(fixture.requests.count == count)
+    }
+
+    @Test func failedWriteQueuesWithoutLosingRowsNewerThanOfflineIndex() async throws {
+        let fixture = OfflineFixture { request in
+            if request.httpMethod == "PATCH" { return json(503, "{}") }
+            return json(200, articlePage([offlineArticle("a1"), offlineArticle("fresh")]))
+        }
+        defer { fixture.close() }
+        await fixture.articles.setFilter(ArticleFilter(unreadOnly: true))
+        #expect(await fixture.articles.setRead(id: "a1", isRead: true))
+        #expect(await fixture.articles.setStarred(id: "fresh", isStarred: true))
+        #expect(fixture.articles.articles.map(\.id) == ["fresh"])
+        #expect(fixture.articles.articles.first?.isStarred == true)
+        #expect(fixture.articles.stateMessages.isEmpty && fixture.articles.pendingMutationCount == 2)
+        #expect(fixture.requests.map(\.httpMethod) == ["GET", "PATCH"])
+        #expect(await fixture.store.loadOutbox().count == 2)
+    }
+
+    @Test func concurrentProxyFailuresShareOneRecoveryAndReplayQueuedEditsWithoutPathChange() async throws {
+        let failures = ArticleRequestGate()
+        let retry = ArticleRequestGate()
+        let health = RequestCounter()
+        let groups = RequestCounter()
+        let subscriptions = RequestCounter()
+        let pages = RequestCounter()
+        let fixture = OfflineFixture { request in
+            switch request.url!.path {
+            case "/health/live" where health.next() != 2, "/health/ready":
+                return json(200, #"{"status":"ok"}"#)
+            case "/api/v1/me": return json(200, #"{"id":"test-user"}"#)
+            case "/api/v1/groups" where groups.next() > 1: return json(200, testGroupsJSON)
+            case "/api/v1/subscriptions" where subscriptions.next() > 1:
+                return json(200, articlePage([subscriptionJSON()]))
+            case "/api/v1/articles" where pages.next() > 1:
+                return json(200, articlePage([offlineArticle("a1", read: true, starred: true)]))
+            case "/api/v1/articles/a1/state" where request.httpMethod == "PATCH":
+                return json(200, articleStateJSON(read: true, starred: true))
+            default:
+                await failures.wait()
+                return (503, ["Content-Type": "text/html"], Data("proxy offline".utf8))
+            }
+        }
+        defer { fixture.close() }
+        let session = fixture.session
+        let connection = ConnectionModel(tokenStore: InMemoryTokenStore(), defaults: fixture.defaults, makeSession: { session })
+        #expect(await connection.save(serverURL: "https://rss.test", token: "test-token"))
+        let client = try #require(connection.client)
+        let library = LibraryModel(client: client, offlineStore: fixture.store)
+        let articles = ArticlesModel(client: client, library: library, connection: connection, offlineStore: fixture.store)
+        let jobs = JobsModel(client: client, library: library)
+        let recovery = RecoveryModel(connection: connection, library: library, articles: articles, jobs: jobs, monitor: nil)
+        defer { recovery.stop() }
+        let retries = RequestCounter()
+        recovery.sleep = { delay in
+            #expect(delay == .seconds(5) && retries.next() == 1)
+            await retry.wait()
+        }
+        let subscription = try JSONCoding.decoder().decode(Subscription.self, from: Data(subscriptionJSON().utf8))
+        await fixture.store.saveLibrarySnapshot(LibrarySnapshot(groups: [], subscriptions: [subscription]))
+        await fixture.store.saveArticleIndex(OfflineArticleIndex(articles: [try decodedArticle(offlineArticle("a1"))]))
+        await library.hydrateFromOfflineStore()
+        await articles.hydrateFromOfflineStore()
+        let before = fixture.requests.count
+        recovery.setActive(true)
+        await waitForArticleRequest { fixture.requests.count >= before + 3 }
+        await failures.release()
+        await recovery.waitForRecovery()
+        #expect(client.requests.isOnline && client.requests.prefersCachedContent)
+        #expect(connection.state == .unavailable && library.message == nil && articles.message == nil)
+        #expect(library.subscriptions == [subscription] && articles.articles.map(\.id) == ["a1"])
+        #expect(!articles.isLoading && !library.isLoading && jobs.message == nil)
+        #expect(await articles.setRead(id: "a1", isRead: true))
+        #expect(await articles.setStarred(id: "a1", isStarred: true))
+        #expect(articles.stateMessages.isEmpty && articles.pendingMutationCount == 1)
+        #expect(!fixture.requests.contains { $0.httpMethod == "PATCH" })
+        await retry.release()
+        await waitForArticleRequest { !client.requests.prefersCachedContent }
+        await recovery.waitForRecovery()
+        #expect(articles.pendingMutationCount == 0 && !library.isIncomplete)
+        #expect(await fixture.store.loadOutbox().isEmpty)
+        #expect(articles.articles.first?.isRead == true && articles.articles.first?.isStarred == true)
+        #expect(fixture.requests.filter { $0.httpMethod == "PATCH" }.count == 1)
+        #expect(fixture.requests.filter { $0.url?.path == "/health/live" }.count == 3)
+    }
+
     @Test func listRefreshLetsOfflineDownloadCompleteAndVisibleReaderFetchFreshBody() async throws {
         let response = ArticleRequestGate()
         let details = RequestCounter()

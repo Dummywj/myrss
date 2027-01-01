@@ -81,32 +81,41 @@ public final class LibraryModel {
         clearMessage()
         defer { if loadRevision == revision { isLoading = false } }
         var groupMessage: String?
+        var groupsUnavailable = false
         do {
             let loaded = try await client.groups()
             guard loadRevision == revision, !Task.isCancelled else { return }
             groups = loaded
         } catch {
             guard loadRevision == revision, !Task.isCancelled else { return }
-            groupMessage = errorMessage(error)
+            groupsUnavailable = (error as? APIError)?.isUnavailable == true
+            if !groupsUnavailable { groupMessage = errorMessage(error) }
         }
         do {
             let loaded = try await client.allSubscriptions()
             guard loadRevision == revision, !Task.isCancelled else { return }
             subscriptions = loaded
-            isIncomplete = false
+            isIncomplete = groupsUnavailable
             message = groupMessage
+            guard !groupsUnavailable else { return }
             if groupMessage == nil && client.requests.isOnline { completeLoadRevision = revision }
             await offlineStore?.saveLibrarySnapshot(LibrarySnapshot(groups: groups, subscriptions: subscriptions))
         } catch let failure as PaginationFailure<Subscription> {
             guard loadRevision == revision, !Task.isCancelled else { return }
-            if !failure.items.isEmpty { subscriptions = failure.items }
             isIncomplete = true
+            if failure.underlying.isUnavailable {
+                // Do not replace a complete offline snapshot with just the first page.
+                if subscriptions.isEmpty { subscriptions = failure.items }
+                message = groupMessage
+                return
+            }
+            if !failure.items.isEmpty { subscriptions = failure.items }
             message = [groupMessage, "订阅未完整加载：" + errorMessage(failure.underlying)]
                 .compactMap { $0 }.joined(separator: "\n")
         } catch {
             guard loadRevision == revision, !Task.isCancelled else { return }
-            if (error as? APIError) == .offline, !(groups.isEmpty && subscriptions.isEmpty) { message = nil; return }
-            message = errorMessage(error)
+            isIncomplete = true
+            message = (error as? APIError)?.isUnavailable == true ? groupMessage : errorMessage(error)
         }
     }
 

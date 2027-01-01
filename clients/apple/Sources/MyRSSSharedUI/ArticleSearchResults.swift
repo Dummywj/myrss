@@ -36,7 +36,7 @@ package struct ArticleSearchResults: View {
             }
         }
         .background(palette.listBackgroundColor)
-        .onChange(of: model.articles.client.requests.isOnline) { _, _ in model.connectivityChanged() }
+        .onChange(of: model.articles.client.requests.prefersCachedContent) { _, _ in model.connectivityChanged() }
     }
 
     @ViewBuilder private func history(rerun: @escaping (String) -> Void) -> some View {

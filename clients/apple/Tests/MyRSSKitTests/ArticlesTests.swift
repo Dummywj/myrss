@@ -152,7 +152,7 @@ struct ArticlesTests {
         let model = ArticlesModel(client: fixture.client)
         await model.reload(); await model.loadMore()
         #expect(model.articles.count == 1 && model.nextCursor == "next")
-        #expect(model.message != nil && !model.isLoading)
+        #expect(model.message == nil && !model.isLoading && !model.hasMore)
         await model.retryLoading()
         #expect(model.articles.count == 2 && model.message == nil)
         #expect(fixture.requests[1].url == fixture.requests[2].url)
@@ -425,6 +425,10 @@ struct ArticlesTests {
         let model = ArticlesModel(client: fixture.client)
         await model.reload()
         #expect(!model.isLoading && model.articles.isEmpty)
-        #expect(model.message?.contains(status == 401 ? "令牌" : status == 404 ? "文章不存在或已无权访问" : "超时") == true)
+        if status == 408 {
+            #expect(model.message == nil && fixture.client.requests.prefersCachedContent)
+        } else {
+            #expect(model.message?.contains(status == 401 ? "令牌" : "文章不存在或已无权访问") == true)
+        }
     }
 }

@@ -176,6 +176,7 @@ struct ConnectionModelTests {
         defer { fixture.close() }
         #expect(await fixture.model.save(serverURL: "rss.test", token: "test-token"))
         #expect(fixture.model.state == .connected(ConnectionReport(live: true, ready: false, userId: "opaque:user/1")))
+        #expect(!fixture.model.requests.prefersCachedContent)
     }
 
     @Test func unauthorizedTokenRequiresAttention() async {

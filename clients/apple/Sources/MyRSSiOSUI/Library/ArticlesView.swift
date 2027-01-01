@@ -108,8 +108,8 @@ struct ArticleListView: View {
         .task(id: CoverPrewarmTrigger(first: rows.first?.id, last: rows.last?.id,
                                       count: rows.count, filter: filter, start: coverStart,
                                       clientID: connection.client.map(ObjectIdentifier.init),
-                                      isOnline: connection.requests.isOnline), priority: .utility) {
-            guard let client = connection.client, connection.requests.isOnline else { return }
+                                      isOnline: !connection.requests.prefersCachedContent), priority: .utility) {
+            guard let client = connection.client, !connection.requests.prefersCachedContent else { return }
             await ArticleCoverCache.shared.prefetch(rows, from: coverStart, using: client)
         }
     }
@@ -241,7 +241,7 @@ private struct ArticleRow: View {
             let loadKey = CoverLoadKey(
                 url: thumbnailURL,
                 clientID: connection.client.map(ObjectIdentifier.init),
-                isOnline: connection.requests.isOnline
+                isOnline: !connection.requests.prefersCachedContent
             )
             Group {
                 if let image = ArticleCoverCache.shared.image(for: thumbnailURL)

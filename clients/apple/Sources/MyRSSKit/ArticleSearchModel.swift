@@ -196,7 +196,7 @@ public final class ArticleSearchModel {
         if request.offset == 0 { remember(request.query) }
         let stateSnapshot = articles.stateRevisions
         do {
-            guard articles.client.requests.isOnline else { throw APIError.offline }
+            guard !articles.client.requests.prefersCachedContent else { throw APIError.offline }
             let page = try await fetch(request)
             guard current() else { return }
             publish(page.items, appending: request.offset > 0, stateSnapshot: stateSnapshot)
@@ -206,8 +206,9 @@ public final class ArticleSearchModel {
             await articles.ingestReadingPositions(page.items.map(\.article))
         } catch {
             guard current() else { return }
-            switch error as? APIError {
-            case .offline, .timedOut, .transport:
+            let api = error as? APIError
+            switch api {
+            case _ where api?.isUnavailable == true, .transport:
                 do {
                     let hits = try await offlineHits(for: request)
                     guard current() else { return }

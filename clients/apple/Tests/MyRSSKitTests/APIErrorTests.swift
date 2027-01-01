@@ -4,6 +4,22 @@ import Testing
 
 @Suite("Problem Details and HTTP errors")
 struct APIErrorTests {
+    @Test func onlyConnectivityFailuresTriggerOfflineReading() {
+        for status in [502, 503, 504] {
+            #expect(APIError.server(status: status, nil).isUnavailable)
+        }
+        for code in [URLError.Code.notConnectedToInternet, .networkConnectionLost, .cannotFindHost,
+                     .cannotConnectToHost, .dnsLookupFailed, .dataNotAllowed, .timedOut] {
+            #expect(APIError.from(urlError: URLError(code)).isUnavailable)
+        }
+        for error in [APIError.unauthorized(nil), .notConfigured, .invalidServerURL("bad URL"),
+                      .rateLimited(retryAfter: 1, nil), .server(status: 422, nil), .server(status: 500, nil),
+                      .server(status: 503, ProblemDetails(code: "chat_unavailable")),
+                      .server(status: 504, ProblemDetails(code: "chat_timeout")), .cancelled] {
+            #expect(!error.isUnavailable)
+        }
+    }
+
     @Test func decodesProblemDetailsWithFieldErrors() throws {
         let body = Data(#"{"type":"about:blank","title":"Unprocessable Content","status":422,"detail":"无效参数","instance":"/api/v1/refresh-jobs","code":"invalid_subscription_ids","request_id":"req-test","errors":[{"field":"subscription_ids","code":"empty","message":"不能为空"}],"future_field":true}"#.utf8)
         let details = try JSONCoding.decoder().decode(ProblemDetails.self, from: body)

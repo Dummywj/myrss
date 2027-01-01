@@ -114,11 +114,12 @@ public final class JobsModel {
         } catch let failure as PaginationFailure<JobItem> {
             guard !Task.isCancelled else { return }
             if !failure.items.isEmpty { state.items = failure.items }
+            guard !failure.underlying.isUnavailable else { return }
             state.itemsMessage = failure.underlying.status == 404
                 ? "任务子项不存在或已过期。" : errorMessage(failure.underlying)
         } catch {
             guard !Task.isCancelled else { return }
-            state.itemsMessage = errorMessage(error)
+            if (error as? APIError)?.isUnavailable != true { state.itemsMessage = errorMessage(error) }
         }
     }
 

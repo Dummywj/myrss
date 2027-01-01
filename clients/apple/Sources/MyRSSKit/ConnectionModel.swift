@@ -7,6 +7,7 @@ public enum ConnectionState: Equatable, Sendable {
     case connected(ConnectionReport)
     /// Server rejected the token (401); user must update it.
     case unauthorized
+    case unavailable
     case failed(String)
 }
 
@@ -300,6 +301,8 @@ public final class ConnectionModel {
             return .connected(try await client.checkConnection())
         } catch APIError.unauthorized {
             return .unauthorized
+        } catch let error as APIError where error.isUnavailable {
+            return .unavailable
         } catch {
             return .failed(error.localizedDescription)
         }

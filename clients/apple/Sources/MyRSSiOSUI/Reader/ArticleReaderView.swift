@@ -207,7 +207,7 @@ struct ArticleReaderView: View {
             model = ArticleDetailModel(id: id, articles: model.articles)
         }
         .task(id: LoadKey(id: model.id, revision: model.articles.detailRevision,
-                          online: connection.requests.isOnline, background: scenePhase == .background)) { [model] in
+                          online: !connection.requests.prefersCachedContent, background: scenePhase == .background)) { [model] in
             guard !Task.isCancelled else { return }
             model.cancelLoading()
             guard scenePhase != .background else { return }
@@ -444,7 +444,11 @@ struct ArticleReaderView: View {
     private var errors: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let message = model.message {
-                ErrorBanner(message: message, retry: { Task { await model.load() } })
+                if model.isMissingOffline {
+                    Text(message).foregroundStyle(theme.palette.secondaryTextColor)
+                } else {
+                    ErrorBanner(message: message, retry: { Task { await model.load() } })
+                }
             }
             if let message = model.stateMessage {
                 ErrorBanner(message: message, retry: { Task { await model.articles.retryState(id: model.id) } })

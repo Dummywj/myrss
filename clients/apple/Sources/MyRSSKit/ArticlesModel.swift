@@ -115,7 +115,9 @@ public final class ArticlesModel {
         return ids.contains(id) && knownArticles[id] != nil
     }
 
-    public var hasMore: Bool { nextCursor != nil || invalidatedPagination.contains(filter) }
+    public var hasMore: Bool {
+        !client.requests.prefersCachedContent && (nextCursor != nil || invalidatedPagination.contains(filter))
+    }
     public var emptyMessage: String {
         filter.unreadOnly ? "暂无未读文章" : (filter.scope == .starred ? "暂无收藏文章" : "暂无文章")
     }
@@ -242,6 +244,10 @@ public final class ArticlesModel {
             failedFirstPage = cached?.failedFirstPage ?? false
             touchFilter()
         }
+        if client.requests.prefersCachedContent, offlineStore != nil {
+            if filters[filter] == nil { renderOffline() }
+            return
+        }
         await refreshIfNeeded()
     }
 
@@ -261,7 +267,7 @@ public final class ArticlesModel {
         // restart the visible reader, including reads already in flight.
         // Automatic list freshness on foreground must not restart the live reader.
         // Explicit refresh still invalidates details (including completed translations).
-        if invalidateDetails {
+        if invalidateDetails && !client.requests.prefersCachedContent {
             client.detailReads.markReadsBeforeRefresh()
             invalidateArticleDetails()
         }
@@ -335,7 +341,7 @@ public final class ArticlesModel {
                     self.cacheStoredDetail(stored.detail, preserveListMetadata: true)
                     return
                 }
-                guard !Task.isCancelled, self.client.requests.canRequest,
+                guard !Task.isCancelled, self.client.requests.canRequest, !self.client.requests.prefersCachedContent,
                       self.detailRequests.isEmpty, self.details[id] == nil else { return }
                 if self.attemptedWarmups.count == 32 { self.attemptedWarmups.removeFirst() }
                 self.attemptedWarmups.append(id)
@@ -491,7 +497,7 @@ public final class ArticlesModel {
     /// Starts the next page as the visible list approaches its end. Repeated row appearances
     /// for the same boundary are coalesced while that request is in flight.
     public func loadMoreIfNeeded(currentID: String, threshold: Int = 15) async {
-        guard threshold > 0, message == nil, !isLoading, nextCursor != nil else { return }
+        guard threshold > 0, hasMore, message == nil, !isLoading, nextCursor != nil else { return }
         let visibleIDs = outboxFilterIDs.isEmpty ? ids : articles.map(\.id)
         guard let index = visibleIDs.firstIndex(of: currentID), visibleIDs.count - index <= threshold else { return }
         await loadMore()
@@ -566,15 +572,14 @@ public final class ArticlesModel {
                 self.saveFilter(firstPage: pageCursor == nil)
             } catch {
                 guard self.revision == currentRevision, !Task.isCancelled else { return }
-                if !self.client.requests.isOnline, self.offlineStore != nil, self.filters[currentFilter] == nil {
+                let unavailable = (error as? APIError)?.isUnavailable == true
+                if unavailable, self.filters[currentFilter] == nil {
                     self.renderOffline()
                     restorePreviousCursor = false
                     return
                 }
-                if (error as? APIError) == .offline, self.ids.isEmpty, !self.offlineIndexArticles.isEmpty {
-                    self.renderOffline()
-                }
-                let description = self.describe(error)
+                // Keep the cursor and stale flag for recovery without creating a retry banner.
+                let description = unavailable ? nil : self.describe(error)
                 self.retryAt = Self.retryDate(error)
                 self.message = description
                 self.failedFirstPage = pageCursor == nil
@@ -640,16 +645,6 @@ public final class ArticlesModel {
     private func mutate(id: String, patch: ArticleStatePatch) async -> Bool {
         guard knownArticles[id] != nil, stateRetryAt[id].map({ $0 > Date() }) != true else { return false }
         let cacheRevision = self.cacheRevision
-        if let offlineStore, !client.requests.isOnline {
-            let outbox = await offlineStore.enqueueMutation(articleId: id, patch: patch, now: now())
-            guard self.cacheRevision == cacheRevision else { return false }
-            replacePendingOutbox(with: outbox)
-            stateRevisions[id] = UUID()
-            updateOfflineIndexState(id: id)
-            render(id: id)
-            renderOffline()
-            return true
-        }
         let operation = Mutation(patch: patch)
         pending[id, default: []].append(operation)
         stateRevisions[id] = UUID()
@@ -664,6 +659,9 @@ public final class ArticlesModel {
             do {
                 if let retry = stateRetryAt[id], retry > Date() {
                     throw APIError.rateLimited(retryAfter: retry.timeIntervalSinceNow, nil)
+                }
+                if offlineStore != nil, client.requests.prefersCachedContent, client.requests.isAuthorized {
+                    throw APIError.offline
                 }
                 let queued = pendingOutbox[id]
                 let outgoing = ArticleStatePatch(isRead: patch.isRead ?? queued?.isRead,
@@ -690,7 +688,6 @@ public final class ArticlesModel {
                 succeeded = true
             } catch {
                 guard self.cacheRevision == cacheRevision, !Task.isCancelled else { return false }
-                let description = describe(error)
                 if let offlineStore, Self.shouldQueue(error) {
                     let outbox = await offlineStore.enqueueMutation(articleId: id, patch: patch, now: now())
                     guard self.cacheRevision == cacheRevision, !Task.isCancelled else { return false }
@@ -700,9 +697,14 @@ public final class ArticlesModel {
                     stateRevisions[id] = UUID()
                     render(id: id)
                     if pending[id]?.isEmpty != false { writes[id] = nil; pending[id] = nil }
-                    if !client.requests.isOnline { renderOffline() }
+                    // Project the queued edit onto the current rows, including pages
+                    // that are newer than the last disk index.
+                    outboxFilterIDs.formUnion(pendingFilterIDs)
+                    failedPatches[id] = nil
+                    stateRetryAt[id] = nil
                     return true
                 }
+                let description = describe(error)
                 guard self.cacheRevision == cacheRevision else { return false }
                 failedPatches[id] = patch
                 stateMessages[id] = description
@@ -769,7 +771,7 @@ public final class ArticlesModel {
     private func uploadReadingPosition(_ position: ReadingPosition, for id: String) async {
         defer { positionUploads[id] = nil }
         let pending = PendingReadingPosition(articleId: id, position: position)
-        guard client.requests.canRequest else {
+        guard client.requests.canRequest, !client.requests.prefersCachedContent || offlineStore == nil else {
             if let offlineStore { _ = await offlineStore.enqueueReadingPosition(articleId: id, position: position) }
             return
         }

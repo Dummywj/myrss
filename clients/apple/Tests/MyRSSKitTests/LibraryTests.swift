@@ -350,7 +350,7 @@ struct LibraryTests {
         await model.load()
         #expect(model.subscriptions.map(\.id) == ["sub-1"])
         #expect(model.isIncomplete)
-        #expect(model.message?.contains("稍后重试") == true)
+        #expect(model.message == nil && fixture.client.requests.prefersCachedContent)
         #expect(!model.isLoading)
         await model.load()
         #expect(model.subscriptions.count == 2)

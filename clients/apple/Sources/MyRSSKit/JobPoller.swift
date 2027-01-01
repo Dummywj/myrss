@@ -116,8 +116,12 @@ public final class JobPoller {
                 let mapped = error is CancellationError ? APIError.cancelled
                     : (error as? APIError ?? .transport(error.localizedDescription))
                 if mapped == .cancelled { return }
-                let routed = onError(mapped)
-                state.message = mapped.status == 404 ? "任务不存在或已过期，请重新发起操作。" : routed
+                if mapped.isUnavailable {
+                    state.message = nil
+                } else {
+                    let routed = onError(mapped)
+                    state.message = mapped.status == 404 ? "任务不存在或已过期，请重新发起操作。" : routed
+                }
                 if case .rateLimited(let retryAfter, _) = mapped {
                     delay = retryAfter.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? 2
                     state.rateLimited(until: Date().addingTimeInterval(delay))

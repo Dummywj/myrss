@@ -8,6 +8,8 @@ public final class ArticleDetailModel {
     public var detail: ArticleDetail? { articles.detail(for: id) }
     public private(set) var isLoading = false
     public private(set) var message: String?
+    public private(set) var isMissingOffline = false
+
     public let articles: ArticlesModel
     @ObservationIgnored private var revision = UUID()
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -21,6 +23,11 @@ public final class ArticleDetailModel {
     public var article: Article? { articles.knownArticles[id] ?? detail?.article }
     public var stateMessage: String? { articles.stateMessages[id] }
 
+    private func showOfflinePlaceholder() {
+        isMissingOffline = true
+        message = "这篇文章还未缓存，联网后可查看。"
+    }
+
     public func load() async {
         guard !Task.isCancelled, !isLoading || task?.isCancelled == true else { return }
         if retryAt.map({ $0 > Date() }) == true {
@@ -30,6 +37,7 @@ public final class ArticleDetailModel {
             return
         }
         cancelLoading()
+        isMissingOffline = false
         message = nil
         guard articles.client.requests.isAuthorized else {
             message = APIError.unauthorized(nil).localizedDescription
@@ -37,7 +45,7 @@ public final class ArticleDetailModel {
         }
         let showingMemory = articles.cachedDetail(for: id) != nil
         articles.cancelDetailWarmup(except: id)
-        if showingMemory && (articles.client.articleCache == nil || !articles.client.requests.isOnline ||
+        if showingMemory && (articles.client.articleCache == nil || articles.client.requests.prefersCachedContent ||
                              articles.refreshedDetails.contains(id) || articles.acceptRecentPrefetch(id: id)) { return }
         let currentRevision = revision
         let cacheRevision = articles.cacheRevision
@@ -64,13 +72,13 @@ public final class ArticleDetailModel {
                 guard current(self) else { return }
                 self.articles.cacheStoredDetail(stored.detail)
                 showingStored = true
-                if !self.articles.client.requests.isOnline { return }
+                if self.articles.client.requests.prefersCachedContent { return }
                 let refreshed = self.articles.refreshedDetails.contains(self.id)
                 if !ArticleDiskCache.needsRefresh(cached: stored, serverRevision: nil, refreshedThisSession: refreshed) { return }
             }
             guard current(self) else { return }
-            if !self.articles.client.requests.isOnline {
-                self.message = "这篇文章还未缓存，联网后可查看。"
+            if self.articles.client.requests.prefersCachedContent {
+                self.showOfflinePlaceholder()
                 return
             }
             do {
@@ -87,7 +95,15 @@ public final class ArticleDetailModel {
                 guard current(self) else { return }
                 self.retryAt = ArticlesModel.retryDate(error)
                 // A failed background refresh must not cover the body the reader is already looking at.
-                if !showingStored { self.message = self.articles.describe(error) }
+                guard !showingStored else { return }
+                if (error as? APIError)?.isUnavailable == true {
+                    // The reader's own deadline may fire before the shared GET fails.
+                    let requests = self.articles.client.requests
+                    if !requests.prefersCachedContent { requests.serviceUnavailable() }
+                    self.showOfflinePlaceholder()
+                } else {
+                    self.message = self.articles.describe(error)
+                }
             }
         }
         task = request

@@ -37,6 +37,38 @@ private final class RecoveryFixture {
 @Suite("Foreground, connectivity and authentication recovery")
 @MainActor
 struct RecoveryTests {
+    @Test func delayedSuccessCannotClearAnotherRequestsOutage() throws {
+        let control = RequestControl()
+        control.serviceUnavailable()
+        let first = try #require(control.outageID)
+        control.serviceUnavailable()
+        control.serviceRestored(after: first)
+        #expect(control.prefersCachedContent)
+        let current = try #require(control.outageID)
+        control.serviceRestored(after: current)
+        #expect(!control.prefersCachedContent)
+    }
+
+    @Test(arguments: [401, 422])
+    func actionableErrorsStillSurfaceDuringServiceOutage(status: Int) async {
+        let fixture = RecoveryFixture { request in
+            if request.url?.path == "/api/v1/articles" { return json(503, "{}") }
+            if request.httpMethod == "POST" { return json(status, problem(status, code: "rejected", detail: "输入有误")) }
+            return recoveryResponse(request)
+        }
+        defer { fixture.close() }
+        let client = await fixture.connect()
+        await ArticlesModel(client: client).reload()
+        #expect(client.requests.prefersCachedContent)
+        let library = LibraryModel(client: client)
+        _ = await library.addSubscription(feedURL: "https://example.test/feed", title: "", groupId: nil)
+        if status == 401 {
+            #expect(fixture.connection.state == .unauthorized && !client.requests.isAuthorized)
+        } else {
+            #expect(library.message == "输入有误" && client.requests.isAuthorized)
+        }
+    }
+
     @Test func foregroundArticleReadDoesNotWaitForHealthCheck() async throws {
         let healthChecks = RequestCounter()
         let releaseHealthCheck = ArticleRequestGate()

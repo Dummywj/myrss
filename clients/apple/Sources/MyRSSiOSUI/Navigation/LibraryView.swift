@@ -292,7 +292,7 @@ struct MainView: View {
 
     @ViewBuilder private var libraryStatus: some View {
         let palette = theme.palette
-        if library.subscriptions.isEmpty && library.groups.isEmpty && !library.isLoading {
+        if library.subscriptions.isEmpty && library.groups.isEmpty && !library.isLoading && !connection.requests.prefersCachedContent {
             Text(library.isIncomplete ? "订阅加载失败，请重试。" : "暂无订阅，请添加订阅或导入 OPML。")
                 .foregroundStyle(palette.secondaryTextColor)
                 .listRowBackground(Color.clear)
@@ -408,7 +408,7 @@ struct MainView: View {
 
     private var hasMessages: Bool {
         if case .failed = connection.state { return true }
-        return !connection.requests.isOnline || isSyncingPendingChanges
+        return connection.requests.prefersCachedContent || isSyncingPendingChanges
             || library.message != nil || jobs.message != nil || fileMessage != nil
     }
 
@@ -416,7 +416,7 @@ struct MainView: View {
         let palette = theme.palette
         if hasMessages {
             VStack(alignment: .leading, spacing: 8) {
-                if !connection.requests.isOnline {
+                if connection.requests.prefersCachedContent {
                     Text((connection.offlineCache?.pendingMutationCount ?? articles.pendingMutationCount) > 0
                          ? "当前离线，已保存的内容可继续阅读。\((connection.offlineCache?.pendingMutationCount ?? articles.pendingMutationCount)) 条已读或收藏将在联网后同步。"
                          : "当前离线，正在显示已保存的内容。")

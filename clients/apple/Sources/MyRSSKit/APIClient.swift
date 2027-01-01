@@ -97,22 +97,29 @@ public final class APIClient: Sendable {
 
     /// Looks up cached image bytes without starting a network request.
     public func cachedImageData(for source: String) async -> (Data, String)? {
-        if let cached = await images.value(for: source) { return (cached.data, cached.mime) }
+        await cachedImageData(for: source, offline: requests.prefersCachedContent)
+    }
+
+    private func cachedImageData(for source: String, offline: Bool) async -> (Data, String)? {
         let canonical = ImageVariants.original(source)
         let wantedWidth = ImageVariants.width(of: source)
-        let online = await requests.isOnline
+        // Offline aliases may point at a smaller variant. Allow upgrades again on reconnect.
+        if let cached = await images.value(for: source),
+           Self.imageCacheHit(width: cached.width, wantedWidth: wantedWidth, offline: offline) {
+            return (cached.data, cached.mime)
+        }
         if canonical != source, let cached = await images.value(for: canonical),
-           Self.imageCacheHit(width: cached.width, wantedWidth: wantedWidth, offline: !online) {
+           Self.imageCacheHit(width: cached.width, wantedWidth: wantedWidth, offline: offline) {
             await images.insert(cached.data, mime: cached.mime, width: cached.width, for: source)
             return (cached.data, cached.mime)
         }
-        if let stored = await imageDisk?.value(forKey: canonical), Self.imageCacheHit(tag: stored.tag, wantedWidth: wantedWidth, offline: !online) {
+        if let stored = await imageDisk?.value(forKey: canonical), Self.imageCacheHit(tag: stored.tag, wantedWidth: wantedWidth, offline: offline) {
             let mime = Self.imageMime(stored.tag)
             let width = Self.imageWidth(stored.tag)
             await images.insert(stored.data, mime: mime, width: width, for: source)
             return (stored.data, mime)
         }
-        if canonical != source, let stored = await imageDisk?.value(forKey: source), Self.imageCacheHit(tag: stored.tag, wantedWidth: wantedWidth, offline: !online) {
+        if canonical != source, let stored = await imageDisk?.value(forKey: source), Self.imageCacheHit(tag: stored.tag, wantedWidth: wantedWidth, offline: offline) {
             let mime = Self.imageMime(stored.tag)
             let width = Self.imageWidth(stored.tag)
             await images.insert(stored.data, mime: mime, width: width, for: source)
@@ -131,6 +138,10 @@ public final class APIClient: Sendable {
             await store(loaded, for: source)
             return loaded
         } catch let error as APIError {
+            // Even an isolated image origin outage can leave a smaller usable copy.
+            if error.isUnavailable, let cached = await cachedImageData(for: source, offline: true) {
+                return cached
+            }
             // A server that rejects `?w=` still serves the original.
             let original = ImageVariants.original(source)
             guard original != source, case .server(let status, _) = error, (400..<500).contains(status) else { throw error }
@@ -317,6 +328,20 @@ public final class APIClient: Sendable {
     }
 
     public func send(_ request: APIRequest) async throws -> APIResponse {
+        do {
+            return try await perform(request)
+        } catch let error as APIError {
+            // Only final API failures count. A readiness 503 has its own meaning,
+            // and a failure on a third-party image host says nothing about the API.
+            if error.isUnavailable, !Task.isCancelled,
+               !(request.path == "/health/ready" && error.status == 503) {
+                await requests.serviceUnavailable()
+            }
+            throw error
+        }
+    }
+
+    private func perform(_ request: APIRequest) async throws -> APIResponse {
         let urlRequest = urlRequest(for: request)
         guard endpoint.contains(urlRequest.url!) else { throw APIError.transport("Invalid API path") }
         var attempt = 0

@@ -190,7 +190,8 @@ struct ArticleReaderView: View {
             model = ArticleDetailModel(id: id, articles: model.articles)
         }
 
-        let loadKey = LoadKey(id: model.id, revision: model.articles.detailRevision)
+        let loadKey = LoadKey(id: model.id, revision: model.articles.detailRevision,
+                              online: !connection.requests.prefersCachedContent)
         let loadingReader = presentation.task(id: loadKey) { [model] in
             await loadReaderDetail(model)
         }
@@ -420,6 +421,7 @@ struct ArticleReaderView: View {
     private struct LoadKey: Equatable {
         let id: String
         let revision: UUID
+        let online: Bool
     }
 
     private func openImage(_ gallery: ReaderImageGallery) {
@@ -624,7 +626,11 @@ struct ArticleReaderView: View {
     private var errors: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let message = model.message {
-                ErrorBanner(message: message, retry: { Task { await model.load() } })
+                if model.isMissingOffline {
+                    Text(message).foregroundStyle(theme.palette.secondaryTextColor)
+                } else {
+                    ErrorBanner(message: message, retry: { Task { await model.load() } })
+                }
             }
             if let message = model.stateMessage {
                 ErrorBanner(message: message, retry: { Task { await model.articles.retryState(id: model.id) } })

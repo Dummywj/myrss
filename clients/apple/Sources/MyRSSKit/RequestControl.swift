@@ -5,7 +5,23 @@ import Observation
 @MainActor
 @Observable
 public final class RequestControl {
+    /// Physical path only. Service outages must never lock out recovery or settings tests.
     public var isOnline = true
+    public var prefersCachedContent: Bool { !isOnline || outageID != nil }
+    private(set) var outageID: UUID?
+    @ObservationIgnored var onUnavailable: (() -> Void)?
+
+    func serviceUnavailable() {
+        guard isOnline, isAuthorized else { return }
+        outageID = UUID()
+        onUnavailable?()
+    }
+
+    func serviceRestored(after outage: UUID) {
+        // A late health check must not erase a newer failure from another endpoint.
+        if outageID == outage { outageID = nil }
+    }
+
     public private(set) var isAuthorized = true
     public private(set) var retryNotBefore: Date?
     @ObservationIgnored var onUnauthorized: (() -> Void)?

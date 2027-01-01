@@ -108,7 +108,7 @@ struct ArticleCacheTests {
         await waitForArticleRequest { fixture.requests.count == 2 }
         #expect(model.articles.count == 1 && model.hasLoaded && model.isRefreshing)
         await gate.release(); await refresh.value
-        #expect(model.articles.map(\.id) == ["a1"] && model.message != nil && !model.isLoading)
+        #expect(model.articles.map(\.id) == ["a1"] && model.message == nil && !model.isLoading)
         #expect(model.nextCursor == "old-next")
         await model.retryLoading()
         #expect(articleQuery(fixture.requests.last!)["cursor"] == nil)

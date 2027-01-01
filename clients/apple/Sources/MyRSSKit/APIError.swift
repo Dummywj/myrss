@@ -77,6 +77,17 @@ public enum APIError: Error, Sendable, Equatable {
     /// Machine-readable server code; branch on this, never on `detail`.
     public var code: String? { problem?.code }
 
+    /// A reachable Wi-Fi path can still lead to a disconnected proxy. Keep these
+    /// narrower than isTransient: server bugs and invalid responses need attention.
+    var isUnavailable: Bool {
+        switch self {
+        case .offline, .timedOut: return true
+        case .server(502, _), .server(503, _), .server(504, _):
+            return code != "chat_unavailable" && code != "chat_timeout"
+        default: return false
+        }
+    }
+
     /// Network-level failures where retrying the same request may succeed.
     public var isTransient: Bool {
         switch self {
@@ -146,7 +157,7 @@ extension APIError {
         case .cancelled: return .cancelled
         case .timedOut: return .timedOut
         case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost,
-             .cannotFindHost, .dnsLookupFailed:
+             .cannotFindHost, .dnsLookupFailed, .dataNotAllowed, .internationalRoamingOff:
             return .offline
         default:
             return .transport(urlError.localizedDescription)

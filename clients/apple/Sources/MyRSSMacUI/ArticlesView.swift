@@ -26,7 +26,7 @@ struct ArticleListView: View {
         let coverTrigger = CoverPrewarmTrigger(first: rows.first?.id, last: rows.last?.id,
                                                count: rows.count, filter: filter,
                                                clientID: client.map(ObjectIdentifier.init),
-                                               isOnline: connection.requests.isOnline)
+                                               isOnline: !connection.requests.prefersCachedContent)
         let listSelection = nativeSelection
         let selectedArticleID = listSelection.wrappedValue
         return List(selection: listSelection) {
@@ -453,7 +453,7 @@ private struct ArticleRow: View {
             let loadKey = CoverLoadKey(
                 url: thumbnailURL,
                 clientID: connection.client.map(ObjectIdentifier.init),
-                isOnline: connection.requests.isOnline
+                isOnline: !connection.requests.prefersCachedContent
             )
             Group {
                 if let image = ArticleCoverCache.shared.image(for: thumbnailURL)

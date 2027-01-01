@@ -131,6 +131,7 @@ struct JobsModelTests {
         model.stopAll()
         await model.loadItems(id: "job-1")
         #expect(poller.states["job-1"]?.items.count == 1)
-        #expect(poller.states["job-1"]?.itemsMessage == "服务暂时不可用，请稍后重试。")
+        #expect(poller.states["job-1"]?.itemsMessage == nil)
+        #expect(fixture.client.requests.prefersCachedContent)
     }
 }
