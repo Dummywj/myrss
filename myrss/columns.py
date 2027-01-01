@@ -204,7 +204,10 @@ def _ingest_local_images(document, asset_dir: Path | None) -> bool:
     asset_root = None
     for img in document.iter("img"):
         src = img.get("src") or ""
-        if not src or src.lower().startswith(("http://", "https://")) or is_local_image_url(src):
+        if not src or src.lower().startswith(("http://", "https://")):
+            continue
+        if is_local_image_url(src):
+            rewritten |= imagestore.fill_dimensions(img)
             continue
         if asset_dir is None:
             raise ValueError("Local image references require --file or --assets-dir.")
@@ -213,6 +216,7 @@ def _ingest_local_images(document, asset_dir: Path | None) -> bool:
         data = _read_image(src, asset_root, settings().image_max_bytes)
         sha, ext = imagestore.store(data, _image_content_type(data, src))
         img.set("src", imagestore.local_url(sha, ext))
+        imagestore.fill_dimensions(img)
         rewritten = True
     return rewritten
 

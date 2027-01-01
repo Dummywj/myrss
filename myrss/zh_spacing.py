@@ -3,9 +3,13 @@
 import re
 from html.parser import HTMLParser
 
+from myrss.content_syntax import MATH
+
 CJK = r"\u2e80-\u2fff\u3040-\u30ff\u3100-\u312f\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003134f"
 BOUNDARY = re.compile(rf"(?<=[{CJK}])\s*(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])\s*(?=[{CJK}])")
-PROTECTED = re.compile(r"(?:https?://|ftp://|www\.)[^\s<>\[\]]+|`[^`]*`", re.I)
+PROTECTED = re.compile(
+    MATH.pattern + r"|(?:https?://|ftp://|www\.)[^\s<>\[\]]+|`[^`]*`|&(?:#\w+|\w+);", re.I
+)
 MARKERS = re.compile(r"\[\[/?N\d+\]\]")
 EXCLUDED = {"pre", "code", "kbd", "samp", "script", "style", "svg", "math"}
 INLINE = {"a", "abbr", "b", "bdi", "bdo", "cite", "del", "em", "i", "ins",
@@ -169,11 +173,18 @@ def space_zh_html(value):
                 self.slots.append((start, start + len(data)))
 
         def handle_entityref(self, name):
-            self.flush()
+            # Keep e.g. "&lt;" in the same text run as its math delimiters.
+            line, column = self.getpos()
+            ref = f"&{name};"
+            if has_math and value.startswith(ref, self.lines[line - 1] + column):
+                self.handle_data(ref)
+            else:
+                self.flush()
 
         def handle_charref(self, name):
-            self.flush()
+            self.handle_entityref("#" + name)
 
+    has_math = MATH.search(value) is not None
     parser = TextSlots()
     parser.feed(value)
     parser.flush()

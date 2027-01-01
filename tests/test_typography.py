@@ -11,7 +11,7 @@ def test_strips_styles_widths_and_unwraps_font():
 def test_keeps_links_and_images_attributes_only():
     out = normalize_structure('<p><a href="https://a" onclick="x" class="c">l</a>'
                               '<img src="/api/v1/images/a.png" width="9" style="y" alt="a"></p>')
-    assert out == '<p><a href="https://a">l</a><img src="/api/v1/images/a.png" alt="a"></p>'
+    assert out == '<p><a href="https://a">l</a><img src="/api/v1/images/a.png" width="9" alt="a"></p>'
 
 
 def test_collapses_empty_paragraphs_and_br_runs():

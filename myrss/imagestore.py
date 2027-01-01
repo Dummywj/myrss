@@ -13,7 +13,7 @@ from PIL import Image, ImageOps
 
 from myrss.collector import FetchError, fetch
 from myrss.config import settings
-from myrss.display import LOCAL_IMAGE_PREFIX, image_referer
+from myrss.display import LOCAL_IMAGE_PREFIX, image_referer, valid_dimension
 from myrss.errors import Problem
 
 log = logging.getLogger(__name__)
@@ -61,6 +61,27 @@ def path_for(name):
 
 def local_url(sha, ext):
     return f"{LOCAL_IMAGE_PREFIX}{sha}.{ext}"
+
+
+def fill_dimensions(img) -> bool:
+    """Read a stored raster's header, respecting EXIF rotation and authored sizes."""
+    src = img.get("src", "")
+    missing = [key for key in ("width", "height") if not valid_dimension(img.get(key))]
+    if not missing or not src.startswith(LOCAL_IMAGE_PREFIX) or src.endswith(".svg"):
+        return False
+    path = path_for(src.removeprefix(LOCAL_IMAGE_PREFIX))
+    if path is None:
+        return False
+    try:
+        with Image.open(path, formats=("JPEG", "PNG", "GIF", "WEBP", "AVIF")) as image:
+            width, height = image.size
+            if image.getexif().get(274) in {5, 6, 7, 8}:
+                width, height = height, width
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return False
+    for key in missing:
+        img.set(key, str(width if key == "width" else height))
+    return True
 
 
 def store(data, content_type):

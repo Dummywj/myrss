@@ -592,3 +592,80 @@ def test_cli_column_commands(tmp_path):
         overridden_url = f"/api/v1/images/{sha256(overridden_image.read_bytes()).hexdigest()}.png"
         assert db.get(Article, stdin_result["article_id"]).cover_image_url == overridden_url
         assert db.get(Article, second["article_id"]).cover_image_url == overridden_url
+
+
+@pytest.mark.parametrize("caption", ["", "左右对照 & 说明"])
+def test_publish_explicit_pair(db, tmp_path, caption):
+    Image.new("RGB", (60, 30)).save(tmp_path / "a.png")
+    Image.new("RGB", (30, 80)).save(tmp_path / "b.png")
+    result = publish_lesson(
+        db, SLUG, 1, asset_dir=tmp_path,
+        markdown=f"前文\n:::pair {caption}\n![左图](a.png)\n\n![右图](b.png)\n:::\n后文",
+    )
+    article = db.get(Article, result["article_id"])
+    assert article.content_html == article.content_html_zh
+    doc = html.fragment_fromstring(article.content_html, create_parent="div")
+    assert doc.xpath("p/text()") == ["前文", "后文"]
+    pair, = doc.xpath('./figure[@data-layout="image-pair"]')
+    assert len(pair.xpath('./figure[@data-layout="image-pair-item"]/img')) == 2
+    assert pair.xpath("figure/img/@width") == ["60", "30"]
+    assert pair.xpath("figure/img/@height") == ["30", "80"]
+    assert pair.xpath("figure/img/@alt") == ["左图", "右图"]
+    assert pair.xpath("figure/figcaption/text()") == ([] if caption else ["左图", "右图"])
+    assert pair.xpath('figcaption[@data-layout="image-pair-caption"]/text()') == (
+        [caption] if caption else []
+    )
+
+
+def test_pair_empty_alts_and_invalid_fences():
+    imgs = "![](a)\n![](b)"
+    value, _ = render_markdown(f":::pair 共用图注\n{imgs}\n:::")
+    assert value.count("<figcaption") == 1 and value.count('<img src=') == 2
+    assert "image-pair" not in render_markdown(imgs)[0]
+    for body in (":::", "![](x)\n:::", imgs, imgs + "\n![](c)\n:::", imgs + "\ntext\n:::"):
+        with pytest.raises(ValueError, match=":::pair"):
+            render_markdown(":::pair\n" + body)
+
+
+def test_layout_callout_and_size_allowlist():
+    clean = sanitize_html(
+        '<figure data-layout="grid" class="card" data-test="1"><figcaption data-layout="bad">'
+        '<span data-layout="image-pair" data-callout="tip">OK</span></figcaption>'
+        '<blockquote data-callout="info" data-layout="image-pair" class="tip">OK</blockquote>'
+        '<p width="34" height="20"><img src="https://example.org/p" width="10" height="20" '
+        'data-layout="image-pair" class="c"></p></figure>', "",
+    )
+    assert clean == (
+        '<figure><figcaption><span>OK</span></figcaption><blockquote>OK</blockquote>'
+        '<p><img src="https://example.org/p" alt="" width="10" height="20"></p></figure>'
+    )
+    for size in ("0", "-1", "1.5", "10%", "3px", "１２", " 9", "+2", ""):
+        clean = sanitize_html(f'<img src="https://example.org/a" width="{size}" height="{size}">', "")
+        assert "width" not in clean and "height" not in clean
+
+
+@pytest.mark.parametrize(("marker", "kind"), [
+    ("NOTE", "note"), ("Tip", "tip"), ("IMPORTANT", "important"),
+    ("WARNING", "warning"), ("CAUTION", "caution"), ("INFO", "note"),
+    ("ABSTRACT", "note"), ("SUMMARY", "note"), ("TODO", "important"),
+    ("EXAMPLE", "note"), ("QUOTE", "note"),
+])
+def test_callout_prose_and_inline_formatting(marker, kind):
+    markdown = (
+        f"> [!{marker}] **标题** [链接](https://example.org) 和 `code`\n>\n> 后文"
+    )
+    body = sanitize_html(render_markdown(markdown)[0], "")
+    quote = html.fragment_fromstring(body)
+    assert quote.attrib == {"data-callout": kind}
+    assert "[!" not in quote.text_content()
+    assert quote.xpath("./p/strong/text()") == ["标题"]
+    assert quote.xpath("./p/a/@href") == ["https://example.org"]
+    assert quote.xpath("./p/code/text()") == ["code"]
+    assert quote.xpath("./p[2]/text()") == ["后文"]
+
+
+def test_callout_own_line_and_ordinary_quotes():
+    body, _ = render_markdown("> [!NOTE]\n> **标题** 正文\n\n> 普通引用\n\n> [!UNKNOWN] text")
+    assert body.count('data-callout="note"') == 1 and "[!NOTE]" not in body
+    assert "<p><strong>标题</strong> 正文</p>" in body
+    assert body.count("<blockquote>") == 2 and "[!UNKNOWN]" in body

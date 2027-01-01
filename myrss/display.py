@@ -7,6 +7,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 import bleach
 
+from myrss.content_syntax import CALLOUT_TYPES
 from myrss.related_links import strip_related_links
 
 CONTENT_LABELS = {
@@ -98,8 +99,9 @@ class HTMLImages(HTMLParser):
             if not src:
                 return
             image_attrs = {"src": src, "alt": attrs.get("alt", "")}
-            if "title" in attrs:
-                image_attrs["title"] = attrs["title"]
+            for name in ("title", "width", "height"):
+                if name in attrs:
+                    image_attrs[name] = attrs[name]
             attrs = image_attrs
             self.images.append(src)
         elif tag == "a" and attrs.get("href"):
@@ -150,11 +152,21 @@ def list_number(value):
         return None
 
 
+def valid_dimension(value):
+    return bool(re.fullmatch(r"[1-9][0-9]*", value or ""))
+
+
 def keep_attribute(tag, name, value):
     if tag == "a":
         return name in {"href", "title"}
     if tag == "img":
+        if name in {"width", "height"}:
+            return valid_dimension(value)
         return name in {"src", "alt", "title"}
+    if tag in {"figure", "figcaption"}:
+        return name == "data-layout" and value in {"image-pair", "image-pair-item", "image-pair-caption"}
+    if tag == "blockquote":
+        return name == "data-callout" and value in CALLOUT_TYPES
     return (tag, name) in {("ol", "start"), ("li", "value")} and list_number(value) is not None
 
 

@@ -15,6 +15,8 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from lxml import html
 
+from myrss.content_syntax import CALLOUT, MATH, callout_header, math_parts
+from myrss.display import image_url
 from myrss.translation_dom import serialize
 
 PROTECTED = {"a", "code", "pre", "script", "style"}
@@ -28,6 +30,7 @@ MARKDOWN_LINK = re.compile(
     r"\(\s*(?P<href>https?://[^\s)]+)(?:\s+[^)]*)?\)", re.I
 )
 IMAGE_MARKDOWN = re.compile(r"!\[[^\]\n]*\]\(\s*[^)\n]+\)", re.I)
+PAIR_FENCE = re.compile(r"(?<!:):::pair\b|(?<!\S):::(?!\S)", re.I)
 BARE_URL = re.compile(r"https?://[^\s<>\"']+", re.I)
 TRAILING_URL_PUNCT = ".,;:!?)]}" + "，。！？；：、）》」』】〉》」』〕］）"
 DOUBLE_ENTITY = re.compile(r"&amp;(?:lt|gt|quot|amp|#(?:x[0-9a-f]+|[0-9]+));", re.I)
@@ -73,6 +76,14 @@ def _safe_url(value: str) -> str:
 
 
 def _parts(value: str):
+    for protected, text in math_parts(value):
+        if protected:
+            yield text, None
+        else:
+            yield from _prose_parts(text)
+
+
+def _prose_parts(value: str):
     """Yield text and href parts, with Markdown links taking precedence."""
     matches = []
     for match in MARKDOWN_LINK.finditer(value):
@@ -162,7 +173,10 @@ def _normalize_text_blocks(root) -> bool:
         if not values:
             continue
         for index, (text_node, owner, is_tail) in enumerate(values):
-            normalized = re.sub(r"[ \t\r\n]+", " ", str(text_node))
+            normalized = "".join(
+                part if formula else re.sub(r"[ \t\r\n]+", " ", part)
+                for formula, part in math_parts(str(text_node))
+            )
             if text_node is all_text[0]:
                 normalized = normalized.lstrip()
             if text_node is all_text[-1]:
@@ -202,15 +216,36 @@ def _remove_empty_paragraphs(root) -> bool:
     return changed
 
 
+def _repair_callouts(root) -> bool:
+    changed = False
+    for quote in root.iter("blockquote"):
+        for text, node, tail in _text_nodes(quote):
+            if not text.strip():
+                continue
+            parent = node.getparent() if tail else node
+            kind, body = callout_header(str(text))
+            nearest = next(item for item in (parent, *parent.iterancestors()) if item.tag == "blockquote")
+            if not kind or _protected(parent) or nearest is not quote:
+                break
+            quote.set("data-callout", kind)
+            setattr(node, "tail" if tail else "text", body)
+            following = node.getnext() if tail else next(iter(node), None)
+            if not body and following is not None and following.tag == "br":
+                _drop_element(following)
+            changed = True
+            break
+    return changed
+
+
 def repair_html(value: str | None, base: str = "") -> str | None:
     """Apply one idempotent repair pass and sanitize only when it changed DOM."""
     if not value:
         return value
     root = _root(value)
-    changed = False
+    changed = _repair_callouts(root)
     generated_hrefs: set[str] = set()
     for text_node, owner, is_tail in list(_text_nodes(root)):
-        if _protected(owner):
+        if _protected(owner.getparent() if is_tail else owner):
             continue
         parts = list(_parts(str(text_node)))
         if any(href for _, href in parts):
@@ -297,11 +332,15 @@ def lint_html(value: str | None, *, base: str = "") -> list[dict[str, str]]:
         root = _root(value)
     except Exception as exc:  # pragma: no cover - parser-specific edge cases
         return [_finding("broken_html", f"fragment parse failed: {exc}")]
-    for text_node, owner, _ in _text_nodes(root):
+    for text_node, owner, tail in _text_nodes(root):
+        if tail:
+            owner = owner.getparent()
         if _protected(owner, {"code", "pre", "script", "style"}):
             continue
-        text = str(text_node)
-        if (match := MARKDOWN_LINK.search(text)) or (match := IMAGE_MARKDOWN.search(text)):
+        text = MATH.sub(" ", str(text_node))
+        if _protected(owner, {"blockquote"}) and (match := CALLOUT.search(text)):
+            findings.append(_finding("raw_callout", match.group()))
+        if (match := MARKDOWN_LINK.search(text) or IMAGE_MARKDOWN.search(text) or PAIR_FENCE.search(text)):
             findings.append(_finding("raw_markdown_leak", match.group()))
         elif (match := re.search(r"(?m)^\s*#{1,6}\s+", text)) or (match := re.search(r"(?m)^\s*```", text)):
             findings.append(_finding("raw_markdown_leak", match.group()))
@@ -324,6 +363,13 @@ def lint_html(value: str | None, *, base: str = "") -> list[dict[str, str]]:
         children = [child for child in paragraph.iterdescendants() if (child.tag or "").lower() != "br"]
         if not text and not children:
             findings.append(_finding("empty_paragraph", "<p>"))
+    for pair in root.xpath('.//figure[@data-layout="image-pair"]'):
+        images = list(pair.iter("img"))
+        if len(images) != 2 or not all(
+            image_url(img.get("src", "").strip(), base or "https://example.invalid/")
+            for img in images
+        ):
+            findings.append(_finding("invalid_image_pair", "Expected exactly two valid images"))
     for image in root.iter("img"):
         src = (image.get("src") or "").strip()
         if re.match(r"(?i)^(?:file://|/(?:tmp|home|Users)(?:/|$))", src):

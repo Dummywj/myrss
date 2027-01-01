@@ -6,6 +6,8 @@ from html import escape
 
 from lxml import html
 
+from myrss.content_syntax import math_parts
+
 EXCLUDED = {"pre", "code", "script", "style", "svg", "math"}
 BLOCKS = {"p", "li", "blockquote", "figcaption", "td", "th", "caption",
           "h1", "h2", "h3", "h4", "h5", "h6"}
@@ -40,14 +42,18 @@ def prepare(content):
         if not value.strip():
             continue
         owner = next((a for a in ancestry if a.tag in BLOCKS), parent)
-        if not groups or groups[-1][0] is not owner:
-            groups.append((owner, []))
-        # Oversized text nodes are split at sentence/word boundaries, never truncated.
-        pieces = re.findall(r".{1,2500}(?:\s+|$)|\S{1,2500}", value, re.S)
-        for piece in pieces:
-            ident = len(slots)
-            slots.append((node, attribute, piece))
-            groups[-1][1].append((ident, piece))
+        for formula, part in math_parts(value, include_padding=True):
+            # Keep immutable pieces in reading order but never send them to a model.
+            if formula:
+                slots.append((node, attribute, part))
+                continue
+            if not groups or groups[-1][0] is not owner:
+                groups.append((owner, []))
+            # Split oversized prose only after isolating even very long formulas.
+            for piece in re.findall(r".{1,2500}(?:\s+|$)|\S{1,2500}", part, re.S):
+                ident = len(slots)
+                slots.append((node, attribute, piece))
+                groups[-1][1].append((ident, piece))
     rows = []
     for owner, entries in groups:
         marked, plain = "", ""
@@ -101,7 +107,7 @@ def render(content, rows):
         translated.update(validate_markers(source["marked_source"], row["translated_marked"]))
     values = {}
     for ident, (node, attribute, original) in enumerate(slots):
-        value = translated[ident].strip()
+        value = translated[ident].strip() if ident in translated else original
         values.setdefault((node, attribute), []).append(value)
     for (node, attribute), parts in values.items():
         setattr(node, attribute, "".join(parts))

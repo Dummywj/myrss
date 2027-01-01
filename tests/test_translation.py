@@ -752,3 +752,28 @@ def test_budget_trip_after_first_batch_leaves_document_pending_and_resumes():
     final = translate_document(out, "fake", "Title", sender=resume_sender)
     assert resumed == [2, 3] and final[0]["translated_marked"] == kept
     assert settled_status(final) == "done" and not any(b.get("budget_exhausted") for b in final)
+
+
+def test_resume_old_partial_translation_rebuilds_math_slots(db):
+    from myrss.translation import translate_one
+    from myrss.translation_dom import fingerprint
+
+    formula = r"\(x_i + \text{中文AI,测试}\)"
+    text = BODY + formula + " explains the results."
+    article = make_article(db, f"<p>{text}</p>")
+    article.title_zh = "中文标题"
+    article.translation = {
+        "status": "partial", "fingerprint": fingerprint(article.content_html),
+        "blocks": [{"index": 0, "source_text": text, "marked_source": f"[[N0]]{text}[[/N0]]"}],
+    }
+    db.commit()
+    calls = []
+
+    def sender(batch, key):
+        calls.extend(batch)
+        assert all(formula not in row["source_text"] for row in batch)
+        return fake_sender(batch, key)
+
+    assert translate_one(article.id, "fake", sender) == "done"
+    db.refresh(article)
+    assert calls and article.content_html_zh == f"<p>研究结果及其意义。{formula} 研究结果及其意义。</p>"

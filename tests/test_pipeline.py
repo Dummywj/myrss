@@ -73,6 +73,19 @@ def large_jpeg():
         return buffer.getvalue(), "image/jpeg"
 
 
+def test_stored_rss_image_dimensions_without_implicit_pair(db, feed, downloads):
+    url = "https://example.com/photo.jpg"
+    downloads.responses[url] = large_jpeg()
+    article = make(db, feed, f'<img src="{url}"><img src="{url}" width="40">', stage="body_ready")
+    pipeline.step_assets(article.id)
+    db.refresh(article)
+    assert downloads.calls == [url]
+    assert 'width="1000" height="500"' in article.content_html
+    assert 'width="40" height="500"' in article.content_html
+    assert "figure" not in article.content_html
+    assert pipeline.rewrite_images(article.content_html, "", {}) == article.content_html
+
+
 def test_new_articles_start_hidden(db, feed):
     article = make(db, feed, "<p>" + ZH + "</p>")
     assert article.stage == "discovered"

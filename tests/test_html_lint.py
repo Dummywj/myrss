@@ -34,3 +34,35 @@ def test_parity_blocks_changed_links_images_and_code():
         "link_href_parity", "image_src_parity", "code_immutability",
     }
 
+
+
+def test_pair_fences_and_image_count():
+    for markup in ("<p>:::pair 说明</p>", "<div>:::</div>", "<p><code>x</code>:::</p>"):
+        assert lint_html(markup)[0]["code"] == "raw_markdown_leak"
+    assert not lint_html("<pre>:::pair\n:::</pre><code>:::</code>")
+    valid = '<img src="https://example.org/image">'
+    for images in ("", valid, valid * 3, valid + "<img>", valid + '<img src="javascript:x">'):
+        assert lint_html(f'<figure data-layout="image-pair">{images}</figure>')[0]["code"] == (
+            "invalid_image_pair"
+        )
+    assert not lint_html(f'<figure data-layout="image-pair">{valid * 2}</figure>')
+
+
+def test_raw_callout_repair_and_gate():
+    for quote in ("[!NOTE] <strong>标题</strong>", "<p>[!INFO]\n<strong>标题</strong></p>",
+                  "<p>[!NOTE]</p><p><strong>标题</strong></p>", "[!NOTE]<br><strong>标题</strong>"):
+        source = f"<blockquote>\n{quote}\n</blockquote>"
+        assert lint_html(source)[0]["code"] == "raw_callout"
+        repaired = repair_html(source)
+        assert '<blockquote data-callout="note">' in repaired and "<strong>标题</strong>" in repaired
+        assert "[!" not in repaired and "<br>" not in repaired
+        assert repair_html(repaired) == repaired and lint_html(repaired) == []
+    source = "<blockquote><code>[!TIP]</code></blockquote>"
+    assert not lint_html(source) and repair_html(source) == source
+    assert lint_html("<blockquote>text <em>[!CAUTION]</em></blockquote>")
+
+
+def test_lint_and_repair_use_parent_for_tail_after_protected_tag():
+    body = '<p><code>example</code> https://example.org/</p>'
+    assert lint_html(body)[0]["code"] == "bare_url_in_text"
+    assert not lint_html(repair_html(body))

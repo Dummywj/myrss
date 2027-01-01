@@ -1395,6 +1395,14 @@ def detail_translation(article):
                             "model": cached.get("model"), "blocks": legacy}}
 
 
+def _resume_blocks(blocks, cached):
+    # A partial translation from an older parser may still contain TeX in model slots.
+    previous = cached.get("blocks") or []
+    if [r["marked_source"] for r in blocks] == [r.get("marked_source") for r in previous]:
+        return previous
+    return blocks
+
+
 def run_translation(run_id, limit, feed_id=None, key=None):
     key = key or credentials()
     totals = {"done": 0, "partial": 0, "failed": 0, "pending": 0}
@@ -1435,7 +1443,7 @@ def run_translation(run_id, limit, feed_id=None, key=None):
                                 and (not english_title(article.title) or article.title_zh)):
                             db.rollback()
                             continue
-                        blocks = cached["blocks"]
+                        blocks = _resume_blocks(blocks, cached)
                     run = db.get(TranslationRun, run_id)
                     if run is None:
                         run = TranslationRun(id=run_id, articles=0)
@@ -1558,7 +1566,7 @@ def translate_one(ident, key, sender=None):
         if cached.get("fingerprint") == fingerprint:
             if cached["status"] == "done" and article.content_html_zh:
                 return "done"
-            blocks = cached["blocks"]
+            blocks = _resume_blocks(blocks, cached)
         article.translation = {"fingerprint": fingerprint, "lang": "zh-CN",
                                "status": "pending", "model": active_translation_model(),
                                "blocks": blocks}

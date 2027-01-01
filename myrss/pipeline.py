@@ -235,6 +235,7 @@ def drop_keep_tail(element):
 def rewrite_images(content, base, mapping):
     """Point stored images at local URLs; remove images that are gone or unresolvable."""
     from myrss.display import image_url
+    from myrss.imagestore import fill_dimensions
     from myrss.translation_dom import serialize
 
     if not content:
@@ -242,11 +243,10 @@ def rewrite_images(content, base, mapping):
     root = parse(content)
     for img in list(root.iter("img")):
         src = (img.get("src") or "").strip()
-        if src.startswith(LOCAL_PREFIX):
-            continue
-        local = mapping.get(image_url(src, base or ""))
+        local = src if src.startswith(LOCAL_PREFIX) else mapping.get(image_url(src, base or ""))
         if local:
             img.set("src", local)
+            fill_dimensions(img)
         else:
             drop_keep_tail(img)
     return serialize(root)
