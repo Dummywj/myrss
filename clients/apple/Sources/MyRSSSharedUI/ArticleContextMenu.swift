@@ -1,10 +1,20 @@
 import MyRSSKit
 import SwiftUI
 
+package enum ArticleActionTitle {
+    package static func read(isRead: Bool) -> String {
+        isRead ? "标记未读" : "标记已读"
+    }
+
+    package static func star(isStarred: Bool) -> String {
+        isStarred ? "取消收藏" : "添加收藏"
+    }
+}
+
 package struct ArticleContextMenu: View {
     enum Action: CaseIterable {
-        case toggleStar
         case toggleRead
+        case toggleStar
         case copyTitle
     }
 
@@ -21,13 +31,13 @@ package struct ArticleContextMenu: View {
     package var body: some View {
         ForEach(Action.allCases, id: \.self) { action in
             switch action {
-            case .toggleStar:
-                Button(article.isStarred ? "取消收藏" : "收藏") {
-                    Task { await model.setStarred(id: articleID, isStarred: !article.isStarred) }
-                }
             case .toggleRead:
-                Button(article.isRead ? "标记未读" : "标记已读") {
+                Button(ArticleActionTitle.read(isRead: article.isRead)) {
                     Task { await model.setRead(id: articleID, isRead: !article.isRead) }
+                }
+            case .toggleStar:
+                Button(ArticleActionTitle.star(isStarred: article.isStarred)) {
+                    Task { await model.setStarred(id: articleID, isStarred: !article.isStarred) }
                 }
             case .copyTitle:
                 ArticleTitleMenu.copyButton(for: article)

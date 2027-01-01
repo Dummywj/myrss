@@ -37,12 +37,12 @@ struct ArticleListView: View {
                     }
                     .menuOrder(.fixed)
                     .swipeActions(edge: .leading) {
-                        Button(article.isRead ? "标记未读" : "标记已读") {
+                        Button(ArticleActionTitle.read(isRead: article.isRead)) {
                             Task { await model.setRead(id: article.id, isRead: !article.isRead) }
                         }.tint(.blue)
                     }
                     .swipeActions(edge: .trailing) {
-                        Button(article.isStarred ? "取消收藏" : "收藏") {
+                        Button(ArticleActionTitle.star(isStarred: article.isStarred)) {
                             Task { await model.setStarred(id: article.id, isStarred: !article.isStarred) }
                         }.tint(.orange)
                     }

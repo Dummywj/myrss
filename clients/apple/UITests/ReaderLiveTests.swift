@@ -143,7 +143,7 @@ final class ReaderLiveTests: XCTestCase {
         XCTAssertFalse(app.buttons["标记已读"].isHittable)
         web.swipeDown()
         // The system may elide the principal title to fit the compact action row on narrow iPhones.
-        XCTAssertTrue(app.navigationBars.buttons["收藏"].isHittable, app.debugDescription)
+        XCTAssertTrue(app.navigationBars.buttons["添加收藏"].isHittable, app.debugDescription)
         XCTAssertTrue(app.buttons["问 AI"].exists)
     }
 
@@ -172,7 +172,7 @@ final class ReaderLiveTests: XCTestCase {
         XCTAssertFalse(app.buttons["标记已读"].isHittable)
         try shot("header-2-past-header")
         // The system may elide the principal title to fit the compact action row on narrow iPhones.
-        XCTAssertTrue(app.navigationBars.buttons["收藏"].isHittable, app.debugDescription)
+        XCTAssertTrue(app.navigationBars.buttons["添加收藏"].isHittable, app.debugDescription)
         web.swipeDown()
         for _ in 0..<5 {
             if app.buttons["标记已读"].isHittable { break }

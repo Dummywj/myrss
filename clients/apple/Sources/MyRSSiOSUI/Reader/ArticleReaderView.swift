@@ -456,10 +456,10 @@ struct ArticleReaderView: View {
         let sourceURL = ArticlePresentation.sourceURL(for: article)
         Button {
             Task { await model.articles.setRead(id: article.id, isRead: !article.isRead) }
-        } label: { Label(article.isRead ? "标记未读" : "标记已读", systemImage: article.isRead ? "envelope" : "envelope.open") }
+        } label: { Label(ArticleActionTitle.read(isRead: article.isRead), systemImage: article.isRead ? "envelope" : "envelope.open") }
         Button {
             Task { await model.articles.setStarred(id: article.id, isStarred: !article.isStarred) }
-        } label: { Label(article.isStarred ? "取消收藏" : "收藏", systemImage: article.isStarred ? "star.fill" : "star") }
+        } label: { Label(ArticleActionTitle.star(isStarred: article.isStarred), systemImage: article.isStarred ? "star.fill" : "star") }
         Button {
             if let sourceURL { openURL(sourceURL) }
         } label: { Label("打开原文", systemImage: "arrow.up.right.square") }

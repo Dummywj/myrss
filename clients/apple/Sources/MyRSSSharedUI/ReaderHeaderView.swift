@@ -41,11 +41,11 @@ package struct ReaderHeaderView: View {
         package var translationLabel: String?
 
         package var readAction: Action {
-            Action(title: isRead ? "标记未读" : "标记已读", symbol: isRead ? "envelope" : "envelope.open")
+            Action(title: ArticleActionTitle.read(isRead: isRead), symbol: isRead ? "envelope" : "envelope.open")
         }
 
         package var starAction: Action {
-            Action(title: isStarred ? "取消收藏" : "收藏", symbol: isStarred ? "star.fill" : "star")
+            Action(title: ArticleActionTitle.star(isStarred: isStarred), symbol: isStarred ? "star.fill" : "star")
         }
 
         package var openAction: Action {

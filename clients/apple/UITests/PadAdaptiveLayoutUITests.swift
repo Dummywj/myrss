@@ -270,9 +270,9 @@ final class PadAdaptiveLayoutUITests: XCTestCase {
         let patched = app.staticTexts["lastPatchedState"]
         for (label, changedLabel, isRead, isStarred) in [
             ("标记未读", "标记已读", false, false),
-            ("收藏", "取消收藏", false, true),
+            ("添加收藏", "取消收藏", false, true),
             ("标记已读", "标记未读", true, true),
-            ("取消收藏", "收藏", true, false),
+            ("取消收藏", "添加收藏", true, false),
         ] {
             tapVisualCenter(app.buttons[label], in: app)
             XCTAssertTrue(app.buttons[changedLabel].waitForExistence(timeout: 5), app.debugDescription)
