@@ -20,7 +20,7 @@ struct ArticleWebView<Header: View>: View {
     var onFindResult: (ReaderFindResult) -> Void = { _ in }
     /// Reports the content offset (0 at the top) and the largest in-bounds offset, when known.
     var onScroll: (Double, Double?) -> Void = { _, _ in }
-    var onImage: (String) -> Void = { _ in }
+    var onImage: (ReaderImageGallery) -> Void = { _ in }
     @ViewBuilder let header: (ReaderLayout) -> Header
     @Environment(ConnectionModel.self) private var connection
     @Environment(\.readerTheme) private var theme
@@ -66,7 +66,7 @@ private struct HeaderPlacement<Content: View>: View {
 private struct HTMLWebView {
     let host: ReaderWebHost
     let content: ReaderWebContent
-    let onImage: (String) -> Void
+    let onImage: (ReaderImageGallery) -> Void
     let findSession: UUID?
     let findQuery: String
     let onFindResult: (ReaderFindResult) -> Void

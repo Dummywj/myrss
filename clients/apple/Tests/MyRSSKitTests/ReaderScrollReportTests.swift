@@ -9,7 +9,7 @@ import Testing
 @Suite("Reader scroll reporting")
 @MainActor
 struct ReaderScrollReportTests {
-    @Test func desktopArticleReflowsWithoutOverflowOrUpscalingSmallImages() async throws {
+    @Test func desktopArticleReflowsWithoutOverflowAtResponsiveImageWidths() async throws {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 360, height: 600), configuration: config)
@@ -65,7 +65,8 @@ struct ReaderScrollReportTests {
             #expect(abs(values[1] - layout.leading) <= 1)
             #expect(abs(values[2] - (values[4] - 2 * values[1])) <= 1)
             #expect(values[5] == values[4])
-            #expect(Array(values.suffix(4)) == [1, 1, 1, 1])
+            #expect(abs(values[6] - values[2] * (values[2] < 560 ? 1 : 0.8)) < 1)
+            #expect(Array(values.suffix(3)) == [1, 1, 1])
             if width == 360 { narrowHeight = values[3] }
             if width == 1800 { #expect(values[3] < narrowHeight) }
         }

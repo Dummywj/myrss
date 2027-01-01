@@ -33,7 +33,7 @@ public enum ReaderFindScript {
             const literal = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
             for (const root of document.querySelectorAll('body > p.lead, body > #content')) {
                 const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, node =>
-                    node.parentElement.closest('script, style, noscript') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT);
+                    node.parentElement.closest('script, style, noscript, math') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT);
                 // Collect before editing so the walker cannot revisit the newly wrapped text.
                 const nodes = [];
                 while (walker.nextNode()) nodes.push(walker.currentNode);

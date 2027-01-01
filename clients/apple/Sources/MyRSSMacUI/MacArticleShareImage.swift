@@ -121,6 +121,8 @@ enum MacArticleShareImage {
     static func render(_ document: MacArticleShareDocument, client: APIClient?) async throws -> Rendered {
         let configuration = WKWebViewConfiguration()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        configuration.userContentController.addUserScript(WKUserScript(source: ArticleHTML.readerContentScript,
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.websiteDataStore = .nonPersistent()
         let imageHandler = ImageSchemeHandler()
         imageHandler.client = client

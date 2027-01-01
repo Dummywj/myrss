@@ -91,8 +91,33 @@ public enum ReaderImageInteraction {
         // placeholder, the native viewer can show its cached bytes immediately
         // while fetching data-full in the background.
         const source = image.getAttribute('src') || image.getAttribute('data-full') || image.src;
-        window.webkit.messageHandlers.readerImage.postMessage(window.__myrssImageTap?.(image, source) ?? source);
+        const images = [...document.querySelectorAll('#content img[src^="myrss-image:"]')];
+        const tap = window.__myrssImageTap?.(image, source) ?? {source};
+        window.webkit.messageHandlers.readerImage.postMessage({
+          ...tap, index: images.indexOf(image), sources: images.map(img => img.getAttribute('src'))
+        });
       }, true);
     })();
     """#
+}
+
+/// Preserve the exact position of repeated images and the variant currently painted by WebKit.
+package struct ReaderImageGallery {
+    package let sources: [String]
+    package private(set) var index: Int
+    package var source: String { sources[index] }
+
+    package init?(message: [String: Any]) {
+        guard let sources = message["sources"] as? [String], let index = message["index"] as? Int,
+              sources.indices.contains(index), sources[index] == message["source"] as? String else { return nil }
+        self.sources = sources
+        self.index = index
+    }
+
+    package mutating func move(by offset: Int) -> Bool {
+        let next = index + offset
+        guard sources.indices.contains(next), ReaderImageActions.resolveSource(sources[next]) != nil else { return false }
+        index = next
+        return true
+    }
 }

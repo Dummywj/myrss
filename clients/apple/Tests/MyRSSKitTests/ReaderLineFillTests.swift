@@ -18,7 +18,10 @@ struct ReaderLineFillTests {
         let window = NSWindow(contentRect: web.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
         window.contentView = web
-        web.loadHTMLString(ArticleHTML.document(body: body, fontSize: 17, dark: false), baseURL: nil)
+        // Match the iPhone viewport even when macOS reserves a gutter for always-visible scrollbars.
+        let html = ArticleHTML.document(body: body, fontSize: 17, dark: false)
+            .replacingOccurrences(of: "</style>", with: "::-webkit-scrollbar { display: none; }</style>")
+        web.loadHTMLString(html, baseURL: nil)
         for _ in 0..<100 {
             if (try? await web.evaluateJavaScript("document.querySelector('p') !== null")) as? Bool == true { break }
             try await Task.sleep(for: .milliseconds(100))
@@ -40,6 +43,7 @@ struct ReaderLineFillTests {
         """
         let raw = try #require(try await web.evaluateJavaScript(js) as? String)
         let result = try #require(try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
+        #expect(result["bodyW"] as? Int == 390)
         let ratios = try #require(result["ratios"] as? [Double])
         #expect(ratios.count >= 4, "\(raw)")
         #expect(ratios.allSatisfy { $0 >= 0.95 }, "wrapped lines fall short of the column: \(raw)")

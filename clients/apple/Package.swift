@@ -11,7 +11,7 @@ let package = Package(
         .library(name: "MyRSSUI", targets: ["MyRSSUI"]),
     ],
     targets: [
-        .target(name: "MyRSSKit"),
+        .target(name: "MyRSSKit", resources: [.process("Resources")]),
         .target(name: "MyRSSSharedUI", dependencies: ["MyRSSKit"]),
         .target(name: "MyRSSMacUI", dependencies: ["MyRSSKit", "MyRSSSharedUI"], path: "Sources/MyRSSMacUI"),
         .target(name: "MyRSSiOSUI", dependencies: ["MyRSSKit", "MyRSSSharedUI"], path: "Sources/MyRSSiOSUI"),

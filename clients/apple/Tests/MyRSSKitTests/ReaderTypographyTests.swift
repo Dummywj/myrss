@@ -7,7 +7,7 @@ import WebKit
 struct ReaderTypographyTests {
     @Test func stripsInlineLayoutButKeepsContentAttributes() {
         let html = ArticleHTML.normalizeSource(#"<div style="width:900px"><table width="1200" style="x:y"><tr><td colspan="2" align="left" data-block-index="3">a</td></tr></table><img src="https://a.test/i.png" width="1080" height='720' data-rawwidth="1080" alt="图"></div>"#)
-        #expect(!html.contains("style=") && !html.contains("width") && !html.contains("height") && !html.contains("align"))
+        #expect(!html.contains("style=") && html.contains(#"width="1080" height='720'"#) && !html.contains("rawwidth") && !html.contains("1200") && !html.contains("align"))
         #expect(html.contains(#"colspan="2""#) && html.contains(#"data-block-index="3""#) && html.contains(#"src="https://a.test/i.png""#) && html.contains(#"alt="图""#))
     }
 
@@ -50,7 +50,8 @@ struct ReaderTypographyTests {
                 return (String(text[name]), String(text[value]))
             }
         }
-        let declarations = try properties(in: document, matching: #"(--[\w-]+)\s*:\s*([^;{}]+);"#)
+        let rootRule = try #require(document.components(separatedBy: ":root {").dropFirst().first?.split(separator: "}").first)
+        let declarations = try properties(in: String(rootRule), matching: #"(--[\w-]+)\s*:\s*([^;{}]+);"#)
             .filter { !layoutProperties.contains($0.0) }
         let setters = try properties(in: appearance, matching: #"setProperty\('(--[\w-]+)',"([^"]*)"\)"#)
         let initial = Dictionary(declarations, uniquingKeysWith: { _, last in last })
@@ -63,20 +64,6 @@ struct ReaderTypographyTests {
         #expect(declarations.count == initial.count)
         #expect(setters.count == live.count)
         #expect(initial["--background"] == ArticleHTML.readerBackground(dark: dark))
-    }
-
-    @Test func platformImageWidthAndClampedOverrides() {
-        #if os(macOS)
-        #expect(ArticleHTML.defaultImageMaxWidthPercent == 80)
-        #else
-        #expect(ArticleHTML.defaultImageMaxWidthPercent == 100)
-        #endif
-        let standard = ArticleHTML.document(body: "", fontSize: 17, dark: false)
-        let minimum = ArticleHTML.document(body: "", fontSize: 17, dark: false, imageMaxWidthPercent: -10)
-        let maximum = ArticleHTML.document(body: "", fontSize: 17, dark: false, imageMaxWidthPercent: 110)
-        #expect(standard.contains("img { max-width: \(ArticleHTML.defaultImageMaxWidthPercent)% !important"))
-        #expect(minimum.contains("img { max-width: 1% !important"))
-        #expect(maximum.contains("img { max-width: 100% !important"))
     }
 
     @Test(arguments: [390, 834, 1100])
@@ -123,8 +110,7 @@ struct ReaderTypographyTests {
         }
     }
 
-    @Test(arguments: [80, 100])
-    @MainActor func laysOutWideImageAndCaptionWithoutStretchingSmallImages(percent: Int) async throws {
+    @Test @MainActor func allStandaloneImagesAndCaptionsUseTheWideColumnFraction() async throws {
         func svg(width: Int, height: Int) -> String {
             let markup = """
             <svg xmlns="http://www.w3.org/2000/svg" width="\(width)" height="\(height)">
@@ -141,7 +127,7 @@ struct ReaderTypographyTests {
         configuration.websiteDataStore = .nonPersistent()
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 900, height: 700), configuration: configuration)
         defer { web.stopLoading() }
-        web.loadHTMLString(ArticleHTML.document(body: html, fontSize: 17, dark: false, imageMaxWidthPercent: percent), baseURL: nil)
+        web.loadHTMLString(ArticleHTML.document(body: html, fontSize: 17, dark: false), baseURL: nil)
         let measure = """
         (() => {
             const wide = document.querySelector('#wide');
@@ -164,9 +150,9 @@ struct ReaderTypographyTests {
             try await Task.sleep(for: .milliseconds(50))
         }
         try #require(dimensions.count == 4)
-        let expected = dimensions[0] * Double(percent) / 100
+        let expected = dimensions[0] * 0.8
         #expect(abs(dimensions[1] - expected) <= 1.5)
         #expect(abs(dimensions[2] - expected) <= 1.5)
-        #expect(abs(dimensions[3] - 48) < 0.1)
+        #expect(abs(dimensions[3] - expected) < 0.1)
     }
 }

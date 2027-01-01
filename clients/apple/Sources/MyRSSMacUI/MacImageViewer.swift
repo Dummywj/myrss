@@ -13,6 +13,8 @@ import UniformTypeIdentifiers
     private(set) lazy var window: NSWindow = makeWindow()
     private(set) var loadTask: Task<Void, Never>?
     private var originalData: Data?
+    private var gallery: ReaderImageGallery?
+    private var galleryClient: APIClient?
     private var requestID = UUID()
     private var hasDisplayedImage = false
     private let decodedImages: NSCache<NSString, DecodedImage>
@@ -39,7 +41,14 @@ import UniformTypeIdentifiers
     var magnification: CGFloat { scrollView.magnification }
     var imageFrame: NSRect { scrollView.imageView.frame }
 
-    func open(source: String, client: APIClient?) {
+    func step(by offset: Int) {
+        guard var gallery, gallery.move(by: offset) else { return }
+        open(source: gallery.source, client: galleryClient, gallery: gallery)
+    }
+
+    func open(source: String, client: APIClient?, gallery: ReaderImageGallery? = nil) {
+        self.gallery = gallery
+        galleryClient = client
         loadTask?.cancel()
         requestID = UUID()
         let requestID = requestID
@@ -80,6 +89,8 @@ import UniformTypeIdentifiers
     func close() { window.close() }
 
     func windowWillClose(_ notification: Notification) {
+        gallery = nil
+        galleryClient = nil
         requestID = UUID()
         loadTask?.cancel()
         loadTask = nil
@@ -91,7 +102,7 @@ import UniformTypeIdentifiers
     private func display(_ cached: DecodedImage, on initialScreen: NSScreen?) {
         let image = NSImage(cgImage: cached.image, size: cached.pixelSize)
         let screen = window.isVisible ? window.screen ?? initialScreen : initialScreen
-        if let screen { resizeWindow(for: cached.pixelSize, on: screen) }
+        if let screen, !window.styleMask.contains(.fullScreen) { resizeWindow(for: cached.pixelSize, on: screen) }
         originalData = cached.data
         scrollView.display(image, pixelSize: cached.pixelSize)
         hasDisplayedImage = true
@@ -230,6 +241,8 @@ import UniformTypeIdentifiers
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { cancelOperation(nil) }
+        else if event.keyCode == 123 { viewer?.step(by: -1) }
+        else if event.keyCode == 124 { viewer?.step(by: 1) }
         else { super.keyDown(with: event) }
     }
 
@@ -252,6 +265,28 @@ import UniformTypeIdentifiers
     let imageView = NSImageView()
     private let canvas = ImageCanvas()
     private var pixelSize = NSSize.zero
+    private var horizontalDelta: CGFloat = 0
+    private var didPage = false
+
+    override func scrollWheel(with event: NSEvent) {
+        guard magnification <= 1.01, event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty else {
+            super.scrollWheel(with: event)
+            return
+        }
+        if event.phase == .began {
+            horizontalDelta = 0
+            didPage = false
+        }
+        guard abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) else {
+            super.scrollWheel(with: event)
+            return
+        }
+        horizontalDelta += event.scrollingDeltaX
+        if !didPage && abs(horizontalDelta) > 55 {
+            didPage = true
+            canvas.viewer?.step(by: horizontalDelta < 0 ? 1 : -1)
+        }
+    }
 
     init(viewer: MacImageViewer) {
         super.init(frame: .zero)

@@ -20,7 +20,7 @@ struct ReaderImageInteractionTests {
             host.client = fixture.client
             var sources: [String] = []
             var links: [URL] = []
-            host.onImage = { sources.append($0) }
+            host.onImage = { sources.append($0.source) }
             host.open = { links.append($0) }
             defer { host.onImage = { _ in }; host.open = { _ in }; host.client = nil }
             let window = mount(host)
@@ -50,13 +50,49 @@ struct ReaderImageInteractionTests {
         }
     }
 
+    @Test func tappingEitherPairItemKeepsItsPositionInTheEntireArticle() async throws {
+        try await withSharedHost {
+            let host = ReaderWebHost.isolatedForTests()
+            let window = mount(host)
+            defer { host.web.removeFromSuperview(); _ = window }
+            var taps: [ReaderImageGallery] = []
+            host.onImage = { taps.append($0) }
+            defer { host.onImage = { _ in } }
+            host.apply(.init(id: "pair", html: """
+                <img src="/api/v1/images/before.png">
+                <figure data-layout="image-pair">
+                  <figure data-layout="image-pair-item"><img src="/api/v1/images/same.png"></figure>
+                  <figure data-layout="image-pair-item"><img src="/api/v1/images/same.png"></figure>
+                </figure>
+                <img src="/api/v1/images/after.png">
+                """, baseURL: nil, fontSize: 17, theme: .original), paneWidth: 700)
+            try await wait { (try? await evaluate(host, "window.myrssImageClickInstalled === true")) as? Bool == true }
+            _ = try await evaluate(host, "document.querySelectorAll('figure img').forEach(img => img.click()); true")
+            try await wait { taps.count == 2 }
+            #expect(taps.map(\.index) == [1, 2])
+            var gallery = try #require(taps.first)
+            let movedBack = gallery.move(by: -1)
+            #expect(movedBack)
+            #expect(ReaderImageActions.resolveSource(gallery.source)?.canonicalSource == "/api/v1/images/before.png")
+            let beforeStart = gallery.move(by: -1)
+            #expect(!beforeStart)
+            for _ in 0..<3 {
+                let advanced = gallery.move(by: 1)
+                #expect(advanced)
+            }
+            #expect(ReaderImageActions.resolveSource(gallery.source)?.canonicalSource == "/api/v1/images/after.png")
+            let pastEnd = gallery.move(by: 1)
+            #expect(!pastEnd)
+        }
+    }
+
     @Test func summaryTextRemainsSelectableAndOrdinaryLinksOpenInBrowser() async throws {
         try await withSharedHost {
             let host = ReaderWebHost.isolatedForTests()
             var links: [URL] = []
             var images: [String] = []
             host.open = { links.append($0) }
-            host.onImage = { images.append($0) }
+            host.onImage = { images.append($0.source) }
             defer { host.onImage = { _ in }; host.open = { _ in } }
             let window = mount(host)
             defer { host.web.removeFromSuperview(); _ = window }

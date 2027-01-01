@@ -113,6 +113,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(imageHandler, forURLScheme: "myrss-image")
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        configuration.userContentController.addUserScript(WKUserScript(source: ArticleHTML.readerContentScript,
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.userContentController.addUserScript(WKUserScript(source: ArticleHTML.selectionScript,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
@@ -638,10 +640,10 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         guard message.name == "readerImage", message.frameInfo.isMainFrame,
               let body = message.body as? [String: Any], let source = body["source"] as? String,
               body["owner"] as? String == documentOwner else { return }
-        showImage(source, tap: ReaderImageTap(body))
+        showImage(source, tap: ReaderImageTap(body), gallery: ReaderImageGallery(message: body))
     }
 
-    private func showImage(_ source: String, tap: ReaderImageTap? = nil) {
+    private func showImage(_ source: String, tap: ReaderImageTap? = nil, gallery: ReaderImageGallery? = nil) {
         guard lightbox == nil, presentation != nil, let articleID,
               let window = web.window, let presenter = ReaderImageActions.topPresenter(in: window),
               let presenterView = presenter.viewIfLoaded, web.isDescendant(of: presenterView),
@@ -655,7 +657,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         let owner = documentOwner
         let theme = lastContent?.theme ?? appliedTheme ?? .original
         let overlay = ImageZoomView(articleID: articleID, source: resolved.canonicalSource, variant: variant,
-                                    client: client, preview: preview, imageSize: tap?.imageSize, theme: theme)
+                                    client: client, preview: preview, imageSize: tap?.imageSize, theme: theme, gallery: gallery)
         let controller = ImageZoomController(zoomView: overlay)
         lightbox = controller
         overlay.onClose = { [weak self, weak controller] in

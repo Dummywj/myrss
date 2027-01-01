@@ -59,43 +59,38 @@ public enum ArticleHTML {
             proxy.queryItems = [URLQueryItem(name: "url", value: target)]
             return proxy.url!.absoluteString.replacingOccurrences(of: "&", with: "&amp;")
         }
-        guard let tags = try? NSRegularExpression(pattern: "(?is)<img\\b[^>]*>") else { return html }
-        let attr = try! NSRegularExpression(pattern: #"(?is)\s+([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?"#)
         var result = html
-        for match in tags.matches(in: html, range: NSRange(html.startIndex..., in: html)).reversed() {
+        for match in imageTags.matches(in: html, range: NSRange(html.startIndex..., in: html)).reversed() {
             guard let range = Range(match.range, in: result) else { continue }
             var tag = String(result[range])
-            let attributes = attr.matches(in: tag, range: NSRange(tag.startIndex..., in: tag)).compactMap { match in
-                Range(match.range(at: 1), in: tag).map { (name: tag[$0].lowercased(), match: match) }
-            }
+            let attributes = attributes(in: tag)
             let sources = ["data-src", "data-original", "src"]
             let source = sources.lazy.compactMap { name in
-                attributes.first { $0.name == name }.flatMap { item in
-                    (2...4).lazy.compactMap { Range(item.match.range(at: $0), in: tag) }.first
-                }
-            }.first.map { tag[$0].replacingOccurrences(of: "&amp;", with: "&") }
+                attributes.first { $0.name == name }?.value
+            }.first?.replacingOccurrences(of: "&amp;", with: "&")
             let target = source.flatMap { source in
                 if isServerImagePath(source) { return source }
                 guard let url = URL(string: source, relativeTo: baseURL)?.absoluteURL else { return nil }
                 return browserURL(url.absoluteString)?.absoluteString
             }
-            let size = Self.declaredSize(of: tag)
+            let hasSize = imageSize(attributes) != nil
             let hints = ["loading", "decoding", "data-full"]
             let replaced = target == nil ? hints : hints + sources + ["srcset"]
             for item in attributes.reversed() where replaced.contains(item.name) {
-                if let range = Range(item.match.range, in: tag) { tag.removeSubrange(range) }
+                if let range = Range(item.range, in: tag) { tag.removeSubrange(range) }
             }
-            var extra = loadEagerly ? "" : " loading=\"lazy\" decoding=\"async\""
+            // Inline data needs no network fetch. Decode it before computing saved scroll positions.
+            let inline = source?.prefix(5).lowercased() == "data:"
+            var extra = loadEagerly || inline ? "" : " loading=\"lazy\" decoding=\"async\""
             if let target {
                 let final = finalWidth.map { proxy(ImageVariants.url(target, width: $0)) } ?? proxy(target)
                 var src = final
                 // Without a size, the placeholder can be narrower than the final image on screen.
-                if !loadEagerly, size != nil, let placeholderWidth, let finalWidth, placeholderWidth < finalWidth {
+                if !loadEagerly, hasSize, let placeholderWidth, let finalWidth, placeholderWidth < finalWidth {
                     let low = proxy(ImageVariants.url(target, width: placeholderWidth))
                     if low != final { src = low; extra += " data-full=\"\(final)\"" }
                 }
                 extra += " src=\"\(src)\""
-                if let size { extra += " style=\"aspect-ratio:\(size.0)/\(size.1);width:\(size.0)px\"" }
             }
             tag.insert(contentsOf: extra, at: tag.index(tag.startIndex, offsetBy: 4))
             result.replaceSubrange(range, with: tag)
@@ -265,12 +260,77 @@ public enum ArticleHTML {
     public static func readerBackground(dark: Bool) -> String { dark ? "#1c1d21" : "#fbfaf8" }
 
     public static func readerBody(html: String) -> String {
-        formatHNFooter(in: normalizeSource(preserveImageSizes(html)))
+        formatHNFooter(in: normalizeSource(html))
     }
 
-    private static let layoutAttributes = ["style", "width", "height", "bgcolor", "align", "valign", "color", "face", "size", "class",
-                                           "border", "cellpadding", "cellspacing", "srcset", "sizes", "nowrap", "hidden",
-                                           "data-rawwidth", "data-rawheight", "data-size", "data-original-width", "data-original-height"]
+    private static let layoutAttributes: Set<String> = [
+        "style", "width", "height", "bgcolor", "align", "valign", "color", "face", "size", "class",
+        "border", "cellpadding", "cellspacing", "srcset", "sizes", "nowrap", "hidden",
+    ]
+    private static let tagTail = #"(?:"[^"]*"|'[^']*'|[^"'>])*>"#
+    private static let imageTags = try! NSRegularExpression(pattern: #"(?i)<img(?=[\s/>])"# + tagTail)
+    private static let tags = try! NSRegularExpression(pattern: #"<([a-zA-Z][^\s/>]*)"# + tagTail)
+    private static let attribute = try! NSRegularExpression(
+        pattern: #"\s+([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?"#
+    )
+    private struct Attribute {
+        let name: String
+        let value: String
+        let range: NSRange
+
+        var dimension: Int? {
+            guard value.utf8.allSatisfy({ (48...57).contains($0) }), let n = Int(value), n > 0 else { return nil }
+            return n
+        }
+    }
+
+    private static func attributes(in tag: String) -> [Attribute] {
+        attribute.matches(in: tag, range: NSRange(tag.startIndex..., in: tag)).compactMap { match in
+            guard let name = Range(match.range(at: 1), in: tag) else { return nil }
+            let value = (2...4).compactMap { Range(match.range(at: $0), in: tag) }.first
+            return Attribute(name: tag[name].lowercased(), value: value.map { String(tag[$0]) } ?? "", range: match.range)
+        }
+    }
+
+    private static func imageSize(_ attributes: [Attribute]) -> (Int, Int)? {
+        // Older feeds supply dimensions only via a matched pair of source-specific hints.
+        for (w, h) in [("width", "height"), ("data-rawwidth", "data-rawheight"),
+                       ("data-original-width", "data-original-height"), ("data-w", "data-h")] {
+            if let width = attributes.first(where: { $0.name == w })?.dimension,
+               let height = attributes.first(where: { $0.name == h })?.dimension { return (width, height) }
+        }
+        return nil
+    }
+
+    private static func normalizeTag(_ tag: String, element: String) -> String {
+        let attrs = attributes(in: tag)
+        var cleaned = tag
+        for attr in attrs.reversed() {
+            switch (element, attr.name) {
+            case ("figure", "data-layout") where ["image-pair", "image-pair-item"].contains(attr.value),
+                 ("figcaption", "data-layout") where attr.value == "image-pair-caption",
+                 ("blockquote", "data-callout") where ["note", "tip", "important", "warning", "caution"].contains(attr.value),
+                 ("img", "data-src"), ("img", "data-original"),
+                 ("img", "width") where attr.dimension != nil, ("img", "height") where attr.dimension != nil,
+                 ("section", "data-ai-summary") where attr.value == "1",
+                 (_, "data-block-index") where !attr.value.isEmpty && attr.value.utf8.allSatisfy({ (48...57).contains($0) }):
+                continue
+            default:
+                if layoutAttributes.contains(attr.name) || attr.name.hasPrefix("data-") || attr.name.hasPrefix("on"),
+                   let range = Range(attr.range, in: cleaned) { cleaned.removeSubrange(range) }
+            }
+        }
+        // Native width/height reserve the aspect ratio, then yield to the decoded image's intrinsic ratio.
+        if element == "img", let (width, height) = imageSize(attrs) {
+            for (key, value) in [("width", width), ("height", height)] {
+                if !attrs.contains(where: { $0.name == key && $0.dimension != nil }) {
+                    cleaned.insert(contentsOf: " \(key)=\"\(value)\"", at: cleaned.index(cleaned.startIndex, offsetBy: 4))
+                }
+            }
+        }
+        return cleaned
+    }
+
     private static let blank = #"(?:\s|&nbsp;|&#160;|&#xa0;|<br\s*/?>)*"#
 
     /// Make messy source HTML obey the reader layout: drop inline sizing, empty blocks, `<br>` runs and trailing blanks.
@@ -280,15 +340,11 @@ public enum ArticleHTML {
             return regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
         }
         var text = html
-        let names = layoutAttributes.joined(separator: "|")
-        if let tags = try? NSRegularExpression(pattern: #"<[a-zA-Z][^>]*>"#),
-           let attrs = try? NSRegularExpression(pattern: #"\s+(?:"# + names + #")(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?(?=[\s/>])"#, options: .caseInsensitive) {
-            for match in tags.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
-                guard let range = Range(match.range, in: text) else { continue }
-                let tag = String(text[range])
-                let cleaned = attrs.stringByReplacingMatches(in: tag, range: NSRange(tag.startIndex..., in: tag), withTemplate: "")
-                if cleaned != tag { text.replaceSubrange(range, with: cleaned) }
-            }
+        for match in tags.matches(in: html, range: NSRange(html.startIndex..., in: html)).reversed() {
+            guard let range = Range(match.range, in: text), let name = Range(match.range(at: 1), in: text) else { continue }
+            let tag = String(text[range])
+            let cleaned = normalizeTag(tag, element: text[name].lowercased())
+            if cleaned != tag { text.replaceSubrange(range, with: cleaned) }
         }
         // Remove empty containers until none are left (handles empties nested in empties).
         let empty = "<(p|div|span|section|figure|figcaption|center|font)\\b[^>]*>" + blank + "</\\1>"
@@ -327,51 +383,13 @@ public enum ArticleHTML {
         return html
     }
 
-    static func declaredSize(of tag: String) -> (Int, Int)? {
-        func value(_ name: String) -> Int? {
-            guard let regex = try? NSRegularExpression(pattern: "\\s\(name)=\"(\\d{1,5})\""),
-                  let match = regex.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)),
-                  let range = Range(match.range(at: 1), in: tag) else { return nil }
-            return Int(tag[range])
-        }
-        guard let w = value("data-w"), let h = value("data-h") else { return nil }
-        return (w, h)
-    }
-
-    private static let sizeAttributes = [("width", "height"), ("data-rawwidth", "data-rawheight"), ("data-original-width", "data-original-height")]
-
-    /// Copy an image's declared size to `data-w`/`data-h` before normalization strips the layout attributes,
-    /// so the reader can reserve the image's space before it loads.
-    public static func preserveImageSizes(_ html: String) -> String {
-        guard let tags = try? NSRegularExpression(pattern: "(?is)<img\\b[^>]*>") else { return html }
-        func number(_ name: String, in tag: String) -> Int? {
-            guard let regex = try? NSRegularExpression(pattern: "(?i)\\s\(name)\\s*=\\s*[\"']?(\\d{1,5})(?:\\.\\d+)?(?:px)?[\"']?(?=[\\s/>])"),
-                  let match = regex.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)),
-                  let range = Range(match.range(at: 1), in: tag) else { return nil }
-            return Int(tag[range])
-        }
-        var result = html
-        for match in tags.matches(in: html, range: NSRange(html.startIndex..., in: html)).reversed() {
-            guard let range = Range(match.range, in: result) else { continue }
-            var tag = String(result[range])
-            for (w, h) in sizeAttributes {
-                if let width = number(w, in: tag), let height = number(h, in: tag), width > 0, height > 0 {
-                    tag.insert(contentsOf: " data-w=\"\(width)\" data-h=\"\(height)\"", at: tag.index(tag.startIndex, offsetBy: 4))
-                    result.replaceSubrange(range, with: tag)
-                    break
-                }
-            }
-        }
-        return result
-    }
-
     /// Script run in the app's own content world that replaces the body of the already-loaded template.
     /// Nothing is re-parsed except the body, so the stylesheet, fonts and view survive between articles.
     /// `keepScroll` is set when the same article is refreshed in place, so the reader does not jump to the top.
     public static func swapScript(bodyHTML: String, lead: String?, headHeight: Double, keepScroll: Bool = false) -> String {
         let content = (lead.map { "<p class=\"lead\">\(escape($0))</p>" } ?? "") + "<div id=\"content\">\(bodyHTML)</div>"
         let head = headHeight.isFinite ? min(2000, max(0, headHeight)) : 0
-        return "document.documentElement.style.setProperty('--head','\(Int(head))px');document.body.innerHTML=\(jsonString(content));\(keepScroll ? "" : "window.scrollTo(0,0);")true"
+        return "document.documentElement.style.setProperty('--head','\(Int(head))px');document.body.innerHTML=\(jsonString(content));window.myrssRenderContent?.();\(keepScroll ? "" : "window.scrollTo(0,0);")true"
     }
 
     public static func headHeightScript(_ height: Double, adjustScroll: Bool = true) -> String {
@@ -541,7 +559,7 @@ public enum ArticleHTML {
     }
 
     /// Swaps each low-resolution placeholder for its full-size variant once that has decoded, and only for
-    /// images near the viewport. The declared dimensions determine their layout throughout.
+    /// images near the viewport. Declared dimensions reserve space until decoding finishes.
     public static let imageUpgradeScript = """
     (function () {
       if (window.__myrssObserver) window.__myrssObserver.disconnect();
@@ -578,27 +596,16 @@ public enum ArticleHTML {
     })()
     """
 
-    public static var defaultImageMaxWidthPercent: Int {
-        #if os(macOS)
-        80
-        #else
-        100
-        #endif
-    }
-
     public static func document(body: String, fontSize: Double, dark: Bool, lead: String? = nil,
                                 embed: VideoEmbed? = nil, topInset: Double = 0,
-                                imageMaxWidthPercent: Int = Self.defaultImageMaxWidthPercent,
                                 fillsPane: Bool = false) -> String {
         document(body: body, fontSize: fontSize, theme: dark ? .charcoal : .original, lead: lead,
-                 embed: embed, topInset: topInset, imageMaxWidthPercent: imageMaxWidthPercent, fillsPane: fillsPane)
+                 embed: embed, topInset: topInset, fillsPane: fillsPane)
     }
 
     public static func document(body: String, fontSize: Double, theme: ReaderTheme, lead: String? = nil,
                                 embed: VideoEmbed? = nil, topInset: Double = 0,
-                                imageMaxWidthPercent: Int = Self.defaultImageMaxWidthPercent,
                                 fillsPane: Bool = false) -> String {
-        let imageWidth = min(100, max(1, imageMaxWidthPercent))
         let inset = topInset.isFinite ? min(2000, max(0, topInset)) : 0
         let size = fontSize.isFinite ? min(72, max(12, fontSize)) : 17
         let dark = theme.isDark
@@ -642,11 +649,29 @@ public enum ArticleHTML {
         /* Chinese has no true italics; keep emphasis upright and mark it with weight instead */
         em, i, cite, dfn, var, address { font-style: normal; } em, i { font-weight: 600; } strong, b { font-weight: 650; color: var(--ink-strong); }
         img, video, svg { max-width: 100%; height: auto; }
-        img { max-width: \(imageWidth)% !important; height: auto !important; display: block; margin: 1.4em auto; border-radius: 10px; box-shadow: 0 2px 12px rgba(0, 0, 0, .06); -webkit-touch-callout: default; -webkit-user-select: none; user-select: none; }
-        #content a.myrss-image-link { display: block; width: fit-content; max-width: \(imageWidth)%; margin: 1.4em auto; border-bottom: 0; }
-        #content a.myrss-image-link > img { max-width: 100% !important; margin: 0 auto; }
+        #content { container-type: inline-size; }
+        img { height: auto !important; display: block; margin: 1.4em auto; border-radius: 10px; box-shadow: 0 2px 12px rgba(0, 0, 0, .06); -webkit-touch-callout: default; -webkit-user-select: none; user-select: none; }
+        #content :is(img, figcaption, a.myrss-image-link) { width: 100%; }
+        #content a.myrss-image-link { display: block; margin: 1.4em auto; border-bottom: 0; }
+        #content a.myrss-image-link img { margin: 0 auto; }
         figure { margin-left: 0; margin-right: 0; } figure > img, figure > picture { margin-bottom: .8em; }
-        figcaption { width: \(imageWidth)%; margin: -.4em auto 1.4em; color: var(--muted); font-size: .85em; line-height: 1.5; text-align: center; }
+        figcaption { margin: -.4em auto 1.4em; color: var(--muted); font-size: .85em; line-height: 1.5; text-align: center; }
+        figure[data-layout="image-pair"] { display: flex; flex-wrap: wrap; width: 100%; gap: .65em 12px; margin: 1.4em 0; }
+        figure[data-layout="image-pair-item"] { flex: 0 0 100%; margin: 0; }
+        figure[data-layout="image-pair-item"] img { margin: 0; }
+        figure[data-layout="image-pair-item"] figcaption { margin: .5em auto 0; }
+        figcaption[data-layout="image-pair-caption"] { flex: 0 0 100%; margin: 0; }
+        @container (min-width: 560px) {
+          #content :is(img, figcaption, a.myrss-image-link) { width: 80%; }
+          #content :is(figure[data-layout="image-pair"], a.myrss-image-link) :is(img, figcaption) { width: 100%; }
+          figure[data-layout="image-pair-item"] { flex: 1 1 0; }
+        }
+        /* A failed WebKit image with a percentage width otherwise reserves a full square. */
+        #content img[data-reader-unavailable] { width: auto !important; }
+        .reader-equation, .reader-inline-math { color: inherit; letter-spacing: normal; line-height: normal; }
+        .reader-equation { display: block; overflow-x: auto; padding: .3em 0; margin: .9em 0; }
+        .reader-equation math { width: max-content; max-width: none; margin: 0 auto; }
+        .reader-inline-math { display: inline-block; vertical-align: middle; overflow-x: auto; }
         table { display: block; max-width: 100%; width: max-content; overflow-x: auto; border-collapse: separate; border-spacing: 0; border: 1px solid var(--hairline); border-radius: 10px; overflow-y: hidden; font-size: .94em; -webkit-overflow-scrolling: touch; }
         @media (max-width: 599px) { table { font-size: .9em; } }
         th, td { padding: .58em .85em; text-align: left; vertical-align: top; border: 0; border-bottom: 1px solid var(--hairline); } th { background: var(--surface); color: var(--ink-strong); font-weight: 650; }
@@ -664,6 +689,20 @@ public enum ArticleHTML {
         pre code { background: none; color: var(--ink); border: 0; padding: 0; font-size: .85em; }
         blockquote { margin: 1.4em 0; padding: .85em 1.15em; border-left: 3.5px solid var(--quote-line); background: var(--quote-bg); border-radius: 0 10px 10px 0; color: var(--ink); font-size: .97em; }
         blockquote > :first-child { margin-top: 0; } blockquote > :last-child { margin-bottom: 0; }
+        blockquote[data-callout] {
+          --label: color-mix(in srgb, var(--tone) 55%, var(--ink));
+          border-left: 3px solid var(--tone); padding: .8em 1em;
+          background: color-mix(in srgb, var(--tone) 9%, var(--background));
+        }
+        blockquote[data-callout]::before {
+          content: var(--kind); display: block; margin-bottom: .4em; text-align: left;
+          color: var(--label); font-size: .85em; font-weight: 650; line-height: 1.4;
+        }
+        blockquote[data-callout="note"] { --kind: "注"; --tone: #4087db; }
+        blockquote[data-callout="tip"] { --kind: "提示"; --tone: #279b73; }
+        blockquote[data-callout="important"] { --kind: "重要"; --tone: #9570da; }
+        blockquote[data-callout="warning"] { --kind: "警告"; --tone: #cf911e; }
+        blockquote[data-callout="caution"] { --kind: "注意"; --tone: #db5963; }
         .video { position: relative; aspect-ratio: 16 / 9; margin: 0 0 .5em; border-radius: 10px; overflow: hidden; background: #000; }
         .video-source { margin: 0 0 1.6em; }
         .video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }

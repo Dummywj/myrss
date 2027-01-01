@@ -17,7 +17,7 @@ struct ReaderFindTests {
         defer { host.web.configuration.userContentController.removeAllScriptMessageHandlers() }
         let body = """
         <p id="first">中文 C++ c++ 202.97.* (BGP) Alpha alpha</p>
-        <p id="skip"><script>C++</script><style>/* C++ */</style><noscript>C++</noscript></p>
+        <p id="skip"><script>C++</script><style>/* C++ */</style><noscript>C++</noscript><math><mtext>C++</mtext></math></p>
         <p>202.97.example BGP <mark>Existing mark</mark></p>
         """
         host.apply(content(id: "literal", html: body, lead: "中文 ALPHA"), paneWidth: 600)

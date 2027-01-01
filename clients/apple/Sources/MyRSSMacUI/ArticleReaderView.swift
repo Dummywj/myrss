@@ -422,10 +422,8 @@ struct ArticleReaderView: View {
         let revision: UUID
     }
 
-    private func openImage(_ source: String) {
-        guard let resolved = ReaderImageActions.resolveSource(source) else { return }
-        let imageSource = resolved.fallbackVariantSource ?? resolved.canonicalSource
-        MacImageViewer.shared.open(source: imageSource, client: connection.client)
+    private func openImage(_ gallery: ReaderImageGallery) {
+        MacImageViewer.shared.open(source: gallery.source, client: connection.client, gallery: gallery)
     }
 
     private var webMode: Bool { webBody?.html != nil }

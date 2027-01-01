@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import ImageIO
+import MyRSSSharedUI
 import Testing
 import UniformTypeIdentifiers
 @testable import MyRSSKit
@@ -20,7 +21,9 @@ struct MacImageViewerTests {
         let viewer = MacImageViewer()
         defer { if viewer.window.isVisible { viewer.close() } }
 
-        viewer.open(source: "/api/v1/images/wide.png", client: fixture.client)
+        let sources = ["/api/v1/images/wide.png", "/api/v1/images/tall.png"]
+        let gallery = try #require(ReaderImageGallery(message: ["index": 0, "source": sources[0], "sources": sources]))
+        viewer.open(source: gallery.source, client: fixture.client, gallery: gallery)
         await viewer.loadTask?.value
         let window = viewer.window
         try #require(window.isVisible)
@@ -34,7 +37,7 @@ struct MacImageViewerTests {
         if let screen = window.screen { #expect(screen.visibleFrame.insetBy(dx: 40, dy: 40).contains(window.frame)) }
         let center = NSPoint(x: window.frame.midX, y: window.frame.midY)
 
-        viewer.open(source: "/api/v1/images/tall.png", client: fixture.client)
+        viewer.step(by: 1)
         await viewer.loadTask?.value
         #expect(viewer.window === window)
         expectFit(viewer, ratio: 0.8)

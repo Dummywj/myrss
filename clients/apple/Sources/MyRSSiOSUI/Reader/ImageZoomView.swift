@@ -64,14 +64,17 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
     private let errorLabel = UILabel()
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let renderer: ZoomImageRenderer
-    private let actionSource: String
+    private var actionSource: String
+    private var gallery: ReaderImageGallery?
+    private var paging = false
     private let client: APIClient?
     private lazy var singleTap = UITapGestureRecognizer(target: self, action: #selector(close))
     private lazy var doubleTap = UITapGestureRecognizer(target: self, action: #selector(toggleZoom(_:)))
     private lazy var drag = UIPanGestureRecognizer(target: self, action: #selector(dragChanged(_:)))
 
     init(articleID: String, source: String, variant: String?, client: APIClient?, preview image: UIImage?,
-         imageSize: CGSize?, theme: ReaderTheme = .original) {
+         imageSize: CGSize?, theme: ReaderTheme = .original, gallery: ReaderImageGallery? = nil) {
+        self.gallery = gallery
         self.articleID = articleID
         self.theme = theme
         self.imageSize = imageSize ?? image?.size
@@ -105,6 +108,7 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
         scroll.clipsToBounds = false
         canvas.backgroundColor = background
         canvas.accessibilityLabel = "完整图片"
+        updatePageValue()
         canvas.accessibilityTraits = .image
         canvas.addInteraction(UIContextMenuInteraction(delegate: self))
 
@@ -404,7 +408,8 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
         guard transition.phase == .open else { return false }
         if gestureRecognizer === drag {
             let velocity = drag.velocity(in: self)
-            return scroll.zoomScale <= 1.01 && !scroll.isZooming && velocity.y > abs(velocity.x)
+            paging = abs(velocity.x) > abs(velocity.y) && (gallery?.sources.count ?? 0) > 1
+            return scroll.zoomScale <= 1.01 && !scroll.isZooming && (paging || velocity.y > abs(velocity.x))
         }
         return canvas.bounds.contains(gestureRecognizer.location(in: canvas))
     }
@@ -435,6 +440,19 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
     @objc private func dragChanged(_ pan: UIPanGestureRecognizer) {
         guard transition.phase == .open else { return }
         let progress = pan.translation(in: self)
+        if paging {
+            switch pan.state {
+            case .began, .changed:
+                motion.transform = CGAffineTransform(translationX: progress.x * 0.55, y: 0)
+            case .ended, .cancelled, .failed:
+                if pan.state == .ended && (abs(progress.x) > 65 || abs(pan.velocity(in: self).x) > 650) {
+                    page(by: progress.x < 0 ? 1 : -1)
+                }
+                animate { self.motion.transform = .identity }
+            default: break
+            }
+            return
+        }
         let distance = max(0, progress.y)
         switch pan.state {
         case .began, .changed:
@@ -450,6 +468,30 @@ final class ImageZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDele
         default:
             break
         }
+    }
+
+    private func updatePageValue() {
+        if let gallery, gallery.sources.count > 1 {
+            canvas.accessibilityValue = "\(gallery.index + 1) / \(gallery.sources.count)"
+        }
+    }
+
+    private func page(by offset: Int) {
+        guard var gallery, gallery.move(by: offset),
+              let next = ReaderImageActions.resolveSource(gallery.source) else { return }
+        self.gallery = gallery
+        transition.invalidateSource()
+        actionSource = gallery.source
+        preview.image = nil
+        imageSize = nil
+        renderedSize = nil
+        canvas.isAccessibilityElement = false
+        updatePageValue()
+        renderer.web.alpha = 0
+        errorLabel.isHidden = true
+        spinner.startAnimating()
+        motion.transform = CGAffineTransform(translationX: CGFloat(offset) * bounds.width * 0.35, y: 0)
+        renderer.load(next)
     }
 
     private func showFeedback(_ message: String) {
@@ -471,8 +513,9 @@ private final class ZoomImageRenderer: NSObject, WKScriptMessageHandler {
     let web: WKWebView
     var onLoad: ((CGSize) -> Void)?
     var onFailure: (() -> Void)?
-    private let source: String
-    private let variant: String?
+    private var source: String
+    private var variant: String?
+    private var generation = 0
 
     private let background: String
     private let isDark: Bool
@@ -504,14 +547,19 @@ private final class ZoomImageRenderer: NSObject, WKScriptMessageHandler {
         web.scrollView.pinchGestureRecognizer?.isEnabled = false
     }
 
-    func load() {
+    func load(_ next: ReaderImageSource? = nil) {
+        if let next {
+            source = next.canonicalSource
+            variant = next.fallbackVariantSource
+        }
+        generation += 1
         let colorScheme = isDark ? "dark" : "light"
         let html = """
         <html><head><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none';img-src myrss-image:;style-src 'unsafe-inline'">
         <style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:\(background);color-scheme:\(colorScheme)}
         img{display:block;width:100%;height:100%;object-fit:contain;-webkit-user-select:none;user-select:none}</style></head>
-        <body id="content"><img src="\(Self.proxy(source))" data-variant="\(variant.map(Self.proxy) ?? "")" alt="完整图片"></body></html>
+        <body id="content" data-generation="\(generation)"><img src="\(Self.proxy(source))" data-variant="\(variant.map(Self.proxy) ?? "")" alt="完整图片"></body></html>
         """
         web.loadHTMLString(html, baseURL: nil)
     }
@@ -530,8 +578,9 @@ private final class ZoomImageRenderer: NSObject, WKScriptMessageHandler {
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.frameInfo.isMainFrame else { return }
-        if let size = message.body as? [Double], size.count == 2, size[0] > 0, size[1] > 0 {
+        guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any],
+              body["generation"] as? Int == generation else { return }
+        if let size = body["size"] as? [Double], size.count == 2, size[0] > 0, size[1] > 0 {
             onLoad?(CGSize(width: size[0], height: size[1]))
         } else {
             onFailure?()
@@ -542,6 +591,7 @@ private final class ZoomImageRenderer: NSObject, WKScriptMessageHandler {
     (async () => {
       const image = document.querySelector('#content img');
       const ready = window.webkit.messageHandlers.zoom;
+      const generation = Number(document.body.dataset.generation);
       try {
         try {
           await image.decode();
@@ -551,9 +601,9 @@ private final class ZoomImageRenderer: NSObject, WKScriptMessageHandler {
           await image.decode();
         }
         requestAnimationFrame(() => requestAnimationFrame(() =>
-          ready.postMessage([image.naturalWidth, image.naturalHeight])));
+          ready.postMessage({generation, size: [image.naturalWidth, image.naturalHeight]})));
       } catch {
-        ready.postMessage('failed');
+        ready.postMessage({generation});
       }
     })();
     """#

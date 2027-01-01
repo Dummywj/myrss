@@ -152,7 +152,7 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
     var open: (URL) -> Void = { _ in }
     var openVideo: (URL) -> Void = { NSWorkspace.shared.open($0) }
     var onScroll: (Double, Double?) -> Void = { _, _ in }
-    var onImage: (String) -> Void = { _ in }
+    var onImage: (ReaderImageGallery) -> Void = { _ in }
     var onPositionSaved: ((String, ReadingPosition) -> Void)?
     var onPositionFlush: ((String, ReadingPosition) async -> Void)?
     var positions: ReadingPositionStore? = ReadingPositionStore.standard()
@@ -192,6 +192,8 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(imageHandler, forURLScheme: "myrss-image")
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        configuration.userContentController.addUserScript(WKUserScript(source: ArticleHTML.readerContentScript,
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.userContentController.addUserScript(WKUserScript(source: ArticleHTML.selectionScript,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
@@ -706,8 +708,9 @@ final class ReaderWebHost: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        if message.name == "readerImage", let source = message.body as? String {
-            onImage(source)
+        if message.name == "readerImage", message.frameInfo.isMainFrame,
+           let body = message.body as? [String: Any], let gallery = ReaderImageGallery(message: body) {
+            onImage(gallery)
             return
         }
         if message.name == "readerTOC" {

@@ -88,8 +88,8 @@ struct ProgressiveImageMarkupTests {
         let source = #"<p>x</p><img src="/api/v1/images/ab.webp" width="1200" height="800" style="width:5px">"#
         let body = ArticleHTML.readerBody(html: source)
         let proxied = ArticleHTML.proxyImages(in: body, baseURL: nil, placeholderWidth: 480, finalWidth: 960)
-        #expect(proxied.contains("aspect-ratio:1200/800"))
-        #expect(!proxied.contains(#" width="1200""#))
+        #expect(proxied.contains(#" width="1200" height="800""#))
+        #expect(proxied.contains("data-full="))
     }
 
     @Test func placeholderFirstThenFullVariant() {
@@ -120,6 +120,6 @@ struct ProgressiveImageMarkupTests {
 
     @Test func zhihuRawSizeIsUsed() {
         let body = ArticleHTML.readerBody(html: #"<img src="https://pic.test/a.jpg" data-rawwidth="600" data-rawheight="300">"#)
-        #expect(ArticleHTML.proxyImages(in: body).contains("aspect-ratio:600/300"))
+        #expect(body.contains(#"width="600""#) && body.contains(#"height="300""#))
     }
 }
